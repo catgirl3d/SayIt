@@ -801,8 +801,8 @@ export class RecorderOrchestrator {
   private async applyStreamingActive(): Promise<void> {
     try {
       const [streamOn, provider, workspaceId] = await Promise.all([
-        getSetting('streamingDisplayEnabled', false),
-        getSetting('cloudAsr.provider', 'doubao_v2'),
+        getSetting<boolean>('streamingDisplayEnabled'),
+        getSetting<string>('cloudAsr.provider'),
         getSetting('cloudAsr.qwen.workspaceId', ''),
       ])
       if (this.state !== 'recording') return
@@ -811,14 +811,14 @@ export class RecorderOrchestrator {
         && isStreamingDisplayReady(String(provider || ''), String(workspaceId || ''))
       this.overlayService.setStreamingActive(active)
     } catch {
-      /* ignore — 气泡占位是锦上添花，读取失败不影响录音 */
+      /* ignore — the bubble placeholder is a nice-to-have; a failed read must not affect recording */
     }
   }
 
   async refreshRuntimeSettings() {
     const refreshVersion = ++this.userStatsRefreshVersion
     try {
-      this.cachedSuppressLateFinalInsertion = Boolean(await getSetting('suppressLateFinalInsertion', false))
+      this.cachedSuppressLateFinalInsertion = Boolean(await getSetting<boolean>('suppressLateFinalInsertion'))
     } catch {
       addRuntimeEvent('warn', 'recorder', 'Late-insertion setting unavailable; suppressing late result insertion')
       this.cachedSuppressLateFinalInsertion = true
@@ -826,20 +826,20 @@ export class RecorderOrchestrator {
 
     let userStatsPromise!: Promise<UserStats>
     const runtimeSettingsPromise = Promise.all([
-      getSetting('selectedMic', ''),
-      getSetting('muteSystemAudioWhileRecording', false),
-      getSetting('protectClipboard', true),
+      getSetting<string>('selectedMic'),
+      getSetting<boolean>('muteSystemAudioWhileRecording'),
+      getSetting<boolean>('protectClipboard'),
       getPromptPresets(),
       getActivePresetId(),
-      getSetting('aiEnabled', false),
-      getSetting('aiMinDurationSec', 0),
-      getSetting('contextAwareWritingEnabled', false),
+      getSetting<boolean>('aiEnabled'),
+      getSetting<number>('aiMinDurationSec'),
+      getSetting<boolean>('contextAwareWritingEnabled'),
       getSetting(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT),
       getAppPromptRules(),
       (userStatsPromise = getUserStats()),
-      getSetting('streamingDisplayEnabled', false),
-      getSetting('injectHotwordsToPrompt', false),
-      getSetting('micNoiseSuppression', true),
+      getSetting<boolean>('streamingDisplayEnabled'),
+      getSetting<boolean>('injectHotwordsToPrompt'),
+      getSetting<boolean>('micNoiseSuppression'),
     ])
     const [runtimeSettingsResult, userStatsResult] = await Promise.allSettled([
       runtimeSettingsPromise,
@@ -882,13 +882,13 @@ export class RecorderOrchestrator {
     this.cachedStreamingDisplay = Boolean(streamingDisplay)
     await this.overlayService.refreshSettings()
 
-    // 热词 / 服务器语言彼此独立，并行加载而非依次 await，减少本函数的总耗时
-    // （每次切换 AI 整理开关等都会触发这里）。
-    // 客户端运行时信息（区域/内存/主机名等）是进程内静态元数据，已移出此热路径，
-    // 仅在启动时经 ensureClientRuntimeInfo() 采集一次，避免改任意设置都重新采集。
+    // Hotwords and server language are independent, so load them in parallel rather than sequentially to reduce total latency.
+    // This path runs on every AI cleanup toggle change and similar refreshes.
+    // Client runtime info (locale/memory/hostname) is process-static metadata, already moved out of this hot path
+    // and collected once at startup by ensureClientRuntimeInfo(), so changing a setting does not re-collect it.
     const [hotwordsResult, languageResult] = await Promise.allSettled([
       loadActiveHotwords(),
-      getSetting('speechInput.language', 'auto').then((lang) => {
+      getSetting('speechInput.language').then((lang) => {
         return normalizeSpeechInputLanguage(lang)
       }),
     ])
@@ -1132,14 +1132,14 @@ export class RecorderOrchestrator {
         : undefined
     )
     try {
-      const historyEnabled = await getSetting('historyEnabled', true)
+      const historyEnabled = await getSetting<boolean>('historyEnabled')
       if (lostRun()) return { status: 'stale' }
       if (!historyEnabled) return { status: 'disabled' }
 
       const recordId = createHistoryRecordId()
       artifact = { runId, recordId }
       if (revocable) this.pendingHistoryArtifact = artifact
-      const saveAudioEnabled = await getSetting('audioRetentionEnabled', true)
+      const saveAudioEnabled = await getSetting<boolean>('audioRetentionEnabled')
       if (lostRun()) return { status: 'stale' }
       if (saveAudioEnabled && options.audioChunks.length > 0) {
         const savedPath = await this.saveHistoryAudio(recordId, options.audioChunks, options.audioSaveFailureLog)
@@ -2820,17 +2820,17 @@ export class RecorderOrchestrator {
       // `cloudAsr.provider` here: the active profile can be switched while the
       // recognition is still being written, which would mislabel the record.
       const asrProvider = formatAsrHistoryProvider(finalResult?.asrEngine, finalResult?.asrModel)
-      const aiProvider = finalResult?.aiProvider || await getSetting('cloudAi.provider', '') as string
-      const aiModel = finalResult?.aiModel || await getSetting('cloudAi.model', '') as string
+      const aiProvider = finalResult?.aiProvider || await getSetting<string>('cloudAi.provider')
+      const aiModel = finalResult?.aiModel || await getSetting<string>('cloudAi.model')
       return { asrProvider, aiProvider: aiProvider || undefined, aiModel: aiModel || undefined, ...executionMeta }
     }
     if (mode === 'local') {
-      const modelId = await getSetting('localAsr.modelId', '') as string
-      const aiEnabled = Boolean(await getSetting('aiEnabled', false))
+      const modelId = await getSetting<string>('localAsr.modelId')
+      const aiEnabled = Boolean(await getSetting<boolean>('aiEnabled'))
       const aiProvider = finalResult?.aiProvider
-        || (aiEnabled ? await getSetting('cloudAi.provider', '') as string : undefined)
+        || (aiEnabled ? await getSetting<string>('cloudAi.provider') : undefined)
       const aiModel = finalResult?.aiModel
-        || (aiEnabled ? await getSetting('cloudAi.model', '') as string : undefined)
+        || (aiEnabled ? await getSetting<string>('cloudAi.model') : undefined)
       return { asrProvider: modelId || 'local', aiProvider, aiModel: aiModel || undefined, ...executionMeta }
     }
     return executionMeta
@@ -2881,7 +2881,7 @@ export class RecorderOrchestrator {
     })
     if (suppressLateFinalInsertion && baseText.trim()) {
       try {
-        if (!(await getSetting('historyEnabled', true))) {
+        if (!(await getSetting<boolean>('historyEnabled'))) {
           this.finishRun(runId)
           return
         }

@@ -52,7 +52,7 @@ vi.mock('@/services/store', () => ({
       if (harness.suppressLateSettingReadError) throw new Error('private late-insertion setting detail')
     }
     if (key === 'selectedMic' && harness.unrelatedSettingsReadError) throw new Error('microphone setting unavailable')
-    return harness.settings.has(key) ? harness.settings.get(key) : fallback
+    return harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
   }),
   recordUsage: (...args: unknown[]) => harness.recordUsage(...args),
   setActivePresetId: vi.fn(async () => undefined),
@@ -82,13 +82,14 @@ vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: (...args: unknown[]) =>
 
 import en from '@/i18n/locales/en.json'
 import uk from '@/i18n/locales/uk.json'
-import { DEFAULTS } from '@/services/defaults'
+import { DEFAULTS, getDefault } from '@/services/defaults'
 import { setLocale, t } from '@/i18n'
 import { historyFailureReasonDisplay } from '@/i18n/displayNames'
 import { describeProviderError } from '@/lib/errorMessages'
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
+import { MAX_RECORDING_SEC } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
@@ -122,8 +123,12 @@ function prepareRun(
   seam.activeRunId = runId
   if (seam.activeRunAiConfig === null) {
     seam.activeRunAiConfig = {
-      aiEnabled: Boolean(harness.settings.get('aiEnabled')),
-      aiMinDurationSec: Math.max(0, Number(harness.settings.get('aiMinDurationSec')) || 0),
+      aiEnabled: Boolean(harness.settings.has('aiEnabled')
+        ? harness.settings.get('aiEnabled')
+        : getDefault('aiEnabled')),
+      aiMinDurationSec: Math.max(0, Math.min(MAX_RECORDING_SEC, Number(harness.settings.has('aiMinDurationSec')
+        ? harness.settings.get('aiMinDurationSec')
+        : getDefault('aiMinDurationSec')) || 0)),
     }
   }
   seam.audioSentSamples = Math.round(audioDurationSec * 16_000)

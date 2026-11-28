@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const harness = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
@@ -9,7 +10,7 @@ const harness = vi.hoisted(() => ({
 }))
 
 vi.mock('@/services/store', () => ({
-  getSetting: vi.fn(async (key: string, fallback: unknown) => harness.settings.get(key) ?? fallback),
+  getSetting: vi.fn(async (key: string, fallback: unknown) => (harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback))),
   addHistory: (...args: unknown[]) => harness.addHistory(...args),
   deleteHistory: vi.fn(),
   getActivePresetId: vi.fn(),

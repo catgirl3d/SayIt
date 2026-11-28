@@ -48,7 +48,7 @@ vi.mock('@/services/store', () => ({
   getActivePresetId: vi.fn(async () => 'intent'),
   getPromptPresets: vi.fn(async () => [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]),
   getSetting: vi.fn(async (key: string, fallback: unknown) => (
-    harness.settings.has(key) ? harness.settings.get(key) : fallback
+    harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
   )),
   recordUsage: vi.fn(async () => undefined),
   setActivePresetId: vi.fn(async () => undefined),
@@ -83,6 +83,7 @@ vi.mock('@/services/transcription/selectionAi', () => ({
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import type { CaptureEndpoint } from '@/services/micRouting'
+import { getDefault } from '@/services/defaults'
 
 const snapshot = {
   provider: 'openai',
@@ -132,6 +133,21 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('selection-edit service freeze at recording start', () => {
+  it('loads AI cleanup from defaults when the settings store is empty', async () => {
+    harness.settings.clear()
+    const recorder = await createRecorder()
+
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+
+      expect(harness.loadSelectionAiConfig).toHaveBeenCalled()
+      expect(harness.provider.start.mock.calls[0][0]).toMatchObject({ selectionAiConfig: snapshot })
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
   it('loads the snapshot against the captured selection and passes it to the provider', async () => {
     const recorder = await createRecorder()
     await recorder.startRecording()

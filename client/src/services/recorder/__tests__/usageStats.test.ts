@@ -49,6 +49,7 @@ vi.mock('../../textPostProcess', () => textPostProcess)
 vi.mock('../../transcription', () => ({ getProvider: vi.fn(() => provider) }))
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { getDefault } from '@/services/defaults'
 
 type TestOrchestrator = Record<string, unknown> & {
   activeRunId: number
@@ -119,6 +120,12 @@ function createRealFinalOrchestrator() {
 const FINAL = { asrText: 'hello', llmText: 'hello', asrMs: 10, llmMs: 0, durationSec: 2 }
 const EXPECTED_EVENT = { charCount: 5, durationSec: 2, appId: 'unknown', workMode: 'server', promptPresetId: undefined }
 
+function mockSettings(historyEnabled: boolean) {
+  store.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+    key === 'historyEnabled' ? historyEnabled : getDefault(key, fallback)
+  ))
+}
+
 describe('usage recording', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -133,7 +140,7 @@ describe('usage recording', () => {
     'records exactly one usage event when history enabled is $historyEnabled',
     async ({ historyEnabled }) => {
       const orchestrator = createOrchestrator()
-      store.getSetting.mockResolvedValue(historyEnabled)
+      mockSettings(historyEnabled)
 
       callbacksFor(orchestrator).onFinal?.(FINAL)
 
@@ -147,7 +154,7 @@ describe('usage recording', () => {
   it('records the known app, selected prompt preset, and hold duration from a real final callback', async () => {
     const orchestrator = createRealFinalOrchestrator()
     provider.mode = 'cloud_api'
-    store.getSetting.mockResolvedValue(false)
+    mockSettings(false)
 
     callbacksFor(orchestrator).onFinal?.({
       asrText: 'hello',
@@ -172,7 +179,7 @@ describe('usage recording', () => {
 
   it('does not record usage when the final result has no text', async () => {
     const orchestrator = createOrchestrator()
-    store.getSetting.mockResolvedValue(false)
+    mockSettings(false)
 
     callbacksFor(orchestrator).onFinal?.({ ...FINAL, asrText: '', llmText: '' })
 
@@ -182,7 +189,7 @@ describe('usage recording', () => {
 
   it('keeps delivering text and skips the stats event when recording fails', async () => {
     const orchestrator = createOrchestrator()
-    store.getSetting.mockResolvedValue(false)
+    mockSettings(false)
     store.recordUsage.mockRejectedValue(new Error('db unavailable'))
 
     callbacksFor(orchestrator).onFinal?.(FINAL)
