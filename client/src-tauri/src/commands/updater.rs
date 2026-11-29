@@ -375,6 +375,37 @@ const FORK_MANIFEST_URL: &str =
 /// same bound before publishing.
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
+async fn read_manifest_body(mut resp: reqwest::Response) -> Result<Value, String> {
+    // Fast refusal when the server declares an oversized body: nothing is read.
+    if let Some(len) = resp.content_length() {
+        if len > MAX_MANIFEST_BYTES {
+            return Err(format!(
+                "Manifest response too large: {} bytes (limit {})",
+                len, MAX_MANIFEST_BYTES
+            ));
+        }
+    }
+
+    // A missing or lying Content-Length must not let the process buffer an unbounded body.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Manifest request failed: {}", e))?
+    {
+        if chunk.len() as u64 > MAX_MANIFEST_BYTES - bytes.len() as u64 {
+            return Err(format!(
+                "Manifest response too large: the body exceeds the {} byte limit",
+                MAX_MANIFEST_BYTES
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Manifest response is not valid JSON: {}", e))
+}
+
 /// Fetch the pinned fork update manifest server-side (reqwest).
 ///
 /// The frontend cannot fetch this URL itself: GitHub's release-asset redirect
@@ -422,32 +453,7 @@ pub async fn check_update_manifest(url: String) -> Result<UpdateManifestFetch, S
         return Ok(UpdateManifestFetch { status, body: None });
     }
 
-    // Reject oversized bodies BEFORE reading them, using the declared
-    // Content-Length when present; a missing length still gets bounded by the
-    // byte-collect limit below, so neither path can buffer an unbounded asset.
-    if let Some(len) = resp.content_length() {
-        if len > MAX_MANIFEST_BYTES {
-            return Err(format!(
-                "Manifest response too large: {} bytes (limit {})",
-                len, MAX_MANIFEST_BYTES
-            ));
-        }
-    }
-
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Manifest request failed: {}", e))?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(format!(
-            "Manifest response too large: {} bytes (limit {})",
-            bytes.len(),
-            MAX_MANIFEST_BYTES
-        ));
-    }
-
-    let body: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Manifest response is not valid JSON: {}", e))?;
+    let body = read_manifest_body(resp).await?;
     Ok(UpdateManifestFetch {
         status,
         body: Some(body),
@@ -885,6 +891,226 @@ pub fn install_downloaded_update(
     // Exit the current application so the installer can overwrite the exe
     app.exit(0);
     Ok(())
+}
+
+#[cfg(test)]
+mod manifest_body_tests {
+    use super::{MAX_MANIFEST_BYTES, read_manifest_body};
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    fn local_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client should build")
+    }
+
+    // Unlike the download helper, this server holds incomplete responses open until released.
+    fn serve_response(
+        response: Vec<u8>,
+        hold_open: bool,
+    ) -> (String, mpsc::Sender<()>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("test server should bind");
+        listener
+            .set_nonblocking(true)
+            .expect("test server listener should be nonblocking");
+        let address = listener
+            .local_addr()
+            .expect("test server address should be available");
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(connection) => break connection,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            panic!("test server timed out waiting for a connection");
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("test server failed to accept: {}", error),
+                }
+            };
+            stream
+                .set_nonblocking(false)
+                .expect("test server stream should be blocking");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("test server read timeout should be set");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(10)))
+                .expect("test server write timeout should be set");
+
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream
+                    .read(&mut buffer)
+                    .expect("test server should read headers");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            assert!(
+                request.windows(4).any(|window| window == b"\r\n\r\n"),
+                "client request headers should be complete"
+            );
+            stream
+                .write_all(&response)
+                .expect("test server should write the response");
+            if hold_open {
+                let _ = release_rx.recv();
+            }
+        });
+        (format!("http://{address}/manifest"), release_tx, server)
+    }
+
+    #[tokio::test]
+    async fn oversized_chunked_body_is_rejected_before_the_response_completes() {
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for (size, byte) in [(32768, b'a'), (32769, b'b')] {
+            response.extend_from_slice(format!("{size:X}\r\n").as_bytes());
+            response.extend(std::iter::repeat_n(byte, size));
+            response.extend_from_slice(b"\r\n");
+        }
+
+        let (url, release, server) = serve_response(response, true);
+        let client = local_client();
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .expect("test server should return response headers");
+        let result = tokio::time::timeout(Duration::from_secs(5), read_manifest_body(resp)).await;
+        let rejected_before_release =
+            matches!(&result, Ok(Err(message)) if message.contains("too large"));
+
+        release
+            .send(())
+            .expect("test server should accept release signal");
+        server.join().expect("test server should finish cleanly");
+
+        assert!(
+            rejected_before_release,
+            "expected immediate too-large rejection before response completion, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_body_without_content_length_within_the_cap_parses() {
+        let body = br#"{"version":"0.2.1"}"#;
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        response.extend_from_slice(format!("{:X}\r\n", body.len()).as_bytes());
+        response.extend_from_slice(body);
+        response.extend_from_slice(b"\r\n0\r\n\r\n");
+        let (url, _release, server) = serve_response(response, false);
+        let client = local_client();
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .expect("test server should return response headers");
+
+        let parsed = read_manifest_body(resp)
+            .await
+            .expect("small chunked JSON body should parse");
+
+        server.join().expect("test server should finish cleanly");
+        assert_eq!(parsed, serde_json::json!({ "version": "0.2.1" }));
+    }
+
+    #[tokio::test]
+    async fn body_exactly_at_the_cap_is_accepted() {
+        let empty_json = "{\"pad\":\"\"}";
+        let padding = "x".repeat(MAX_MANIFEST_BYTES as usize - empty_json.len());
+        let body = format!("{{\"pad\":\"{padding}\"}}");
+        assert_eq!(body.len(), MAX_MANIFEST_BYTES as usize);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes();
+        let (url, _release, server) = serve_response(response, false);
+        let client = local_client();
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .expect("test server should return response headers");
+
+        let parsed = read_manifest_body(resp)
+            .await
+            .expect("body at the exact size limit should parse");
+
+        server.join().expect("test server should finish cleanly");
+        assert_eq!(parsed, serde_json::json!({ "pad": padding }));
+    }
+
+    #[tokio::test]
+    async fn oversized_declared_content_length_is_rejected_without_reading_the_body() {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_MANIFEST_BYTES + 1
+        )
+        .into_bytes();
+        let (url, release, server) = serve_response(response, true);
+        let client = local_client();
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .expect("test server should return response headers");
+        let result = tokio::time::timeout(Duration::from_secs(5), read_manifest_body(resp)).await;
+        let rejected_before_release =
+            matches!(&result, Ok(Err(message)) if message.contains("too large"));
+
+        release
+            .send(())
+            .expect("test server should accept release signal");
+        server.join().expect("test server should finish cleanly");
+
+        assert!(
+            rejected_before_release,
+            "expected declared-length rejection before body read, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_body_below_the_cap_surfaces_a_read_error() {
+        let response =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789"
+                .to_vec();
+        let (url, _release, server) = serve_response(response, false);
+        let client = local_client();
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .expect("test server should return response headers");
+
+        let error = read_manifest_body(resp)
+            .await
+            .expect_err("truncated response should fail");
+
+        server.join().expect("test server should finish cleanly");
+        assert!(
+            error.contains("Manifest request failed"),
+            "truncated body should surface a read error, got {error}"
+        );
+        assert!(
+            !error.contains("too large"),
+            "truncated body should not be reported as oversized, got {error}"
+        );
+    }
 }
 
 #[cfg(test)]
