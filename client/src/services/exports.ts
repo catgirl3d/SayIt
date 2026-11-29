@@ -168,7 +168,7 @@ async function buildHotwordsPayload() {
     getSetting<Record<string, boolean>>(CUSTOM_THEME_ACTIVE_KEY, {}),
     getSetting<string[]>(LEGACY_MANUAL_WORDS_KEY, []),
     getSetting<Record<string, unknown>>('builtinHotwordSets', {}),
-    getSetting('hotwordLearning', null),
+    getSetting('hotwordLearning'),
   ])
 
   // The exported list is the effective one, so a reader that only knows this field still gets the

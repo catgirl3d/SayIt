@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const boundaries = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -50,7 +51,7 @@ describe('client AI polish completion handling', () => {
         'cloudAi.apiKey': '',
         'cloudAi.model': 'fixture-model',
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
   })
 
@@ -236,7 +237,7 @@ describe('client AI polish completion handling', () => {
         'cloudAi.apiKey': '',
         'cloudAi.model': model,
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
 
     const polished = await polishWithClientAi({
@@ -278,7 +279,7 @@ describe('client AI polish completion handling', () => {
         'cloudAi.apiKey': '',
         'cloudAi.model': model,
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
 
     const polished = await polishWithClientAi({
@@ -314,7 +315,7 @@ describe('client AI polish completion handling', () => {
         'cloudAi.reasoningEffort': 'low',
         'cloudAi.serviceTier': 'fast',
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
 
     await polishWithClientAi({
@@ -349,7 +350,7 @@ describe('client AI polish completion handling', () => {
         'cloudAi.reasoningEffort': 'low',
         'cloudAi.serviceTier': 'fast',
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
 
     await polishWithClientAi({
@@ -384,7 +385,7 @@ describe('client AI polish completion handling', () => {
         'cloudAi.reasoningEffort': 'low',
         'cloudAi.serviceTier': 'fast',
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
 
     await polishWithClientAi({
@@ -516,7 +517,7 @@ describe('client AI polish ai.outcome record', () => {
         'cloudAi.apiKey': '',
         'cloudAi.model': 'fixture-model',
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
   })
 
@@ -613,7 +614,7 @@ describe('client AI polish ai.outcome record', () => {
         'cloudAi.apiKey': '',
         'cloudAi.model': 'fixture-model',
       }
-      return settings[key] ?? fallback
+      return settings[key] ?? getDefault(key, fallback)
     })
 
     await polishWithClientAi({ asrText: ASR_COMMAND, durationSec: 2, startOptions: { runId: 7 }, logSource: 'test' })

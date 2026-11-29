@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '../defaults'
 
 const state = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
@@ -16,7 +17,10 @@ const native = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@/services/bridge', () => bridge)
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native.invoke(...args) }))
 vi.mock('@/services/store', () => ({
-  getSetting: vi.fn(async (key: string, fallback: unknown) => state.settings.get(key) ?? fallback),
+  getSetting: vi.fn(async (key: string, fallback?: unknown) => {
+    const saved = state.settings.get(key)
+    return saved === null || saved === undefined ? getDefault(key, fallback) : saved
+  }),
 }))
 vi.mock('@/services/speechInputLanguage', () => ({
   getSpeechInputLanguage: vi.fn(async () => state.settings.get('speechInput.language') ?? 'auto'),
@@ -138,9 +142,9 @@ describe('public diagnostics', () => {
       environment: {
         workMode: 'cloud_api',
         speechInputLanguage: 'auto',
-        aiEnabled: false,
+        aiEnabled: true,
         asrProvider: 'cloud',
-        aiProvider: 'none',
+        aiProvider: 'cloud',
         localAccelerator: 'auto',
       },
     })

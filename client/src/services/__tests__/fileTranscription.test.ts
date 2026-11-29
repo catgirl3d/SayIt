@@ -7,6 +7,7 @@ import {
   type FileTranscriptionSnapshot,
 } from '../fileTranscription'
 import { DEFAULT_LOCAL_MODEL_ID } from '../localModelStatus'
+import { getDefault } from '../defaults'
 
 const profileStoreMocks = vi.hoisted(() => ({
   loadAsrProfiles: vi.fn(),
@@ -100,7 +101,7 @@ describe('file transcription service', () => {
     vi.restoreAllMocks()
     profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [cloudProfile], activeId: cloudProfile.id })
     speechLanguageMocks.getSpeechInputLanguage.mockResolvedValue('uk')
-    storeMocks.getSetting.mockImplementation(async (_key: string, fallback: unknown) => fallback)
+    storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => getDefault(key, fallback))
     storeMocks.setSetting.mockResolvedValue(undefined)
   })
 
@@ -248,7 +249,7 @@ describe('file transcription service', () => {
       storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
         if (key === 'fileTranscription.modelId') return rememberedModelId
         if (key === 'localAsr.modelId') return globalModelId
-        return fallback
+        return getDefault(key, fallback)
       })
       const service = new FileTranscriptionService(harness.bridge, harness.admission)
       return service.loadJobOptions()
@@ -277,14 +278,14 @@ describe('file transcription service', () => {
     const service = new FileTranscriptionService(harness.bridge, harness.admission)
     storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'fileTranscription.language') return 'auto'
-      return fallback
+      return getDefault(key, fallback)
     })
 
     await expect(service.loadJobOptions()).resolves.toMatchObject({ language: 'auto' })
 
     storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'fileTranscription.language') return ''
-      return fallback
+      return getDefault(key, fallback)
     })
     await expect(service.loadJobOptions()).resolves.toMatchObject({ language: 'uk' })
   })
@@ -293,7 +294,7 @@ describe('file transcription service', () => {
     const harness = createHarness()
     storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'fileTranscription.cloudWindowSeconds') return 180
-      return fallback
+      return getDefault(key, fallback)
     })
     const service = new FileTranscriptionService(harness.bridge, harness.admission)
 
@@ -309,7 +310,7 @@ describe('file transcription service', () => {
       profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: availableProfiles, activeId })
       storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
         if (key === 'fileTranscription.cloudProfileId') return remembered
-        return fallback
+        return getDefault(key, fallback)
       })
       return service.loadJobOptions()
     }
@@ -402,7 +403,7 @@ describe('file transcription service', () => {
     })
     storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'localAsr.accelerator') return 'gpu'
-      return fallback
+      return getDefault(key, fallback)
     })
     const service = new FileTranscriptionService(harness.bridge, harness.admission)
 

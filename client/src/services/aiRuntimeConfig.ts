@@ -22,12 +22,12 @@ export interface RuntimeAiConfig {
 
 export async function loadRuntimeAiConfig(): Promise<RuntimeAiConfig> {
   const [provider, apiUrl, apiKey, model, reasoningEffort, serviceTier] = await Promise.all([
-    getSetting('cloudAi.provider', 'openai_compat') as Promise<string>,
-    getSetting('cloudAi.apiUrl', '') as Promise<string>,
-    getSetting('cloudAi.apiKey', '') as Promise<string>,
-    getSetting('cloudAi.model', '') as Promise<string>,
-    getSetting('cloudAi.reasoningEffort', '') as Promise<string>,
-    getSetting('cloudAi.serviceTier', '') as Promise<string>,
+    getSetting<string>('cloudAi.provider'),
+    getSetting<string>('cloudAi.apiUrl'),
+    getSetting<string>('cloudAi.apiKey'),
+    getSetting<string>('cloudAi.model'),
+    getSetting<string>('cloudAi.reasoningEffort'),
+    getSetting<string>('cloudAi.serviceTier'),
   ])
   return {
     provider,

@@ -62,10 +62,10 @@ export async function collectPublicDiagnosticsEnvironment(): Promise<PublicDiagn
   const workMode = normalizeWorkMode(getWorkMode())
   const [speechInputLanguage, aiEnabledValue, asrProviderValue, aiProviderValue, acceleratorValue] = await Promise.all([
     getSpeechInputLanguage(),
-    getSetting('aiEnabled', false),
-    getSetting('cloudAsr.provider', ''),
-    getSetting('cloudAi.provider', ''),
-    getSetting('localAsr.accelerator', 'auto'),
+    getSetting<boolean>('aiEnabled'),
+    getSetting<string>('cloudAsr.provider'),
+    getSetting<string>('cloudAi.provider'),
+    getSetting<string>('localAsr.accelerator'),
   ])
   const aiEnabled = aiEnabledValue === true
 

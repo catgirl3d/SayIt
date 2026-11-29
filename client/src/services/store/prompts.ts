@@ -155,7 +155,7 @@ export function builtinPromptContentHash(content: string): string {
 }
 
 export async function getBuiltinPromptLanguage(): Promise<BuiltinPromptLanguage> {
-  return normalizeBuiltinPromptLanguage(await getSetting('ai.builtinPromptLanguage', DEFAULT_BUILTIN_PROMPT_LANGUAGE))
+  return normalizeBuiltinPromptLanguage(await getSetting('ai.builtinPromptLanguage'))
 }
 
 export async function setBuiltinPromptLanguage(language: BuiltinPromptLanguage): Promise<void> {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 import {
   ASR_ACTIVE_PROFILE_KEY,
   ASR_AUTO_CREATED_KEY,
@@ -25,7 +26,10 @@ const failedWrites = vi.hoisted(() => new Set<string>())
 const writeStarted = vi.hoisted(() => new Map<string, () => void>())
 
 vi.mock('@/services/store', () => ({
-  getSetting: vi.fn(async (key: string, fallback: unknown) => storedSettings.get(key) ?? fallback),
+  getSetting: vi.fn(async (key: string, fallback: unknown) => {
+    const saved = storedSettings.get(key)
+    return saved === null || saved === undefined ? getDefault(key, fallback) : saved
+  }),
   setSetting: vi.fn(async (key: string, value: unknown) => {
     writeStarted.get(key)?.()
     if (failedWrites.has(key)) throw new Error(`write failed: ${key}`)

@@ -407,7 +407,7 @@ export async function startCapture(
   await teardownCapture()
   ensureCurrent()
 
-  const boostConfig = await getSetting('micBoost', DEFAULT_MIC_BOOST)
+  const boostConfig = await getSetting<unknown>('micBoost')
     .then(resolveMicBoost)
     .catch(() => resolveMicBoost(DEFAULT_MIC_BOOST))
   ensureCurrent()
