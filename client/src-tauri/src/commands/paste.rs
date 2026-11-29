@@ -36,14 +36,14 @@ pub fn paste_text(
                 .as_deref()
                 .and_then(|f| f.parse::<isize>().ok())
                 .unwrap_or(0);
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[RUST] [paste] pre-probed hwnd target={} focus={}",
                 target_val, focus_val
             ));
             inject::inject_text_to_hwnd(&text, target_val, focus_val, restore_clipboard)
         }
         _ => {
-            crate::commands::system::write_log_line(
+            crate::logging::write_log_line(
                 "[RUST] [paste] no pre-probed hwnd, fallback to inject_text",
             );
             inject::inject_text(&text, restore_clipboard)

@@ -8,6 +8,7 @@ mod error_protocol;
 mod inject;
 mod keyboard;
 mod locale;
+mod logging;
 mod models;
 mod net_policy;
 mod path_guard;
@@ -228,7 +229,7 @@ fn main() {
                 record.target(),
                 record.args()
             );
-            commands::system::write_log_line(&line);
+            crate::logging::write_log_line(&line);
             writeln!(buf, "{line}")
         })
         .init();
@@ -257,7 +258,7 @@ fn main() {
             } else {
                 "<non-string panic payload>".to_string()
             };
-            commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[PANIC] thread={} at={} msg={}",
                 thread_name, location, msg,
             ));

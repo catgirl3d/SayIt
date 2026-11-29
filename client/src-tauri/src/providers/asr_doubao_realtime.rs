@@ -254,7 +254,7 @@ pub async fn doubao_stream_open(
             }
             Err(e) => {
                 last_err = describe_ws_error(&e);
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [doubao_stream] connect FAILED realtime={} url={} resourceId={} err={}",
                     realtime, url, resource_id, last_err
                 ));
@@ -313,7 +313,7 @@ pub async fn doubao_stream_open(
     let handle = tokio::spawn(run_reader(stream, app.clone(), STATE.clone(), realtime));
     *READER.lock().await = Some(handle);
     ACTIVE.store(true, Ordering::SeqCst);
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [doubao_stream] session open realtime={} endpoint={} reader spawned",
         realtime, chosen_url
     ));
@@ -353,7 +353,7 @@ async fn run_reader(
                     if resp.payload.contains("last packet has been received")
                         || resp.payload.contains("last package has been received")
                     {
-                        crate::commands::system::write_log_line(
+                        crate::logging::write_log_line(
                             "[RUST] [doubao_stream] benign end: last packet already received",
                         );
                         ended_cleanly = true;
@@ -374,7 +374,7 @@ async fn run_reader(
                             if emit_partials {
                                 emit_count += 1;
                                 if emit_count == 1 {
-                                    crate::commands::system::write_log_line(
+                                    crate::logging::write_log_line(
                                         "[RUST] [doubao_stream] emitted first asr-partial",
                                     );
                                 }
@@ -415,7 +415,7 @@ async fn run_reader(
     // This line is the only evidence of who dropped the connection and when: session_ms is the time from connect to
     // this moment. A large since_last_send_ms means we stopped sending ourselves; a small one means the server or the
     // network cut it off.
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [doubao_stream] reader stopped clean={} frames={} emits={} {}{}",
         ended_cleanly,
         frame_count,
@@ -495,7 +495,7 @@ pub async fn doubao_stream_finish() -> Result<String, String> {
             "Session is not open".to_string(),
         ));
     }
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [doubao_stream] finish start {}",
         send_stats()
     ));
@@ -510,7 +510,7 @@ pub async fn doubao_stream_finish() -> Result<String, String> {
             // A send failure is not treated as fatal here: if the connection has dropped, the reader records the cause
             // and the error is returned below.
             if let Err(e) = s.send(tungstenite::Message::Binary(frame.into())).await {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [doubao_stream] finish send last-packet err={}",
                     e
                 ));

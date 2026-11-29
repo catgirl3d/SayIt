@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::commands::system::write_log_line;
 use crate::context::{MonitorBounds, capture_foreground_monitor};
+use crate::logging::write_log_line;
 
 const OVERLAY_DEFAULT_BASE_WIDTH: f64 = 360.0;
 const OVERLAY_BASE_HEIGHT: f64 = 56.0;

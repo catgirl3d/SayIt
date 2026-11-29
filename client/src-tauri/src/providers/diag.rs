@@ -15,8 +15,8 @@
 //      字符中间会直接 panic —— 而这些截断只在出错路径上执行，等于「一出错就崩」，
 //      把一个看得懂的错误变成一次没有日志的崩溃。
 
-use crate::commands::system::write_log_line;
 use crate::error_protocol;
+use crate::logging::write_log_line;
 
 /// 统一前缀。所有 provider 日志共用一个标签，排查时 `Select-String '\[provider\]'`
 /// 一次就能把整条调用链捞出来，不必知道用户用的是哪家。

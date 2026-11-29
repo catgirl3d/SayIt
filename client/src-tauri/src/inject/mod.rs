@@ -62,7 +62,7 @@ impl Drop for ClipboardRestoreGuard {
             let elapsed_ms = scheduled_at.elapsed().as_millis();
             let current_generation = PASTE_GENERATION.load(Ordering::Acquire);
             if current_generation != paste_id {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [inject] clipboard restore skipped pasteId={} reason=superseded currentGeneration={} elapsedMs={}",
                     paste_id, current_generation, elapsed_ms
                 ));
@@ -73,7 +73,7 @@ impl Drop for ClipboardRestoreGuard {
                 // 用户或目标程序若已改写剪贴板，不再用旧内容覆盖它。
                 let current_text = native_get_clipboard_text();
                 if current_text.as_deref() != Some(injected_text.as_str()) {
-                    crate::commands::system::write_log_line(&format!(
+                    crate::logging::write_log_line(&format!(
                         "[RUST] [inject] clipboard restore skipped pasteId={} reason=clipboard_changed currentUtf16Len={} elapsedMs={}",
                         paste_id,
                         current_text
@@ -89,7 +89,7 @@ impl Drop for ClipboardRestoreGuard {
                     Some(text) => set_clipboard_with_retry(text, 3, 20),
                     None => native_clear_clipboard(),
                 };
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [inject] clipboard restore finished pasteId={} restored={} previousUtf16Len={} elapsedMs={}",
                     paste_id,
                     restored,
@@ -402,7 +402,7 @@ unsafe fn do_inject(
         // 连 5 次都写不进剪贴板，基本就是被安全软件的剪贴板保护挡着。
         // 把命中的软件名写进日志和 detail，用户才知道该去哪儿加信任。
         let guards = detect_input_guard_software();
-        crate::commands::system::write_log_line(&format!(
+        crate::logging::write_log_line(&format!(
             "[RUST] [inject] clipboard write failed pasteId={} utf8Len={} utf16Len={} inputGuards={} {}",
             paste_id,
             text.len(),
@@ -423,7 +423,7 @@ unsafe fn do_inject(
     }
 
     let clipboard_matches = native_get_clipboard_text().as_deref() == Some(text);
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [inject] clipboard write ok pasteId={} utf8Len={} utf16Len={} clipboardMatches={} restoreRequested={}",
         paste_id,
         text.len(),
@@ -447,7 +447,7 @@ unsafe fn do_inject(
     // 且会遵循控制台当前输入模式（含 bracketed paste），因此 raw 模式下依然有效。
     let target_class = crate::context::read_class_name(target).to_lowercase();
     if target_class.contains("consolewindowclass") {
-        crate::commands::system::write_log_line(&format!(
+        crate::logging::write_log_line(&format!(
             "[RUST] [inject] console paste attempt hwnd={} class={} textLen={}",
             target.0 as isize,
             target_class,
@@ -469,7 +469,7 @@ unsafe fn do_inject(
         );
 
         if send_ok.0 != 0 {
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[RUST] [inject] console paste ok hwnd={} fgOk={}",
                 target.0 as isize, fg_ok
             ));
@@ -487,7 +487,7 @@ unsafe fn do_inject(
                 uncertain: false,
             };
         }
-        crate::commands::system::write_log_line(
+        crate::logging::write_log_line(
             "[RUST] [inject] console paste failed, fallback to SendInput",
         );
     }
@@ -508,7 +508,7 @@ unsafe fn do_inject(
         || focus_class.contains("scintilla");
 
     if try_wm_paste {
-        crate::commands::system::write_log_line(&format!(
+        crate::logging::write_log_line(&format!(
             "[RUST] [inject] WM_PASTE attempt hwnd={} class={} textLen={}",
             paste_target.0 as isize,
             focus_class,
@@ -527,7 +527,7 @@ unsafe fn do_inject(
         );
 
         if send_ok.0 != 0 {
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[RUST] [inject] WM_PASTE ok hwnd={} class={}",
                 paste_target.0 as isize, focus_class
             ));
@@ -544,14 +544,12 @@ unsafe fn do_inject(
                 uncertain: false,
             };
         }
-        crate::commands::system::write_log_line(
-            "[RUST] [inject] WM_PASTE failed, fallback to SendInput",
-        );
+        crate::logging::write_log_line("[RUST] [inject] WM_PASTE failed, fallback to SendInput");
     }
 
     // Step 3: Fallback — force foreground + SendInput Ctrl+V
     let fg_ok = force_foreground(target);
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [inject] SendInput fallback target={} fg_ok={} class={} textLen={}",
         target.0 as isize,
         fg_ok,
@@ -621,7 +619,7 @@ unsafe fn do_inject(
     // 两者都只能靠日志区分，所以把进程扫描结果一起记下来。
     const ERROR_ACCESS_DENIED: u32 = 5;
     let guards = detect_input_guard_software();
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [inject] SendInput blocked {} inputGuards={}",
         detail, guards
     ));
@@ -641,7 +639,7 @@ unsafe fn do_inject(
             Some(&mut result_val),
         );
         if send_ok.0 != 0 {
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[RUST] [inject] WM_PASTE last-resort ok hwnd={} class={}",
                 paste_target.0 as isize, focus_class
             ));
@@ -653,7 +651,7 @@ unsafe fn do_inject(
                 uncertain: false,
             };
         }
-        crate::commands::system::write_log_line("[RUST] [inject] WM_PASTE last-resort also failed");
+        crate::logging::write_log_line("[RUST] [inject] WM_PASTE last-resort also failed");
     }
 
     let blocked_by_privilege = sent == 0 && last_err == ERROR_ACCESS_DENIED;
@@ -884,7 +882,7 @@ unsafe fn set_clipboard_with_retry(text: &str, max_retries: u32, retry_delay_ms:
             Err(why) => {
                 // 每次都记：能区分「被占用一下、重试就成了」和「一直被拦」，
                 // 这两种给用户的建议完全不同
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [inject] clipboard set attempt {}/{} failed {}",
                     attempt + 1,
                     max_retries,
