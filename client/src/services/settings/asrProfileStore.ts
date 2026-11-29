@@ -12,6 +12,7 @@
 //
 // profiles 里带密钥，会跟着配置导出走（Rust 侧 export_app_settings 是整表导出，无需登记新键）。
 
+import { storeGet } from '@/services/bridge'
 import { getSetting, setSetting } from '@/services/store'
 import { DOUBAO_KEYS, resolveDoubaoConsole } from '@/lib/cloudAsrCreds'
 import {
@@ -110,7 +111,10 @@ async function readPlatformCreds(platform: AsrPlatform): Promise<PlatformCreds> 
     const appId = await getSetting(DOUBAO_KEYS.appId, '') as string
     const accessToken = await getSetting(DOUBAO_KEYS.accessToken, '') as string
     const consoleKey = await getSetting<string>(DOUBAO_KEYS.consoleKey)
-    const mode = resolveDoubaoConsole(await getSetting<string>(DOUBAO_KEYS.console), appId)
+    // Read the raw stored value: getSetting would substitute the DEFAULTS value 'new' for an
+    // unsaved key and hide the legacy console that a stored App ID implies.
+    const savedConsole = await storeGet(DOUBAO_KEYS.console)
+    const mode = resolveDoubaoConsole(typeof savedConsole === 'string' ? savedConsole : null, appId)
     return {
       apiKey: mode === 'new' ? consoleKey : accessToken,
       otherKey: mode === 'new' ? accessToken : consoleKey,

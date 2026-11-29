@@ -39,6 +39,10 @@ vi.mock('@/services/store', () => ({
   }),
 }))
 
+vi.mock('@/services/bridge', () => ({
+  storeGet: vi.fn(async (key: string) => storedSettings.get(key) ?? null),
+}))
+
 beforeEach(() => {
   storedSettings.clear()
   delayedWrites.clear()
@@ -517,5 +521,33 @@ describe('ASR profile persistence', () => {
 
     expect(state.profiles[0]).toMatchObject({ id: 'imported-openai', model: 'gpt-transcribe' })
     expect(state.profiles[0].check).toBeUndefined()
+  })
+
+  it('infers the legacy Doubao console from a saved App ID when no console is saved', async () => {
+    storedSettings.set('cloudAsr.doubao.appId', '123')
+    storedSettings.set('cloudAsr.doubao.apiKey', 'TOKEN')
+
+    const state = await loadAsrProfiles()
+
+    expect(state.profiles.find(({ provider }) => provider === 'doubao_v2')).toMatchObject({
+      console: 'legacy',
+      apiKey: 'TOKEN',
+      appId: '123',
+    })
+  })
+
+  it('keeps a saved new Doubao console even when an App ID is saved', async () => {
+    storedSettings.set('cloudAsr.doubao.appId', '123')
+    storedSettings.set('cloudAsr.doubao.apiKey', 'TOKEN')
+    storedSettings.set('cloudAsr.doubao.console', 'new')
+    storedSettings.set('cloudAsr.doubao.consoleKey', 'NEWKEY')
+
+    const state = await loadAsrProfiles()
+
+    expect(state.profiles.find(({ provider }) => provider === 'doubao_v2')).toMatchObject({
+      console: 'new',
+      apiKey: 'NEWKEY',
+      otherKey: 'TOKEN',
+    })
   })
 })
