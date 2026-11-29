@@ -33,7 +33,7 @@ export default function ContextAwareSection() {
   useEffect(() => {
     let cancelled = false
     void Promise.all([
-      getSetting('contextAwareWritingEnabled', false).catch(() => false),
+      getSetting<boolean>('contextAwareWritingEnabled').catch(() => false),
       getSetting(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT).catch(() => CONTEXT_SELECTION_EDIT_PROMPT),
     ])
       .then(([enabled, prompt]) => {

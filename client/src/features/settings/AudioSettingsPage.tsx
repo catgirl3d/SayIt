@@ -59,9 +59,9 @@ export default function AudioSettingsPage() {
     let cancelled = false
     void (async () => {
       const [mute, readySound, boost] = await Promise.all([
-        getSetting('muteSystemAudioWhileRecording', false).catch(() => false),
-        getSetting('readySoundEnabled', true).catch(() => true),
-        getSetting('micBoost', DEFAULT_MIC_BOOST).catch(() => DEFAULT_MIC_BOOST),
+        getSetting<boolean>('muteSystemAudioWhileRecording').catch(() => false),
+        getSetting<boolean>('readySoundEnabled').catch(() => true),
+        getSetting<unknown>('micBoost').catch(() => DEFAULT_MIC_BOOST),
       ])
       if (cancelled) return
       setMuteSystemAudio(Boolean(mute))
@@ -73,7 +73,7 @@ export default function AudioSettingsPage() {
       }))
     })()
 
-    getSetting('selectedMic', '').then(setSelectedMic).catch(() => { })
+    getSetting<string>('selectedMic').then(setSelectedMic).catch(() => { })
     listMicrophones().then(setMics).catch(() => { })
     return () => { cancelled = true }
   }, [])

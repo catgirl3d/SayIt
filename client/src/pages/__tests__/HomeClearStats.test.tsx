@@ -2,10 +2,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
+import { getDefault } from '@/services/defaults'
 
 const mocks = vi.hoisted(() => ({
   getStats: vi.fn(),
   clearStats: vi.fn(),
+  getSetting: vi.fn(),
   refreshRecorderSettings: vi.fn(),
   emit: vi.fn(),
   statsListeners: [] as Array<() => void>,
@@ -18,7 +20,7 @@ vi.mock('@/services/store', async (importOriginal) => {
     ...actual,
     getStats: (...args: unknown[]) => mocks.getStats(...args),
     clearStats: (...args: unknown[]) => mocks.clearStats(...args),
-    getSetting: vi.fn(async (_key: string, fallback: unknown) => fallback),
+    getSetting: (...args: unknown[]) => mocks.getSetting(...args),
   }
 })
 
@@ -55,6 +57,7 @@ describe('clearing usage statistics', () => {
   beforeEach(() => {
     mocks.getStats.mockReset().mockResolvedValue({ totalDurationSec: 600, totalChars: 5000 })
     mocks.clearStats.mockReset().mockResolvedValue(undefined)
+    mocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => getDefault(key, fallback))
     mocks.refreshRecorderSettings.mockReset().mockResolvedValue(undefined)
     mocks.emit.mockReset().mockResolvedValue(undefined)
     mocks.statsListeners.length = 0

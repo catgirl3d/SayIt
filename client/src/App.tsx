@@ -89,7 +89,7 @@ export default function App({ runtimeConfigReady, needsWorkModeChoice }: AppProp
     // 检查是否需要显示欢迎向导（仅首次安装）
     ;(async () => {
       try {
-        const onboardedVersion = await getSetting('onboardingVersion', '')
+        const onboardedVersion = await getSetting<string>('onboardingVersion')
         if (!onboardedVersion) {
           setShowWelcome(true)
         }

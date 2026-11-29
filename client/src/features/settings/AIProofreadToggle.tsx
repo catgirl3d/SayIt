@@ -21,8 +21,8 @@ export default function AIProofreadToggle() {
 
   useEffect(() => {
     void Promise.all([
-      getSetting('shortcutToggleAi', ''),
-      getSetting('aiMinDurationSec', 0),
+      getSetting<string>('shortcutToggleAi'),
+      getSetting<number>('aiMinDurationSec'),
     ]).then(([savedShortcut, savedMinDuration]) => {
       setShortcut(String(savedShortcut || ''))
       setMinDurationSec(Math.max(0, Math.min(MAX_RECORDING_SEC, Number(savedMinDuration) || 0)))
@@ -31,8 +31,8 @@ export default function AIProofreadToggle() {
 
   const validateShortcut = async (value: string) => {
     const [ptt, handsFree, presetShortcuts] = await Promise.all([
-      getSetting<string>('shortcutPTT', 'ControlRight'),
-      getSetting<string>('shortcutHandsFree', 'AltRight'),
+      getSetting<string>('shortcutPTT'),
+      getSetting<string>('shortcutHandsFree'),
       getPresetShortcuts(),
     ])
     if (pttShortcutConflictsWithAccelerator(ptt, value)) return t('aiProofread.shortcutConflictPtt')

@@ -75,11 +75,11 @@ export default function Home() {
 
     const loadShortcutKeys = () =>
       Promise.all([
-        getSetting('shortcutHandsFree', 'AltRight'),
-        getSetting('shortcutPTT', 'ControlRight'),
+        getSetting<string>('shortcutHandsFree'),
+        getSetting<string>('shortcutPTT'),
       ]).then(([handsFree, ptt]) => {
-        setHandsFreeKey(handsFree as string)
-        setPttKey(ptt as string)
+        setHandsFreeKey(handsFree)
+        setPttKey(ptt)
       })
     void loadShortcutKeys()
     // Refresh the hint live when shortcuts change (wizard / settings page), without a route switch.

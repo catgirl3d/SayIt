@@ -43,7 +43,7 @@ export default function ContextSelectionModelSetting() {
       try {
         const [state, selectedId] = await Promise.all([
           loadAiProfiles(),
-          getSetting(CONTEXT_SELECTION_AI_PROFILE_KEY, ''),
+          getSetting<string>(CONTEXT_SELECTION_AI_PROFILE_KEY),
         ])
         if (disposed || current !== revision.current) return
         setProfiles(state.profiles)

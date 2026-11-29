@@ -103,7 +103,7 @@ export async function reprocessViaServer(
   if (!wsUrl) throw new Error(serverNotConfiguredMessage())
   const [serverAiSource, rawAiMinDurationSec] = await Promise.all([
     readStoredServerAiSource(), // Read-only lookup: History must not overwrite the live provider's runtime value.
-    getSetting('aiMinDurationSec', 0),
+    getSetting<number>('aiMinDurationSec'),
   ])
   const audioDurationSec = (chunk.byteLength / 2) / 16000
   const aiMinDurationSec = Math.max(0, Number(rawAiMinDurationSec) || 0)
@@ -263,7 +263,7 @@ async function polishReprocessed(
   aiEnabled: boolean,
   systemPrompt: string | undefined,
 ): Promise<ClientAiPolishResult> {
-  const aiMinDurationSec = Math.max(0, Number(await getSetting('aiMinDurationSec', 0)) || 0)
+  const aiMinDurationSec = Math.max(0, Number(await getSetting<number>('aiMinDurationSec')) || 0)
   const polish = await polishWithClientAi({
     asrText,
     durationSec,
@@ -357,7 +357,7 @@ export async function reprocessViaLocal(
   const audioB64 = uint8ArrayToBase64(new Uint8Array(chunk))
 
   const modelId = await getSelectedLocalModelId()
-  const accelerator = await getSetting('localAsr.accelerator', 'auto') as string
+  const accelerator = await getSetting<string>('localAsr.accelerator')
 
   // hotwords are not supported on the GGUF engine (transcribe.cpp only wires the whisper family to the initial prompt),
   // so the parameter is kept to avoid changing the caller signature; the backend ignores it.
@@ -406,7 +406,7 @@ export async function buildReprocessMetadata(
     }
   }
   if (workMode === 'local') {
-    const modelId = await getSetting('localAsr.modelId', '') as string
+    const modelId = await getSetting<string>('localAsr.modelId')
     return {
       asrProvider: modelId || 'local',
       aiProvider: result.aiProvider || null,
@@ -583,7 +583,7 @@ export default function History() {
     }
 
     const preset = await getActivePreset()
-    const aiEnabled = await getSetting('aiEnabled', false)
+    const aiEnabled = await getSetting<boolean>('aiEnabled')
 
     // Load hotwords
     let hotwords: string[] = []
@@ -601,7 +601,7 @@ export default function History() {
     const speechLanguagePart = applySpeechLanguageToPrompt(preset, speechLanguage)
     if (systemPrompt && speechLanguagePart) systemPrompt = `${systemPrompt}\n\n${speechLanguagePart}`
     // Consistent with live recording: when "Send hotwords to the AI prompt" is enabled, re-recognition also injects the hotword list into the system prompt
-    if (systemPrompt && (await getSetting('injectHotwordsToPrompt', false))) {
+    if (systemPrompt && (await getSetting<boolean>('injectHotwordsToPrompt'))) {
       const part = buildHotwordInjectionPart(hotwords)
       if (part) systemPrompt = `${systemPrompt}\n\n${part}`
     }

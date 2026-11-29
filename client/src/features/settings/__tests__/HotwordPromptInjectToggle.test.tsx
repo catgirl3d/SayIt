@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
+import { getDefault } from '@/services/defaults'
 import { setAiEnabled } from '@/stores/aiEnabled'
 
 const storeMocks = vi.hoisted(() => ({ getSetting: vi.fn(), setSetting: vi.fn() }))
@@ -16,7 +17,7 @@ import HotwordPromptInjectToggle from '../HotwordPromptInjectToggle'
 describe('HotwordPromptInjectToggle AI state', () => {
   beforeEach(async () => {
     storeMocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => (
-      key === 'injectHotwordsToPrompt' ? true : fallback
+      key === 'injectHotwordsToPrompt' ? true : getDefault(key, fallback)
     ))
     storeMocks.setSetting.mockReset().mockResolvedValue(undefined)
     await setAiEnabled(false)

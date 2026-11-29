@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
+import { getDefault } from '@/services/defaults'
 import AIProviderSection from '../AIProviderSection'
 import { blankProfile, type AiProfile } from '@/services/settings/aiProviderCatalog'
 
@@ -58,7 +59,7 @@ beforeEach(() => {
   profileStoreMocks.saveAiProfiles.mockReset()
   coreMocks.invoke.mockReset()
   storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) =>
-    key === 'workMode' ? 'local' : fallback)
+    key === 'workMode' ? 'local' : getDefault(key, fallback))
   profileStoreMocks.saveAiProfiles.mockResolvedValue(undefined)
 })
 

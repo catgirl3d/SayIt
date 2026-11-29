@@ -165,7 +165,7 @@ export default function DiagnosticsPage() {
       const profile = await loadActiveAsrProfile()
       items.push(await checkCloudAsrHealth(profile))
     } else if (workMode === 'local') {
-      const modelId = await getSetting('localAsr.modelId', '') as string
+      const modelId = await getSetting<string>('localAsr.modelId')
       items.push({ id: 'asr', label: t('diagnostics.health.asr'), status: modelId ? 'ok' : 'error', detail: modelId || t('diagnostics.noModel') })
       // 本地引擎实况：实际绑定的后端（确认 GPU 用上了没）+ 进程内存（模型常驻的真实占用）
       try {
@@ -206,7 +206,7 @@ export default function DiagnosticsPage() {
     // AI 检查：所有模式都先看「AI 整理」总开关。关闭即极速模式（不经 AI），
     // 无论服务器/云 API/本地都应显示「未开启」。此前服务器模式跳过该判断、
     // 固定显示「由服务器提供」，导致用户关掉 AI 整理后诊断页看不出未开启。
-    const aiEnabled = await getSetting('aiEnabled', false) as boolean
+    const aiEnabled = await getSetting<boolean>('aiEnabled')
     if (!aiEnabled) {
       items.push({ id: 'ai', label: t('diagnostics.health.ai'), status: 'disabled', detail: t('diagnostics.aiDisabled') })
     } else if (workMode === 'server') {

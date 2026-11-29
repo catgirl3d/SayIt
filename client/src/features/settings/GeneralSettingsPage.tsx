@@ -40,14 +40,14 @@ export default function GeneralSettingsPage() {
     void (async () => {
       const [launch, clip, history, suppressLateInsertion, retention, audioDays, logDays, autoCheck] = await Promise.all([
         bridge.getAutoLaunch().catch(() => false),
-        getSetting('protectClipboard', true).catch(() => true),
-        getSetting('historyEnabled', true).catch(() => true),
-        getSetting('suppressLateFinalInsertion', false)
+        getSetting<boolean>('protectClipboard').catch(() => true),
+        getSetting<boolean>('historyEnabled').catch(() => true),
+        getSetting<boolean>('suppressLateFinalInsertion')
           .then((value) => Boolean(value), () => null),
-        getSetting('audioRetentionEnabled', true).catch(() => true),
-        getSetting('audioRetentionDays', -1).catch(() => -1),
-        getSetting('logRetentionDays', 30).catch(() => 30),
-        getSetting('autoCheckUpdate', true).catch(() => true),
+        getSetting<boolean>('audioRetentionEnabled').catch(() => true),
+        getSetting<number>('audioRetentionDays').catch(() => -1),
+        getSetting<number>('logRetentionDays').catch(() => 30),
+        getSetting<boolean>('autoCheckUpdate').catch(() => true),
       ])
       if (cancelled) return
       setAutoLaunch(Boolean(launch))

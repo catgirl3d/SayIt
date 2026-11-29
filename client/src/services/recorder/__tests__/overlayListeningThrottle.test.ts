@@ -14,8 +14,9 @@ vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: vi.fn() }))
 
 import { setLocale } from '@/i18n'
 import { DEFAULT_CUSTOM_WAVE, DEFAULT_WAVE_THEME } from '@/lib/overlayWaveColors'
+import { getDefault } from '@/services/defaults'
 import { OVERLAY_WINDOW_WIDTH, OverlayService } from '../OverlayService'
-import { OVERLAY_WIDTH_PRESET_VALUES, OVERLAY_WIDTH_PRESETS } from '../types'
+import { OVERLAY_WIDTH_PRESET_VALUES, OVERLAY_WIDTH_PRESETS, type OverlayWidthPreset } from '../types'
 
 interface RecordedUpdate {
   at: number
@@ -244,7 +245,16 @@ describe('overlay listening payload settings', () => {
     expect(common.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS.short.windowWidth - 8)
   })
 
-  it('uses every declared width preset and falls back to long for an unknown saved width', async () => {
+  it('uses the shared default width before settings are refreshed', () => {
+    const overlay = new OverlayService(() => 0)
+    const common = overlay.getCommonPayload()
+    const preset = OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')]
+
+    expect(common.barCount).toBe(preset.barCount)
+    expect(common.recordingWidth).toBe(preset.windowWidth - 8)
+  })
+
+  it('uses every declared width preset and falls back to the shared default for an unknown saved width', async () => {
     for (const preset of OVERLAY_WIDTH_PRESET_VALUES) {
       savedSettings = { overlayWidth: preset }
       const overlay = new OverlayService(() => 0)
@@ -259,8 +269,8 @@ describe('overlay listening payload settings', () => {
     const fallback = new OverlayService(() => 0)
     await fallback.refreshSettings()
     const fallbackCommon = fallback.getCommonPayload()
-    expect(fallbackCommon.barCount).toBe(OVERLAY_WIDTH_PRESETS.long.barCount)
+    expect(fallbackCommon.barCount).toBe(OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')].barCount)
     expect(fallbackCommon.baseWidth).toBe(OVERLAY_WINDOW_WIDTH)
-    expect(fallbackCommon.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS.long.windowWidth - 8)
+    expect(fallbackCommon.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')].windowWidth - 8)
   })
 })

@@ -37,8 +37,8 @@ export default function ShortcutsSettingsPage() {
 
   useEffect(() => {
     getSetting<string>('shortcutPTT').then((value) => setPttKey(value)).catch(() => { })
-    getSetting('shortcutHandsFree', 'AltRight').then((value) => setHandsFreeKey(value as string)).catch(() => { })
-    getSetting('shortcutToggleAi', '').then((value) => setAiToggleKey(value as string)).catch(() => { })
+    getSetting<string>('shortcutHandsFree').then((value) => setHandsFreeKey(value)).catch(() => { })
+    getSetting<string>('shortcutToggleAi').then((value) => setAiToggleKey(value)).catch(() => { })
   }, [])
 
   const handlePTTChange = async (key: string) => {

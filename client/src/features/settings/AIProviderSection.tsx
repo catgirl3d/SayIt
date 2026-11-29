@@ -362,8 +362,8 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
 
     const fallbackWorkMode = getDefault<string>('workMode')
     void Promise.all([
-      getSetting('workMode', fallbackWorkMode).catch(() => fallbackWorkMode),
-      getSetting(SERVER_AI_SOURCE_KEY, 'managed').catch(() => 'managed'),
+      getSetting<string>('workMode').catch(() => fallbackWorkMode),
+      getSetting<string>(SERVER_AI_SOURCE_KEY).catch(() => 'managed'),
     ]).then(([mode, value]) => {
       if (cancelled) return
       const source = value === 'custom' ? 'custom' : 'managed'
