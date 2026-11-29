@@ -111,12 +111,12 @@ export class OverlayService {
   constructor(private readonly getElapsedSec: () => number) { }
 
   async refreshSettings() {
-    this.theme = normalizeWaveTheme(await getSetting('overlayWaveTheme', DEFAULT_WAVE_THEME))
-    this.customWave = normalizeCustomWave(await getSetting('overlayWaveCustom', DEFAULT_CUSTOM_WAVE))
-    this.showDuration = Boolean(await getSetting('overlayShowDuration', true))
-    this.animationsEnabled = Boolean(await getSetting('ui.animations', true))
-    this.readySoundEnabled = Boolean(await getSetting('readySoundEnabled', true))
-    this.widthPreset = normalizeWidthPreset(await getSetting('overlayWidth', 'medium'))
+    this.theme = normalizeWaveTheme(await getSetting('overlayWaveTheme'))
+    this.customWave = normalizeCustomWave(await getSetting('overlayWaveCustom'))
+    this.showDuration = Boolean(await getSetting('overlayShowDuration'))
+    this.animationsEnabled = Boolean(await getSetting('ui.animations'))
+    this.readySoundEnabled = Boolean(await getSetting('readySoundEnabled'))
+    this.widthPreset = normalizeWidthPreset(await getSetting('overlayWidth'))
   }
 
   /**

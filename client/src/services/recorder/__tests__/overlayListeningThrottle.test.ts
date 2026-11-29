@@ -233,6 +233,17 @@ describe('overlay listening payload settings', () => {
     expect(updates[0].data.animationsEnabled).toBe(false)
   })
 
+  it('uses the registered short width when no overlay width is saved', async () => {
+    savedSettings = {}
+    const overlay = new OverlayService(() => 0)
+    await overlay.refreshSettings()
+
+    const common = overlay.getCommonPayload()
+    expect(common.barCount).toBe(OVERLAY_WIDTH_PRESETS.short.barCount)
+    expect(common.baseWidth).toBe(OVERLAY_WINDOW_WIDTH)
+    expect(common.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS.short.windowWidth - 8)
+  })
+
   it('uses every declared width preset and falls back to long for an unknown saved width', async () => {
     for (const preset of OVERLAY_WIDTH_PRESET_VALUES) {
       savedSettings = { overlayWidth: preset }

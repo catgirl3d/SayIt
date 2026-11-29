@@ -31,7 +31,7 @@ vi.mock('@/services/store', () => ({
   getActivePresetId: vi.fn(async () => 'intent'),
   getPromptPresets: vi.fn(async () => [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]),
   getSetting: vi.fn(async (key: string, fallback: unknown) => (
-    harness.settings.has(key) ? harness.settings.get(key) : fallback
+    harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
   )),
   recordUsage: vi.fn(async () => undefined),
   setActivePresetId: vi.fn(async () => undefined),
@@ -60,6 +60,7 @@ vi.mock('@/services/transcription/selectionAi', () => ({
 }))
 
 import { t } from '@/i18n'
+import { getDefault } from '@/services/defaults'
 import { WebSocketConnectError } from '@/services/runtimeConfig'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 
