@@ -90,7 +90,7 @@ pub fn set_shortcut_capture(on: bool) {
                     // Non-fatal: if the thread is exiting right now, the next
                     // thread reads SHORTCUT_CAPTURE on startup and installs the
                     // hook itself.
-                    crate::commands::system::write_log_line(&format!(
+                    crate::logging::write_log_line(&format!(
                         "[ptt-lifecycle] failed to request the mouse hook from thread {}: {}",
                         thread_id, error,
                     ));
@@ -937,7 +937,7 @@ fn spawn_ptt_member_watchdog(
                         member_vk,
                         "member_watchdog_release",
                     );
-                    crate::commands::system::write_log_line(&format!(
+                    crate::logging::write_log_line(&format!(
                         "[RUST] [ptt] member watchdog cleared vk={} setting={} member={} repeat_silence_ms={} active_before={} queued_release={}",
                         member_vk,
                         state.ptt_setting,
@@ -951,7 +951,7 @@ fn spawn_ptt_member_watchdog(
         }) {
         Ok(handle) => Some(handle),
         Err(error) => {
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[RUST] [ptt] failed to start member watchdog error={}",
                 error,
             ));
@@ -961,7 +961,7 @@ fn spawn_ptt_member_watchdog(
 }
 
 fn emit_ptt_release(state: &HookSharedState, vk: u32, gen: u64, reason: &'static str) {
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [ptt] release vk={} setting={} gen={} reason={}",
         vk, state.ptt_setting, gen, reason,
     ));
@@ -1075,7 +1075,7 @@ fn spawn_ptt_release_watchdog(
                         "missing_keyup_release",
                     );
                     if queued {
-                        crate::commands::system::write_log_line(&format!(
+                        crate::logging::write_log_line(&format!(
                             "[RUST] [ptt] recovered missing keyup vk={} setting={} gen={} member={} repeat_silence_ms={} cleared_mask=0x{:X}",
                             member_vk,
                             state.ptt_setting,
@@ -1091,7 +1091,7 @@ fn spawn_ptt_release_watchdog(
                 let elapsed = started.elapsed();
                 if !warning_sent && elapsed.as_secs() >= WARNING_AFTER_SECS {
                     warning_sent = true;
-                    crate::commands::system::write_log_line(&format!(
+                    crate::logging::write_log_line(&format!(
                         "[RUST] [ptt] 4min timeout warning gen={}",
                         gen,
                     ));
@@ -1120,7 +1120,7 @@ fn spawn_ptt_release_watchdog(
                         vk,
                         "hard_timeout_release",
                     ) {
-                        crate::commands::system::write_log_line(&format!(
+                        crate::logging::write_log_line(&format!(
                             "[RUST] [ptt] hard_timeout_release gen={}",
                             gen,
                         ));
@@ -1131,7 +1131,7 @@ fn spawn_ptt_release_watchdog(
         });
 
     if let Err(error) = result {
-        crate::commands::system::write_log_line(&format!(
+        crate::logging::write_log_line(&format!(
             "[RUST] [ptt] failed to start release watchdog gen={} error={}",
             gen, error,
         ));
@@ -1191,7 +1191,7 @@ pub fn write_health_snapshot(reason: &str) {
     let hook_running = HOOK_RUNNING.load(Ordering::SeqCst);
     let fail_count = TRY_SEND_FAIL_COUNT.load(Ordering::SeqCst);
     let max_dur_us = MAX_CALLBACK_DURATION_US.load(Ordering::SeqCst);
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[ptt-watchdog] reason={} hook_running={} dispatcher_alive={} last_callback_age_ms={} \
          try_send_fail_count={} max_callback_duration_us={}",
         reason, hook_running, dispatcher_alive, last_cb_age_ms, fail_count, max_dur_us,
@@ -1264,7 +1264,7 @@ impl KeyboardHookManager {
         hf_setting: &str,
         ai_toggle_setting: &str,
     ) {
-        crate::commands::system::write_log_line(&format!(
+        crate::logging::write_log_line(&format!(
             "[ptt-lifecycle] start() called ptt_setting={} hf_setting={} ai_toggle_setting={}",
             ptt_setting, hf_setting, ai_toggle_setting,
         ));
@@ -1343,13 +1343,13 @@ impl KeyboardHookManager {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
             HOOK_RUNNING.store(true, Ordering::SeqCst);
             log::info!("Keyboard hook started, thread_id={}", thread_id);
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[ptt-lifecycle] hook started OK thread_id={}",
                 thread_id,
             ));
         } else {
             log::error!("Keyboard hook thread failed to start");
-            crate::commands::system::write_log_line(
+            crate::logging::write_log_line(
                 "[ptt-lifecycle] hook FAILED to start (rx.recv_timeout expired after 5s)",
             );
             self.running.store(false, Ordering::SeqCst);
@@ -1359,7 +1359,7 @@ impl KeyboardHookManager {
 
     /// Stop the keyboard hook
     pub fn stop(&self) {
-        crate::commands::system::write_log_line("[ptt-lifecycle] stop() called");
+        crate::logging::write_log_line("[ptt-lifecycle] stop() called");
         self.running.store(false, Ordering::SeqCst);
         HOOK_RUNNING.store(false, Ordering::SeqCst);
 
@@ -1420,7 +1420,7 @@ impl KeyboardHookManager {
             .take()
         {
             if hook_thread.join().is_err() {
-                crate::commands::system::write_log_line(
+                crate::logging::write_log_line(
                     "[ptt-lifecycle] hook thread panicked while stopping",
                 );
             }
@@ -1452,7 +1452,7 @@ impl KeyboardHookManager {
         ai_toggle_setting: &str,
     ) {
         let count = RECONFIGURE_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        crate::commands::system::write_log_line(&format!(
+        crate::logging::write_log_line(&format!(
             "[ptt-lifecycle] reconfigure() #{} ptt_setting={} hf_setting={} ai_toggle_setting={} — waiting for old hook shutdown",
             count, ptt_setting, hf_setting, ai_toggle_setting,
         ));
@@ -1502,7 +1502,7 @@ impl KeyboardHookManager {
                 // Guard 存活期 = 本线程存活期；线程正常退出或 panic 展开都会触发 Drop，
                 // 从而让看门狗快照立刻看到 dispatcher_alive=false。
                 let _alive_guard = DispatcherAliveGuard::new();
-                crate::commands::system::write_log_line("[ptt-dispatcher] thread started");
+                crate::logging::write_log_line("[ptt-dispatcher] thread started");
                 while let Ok(action) = action_rx.recv() {
                     match action {
                         HookAction::Shutdown => break,
@@ -1512,14 +1512,14 @@ impl KeyboardHookManager {
                             flags,
                             scan_code,
                         } => {
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[RUST] [hook-diag] vk={} msg={} flags=0x{:X} scanCode=0x{:X}",
                                 vk, msg_name, flags, scan_code
                             ));
                         }
                         HookAction::PttDown { vk, gen } => {
                             let setting = &dispatch_state.ptt_setting;
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[RUST] [ptt] keydown vk={} setting={} gen={}",
                                 vk, setting, gen
                             ));
@@ -1548,7 +1548,7 @@ impl KeyboardHookManager {
                             emit_ptt_release(&dispatch_state, vk, gen, reason);
                         }
                         HookAction::HfToggle { vk } => {
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[RUST] [hf] toggle vk={} setting={}",
                                 vk, dispatch_state.hf_setting
                             ));
@@ -1561,7 +1561,7 @@ impl KeyboardHookManager {
                             );
                         }
                         HookAction::AiToggle { vk } => {
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[RUST] [ai-toggle] vk={} setting={}",
                                 vk, dispatch_state.ai_toggle_setting
                             ));
@@ -1575,7 +1575,7 @@ impl KeyboardHookManager {
                         }
                         HookAction::Escape { mode, token } => {
                             let mode_name = escape_action_mode_name(mode);
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[RUST] [escape] action mode={mode_name} token={token}"
                             ));
                             let _ = dispatch_state.app_handle.emit(
@@ -1595,7 +1595,7 @@ impl KeyboardHookManager {
                                 VK_BROWSER_FORWARD => "BrowserForward",
                                 _ => "",
                             };
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[RUST] [shortcut-capture] mouse side button vk={} setting={}",
                                 vk, setting
                             ));
@@ -1610,7 +1610,7 @@ impl KeyboardHookManager {
                     }
                 }
                 log::info!("[ptt] dispatcher thread exited");
-                crate::commands::system::write_log_line(
+                crate::logging::write_log_line(
                     "[ptt-dispatcher] thread exited (shutdown or all senders dropped)",
                 );
                 // _alive_guard drops here, flips DISPATCHER_ALIVE back to false.
@@ -1668,7 +1668,7 @@ impl KeyboardHookManager {
                         }
                         Err(e) => {
                             log::error!("SetWindowsHookExW(WH_MOUSE_LL) failed: {}", e);
-                            crate::commands::system::write_log_line(&format!(
+                            crate::logging::write_log_line(&format!(
                                 "[ptt-lifecycle] mouse hook FAILED to install: {}",
                                 e,
                             ));
@@ -1691,13 +1691,13 @@ impl KeyboardHookManager {
             if let Some(reason) = mouse_hook_reason {
                 // A failed install is already logged by install_mouse_hook.
                 if mouse_hook.is_some() {
-                    crate::commands::system::write_log_line(&format!(
+                    crate::logging::write_log_line(&format!(
                         "[ptt-lifecycle] mouse hook installed (reason: {})",
                         reason.as_str(),
                     ));
                 }
             } else {
-                crate::commands::system::write_log_line(
+                crate::logging::write_log_line(
                     "[ptt-lifecycle] mouse hook not installed (no mouse button bound)",
                 );
             }
@@ -1711,7 +1711,7 @@ impl KeyboardHookManager {
             run_hook_message_loop(thread_id, &mut mouse_hook, || {
                 let installed = install_mouse_hook();
                 if installed.is_some() {
-                    crate::commands::system::write_log_line(
+                    crate::logging::write_log_line(
                         "[ptt-lifecycle] mouse hook installed on demand for shortcut capture",
                     );
                 }
@@ -1731,7 +1731,7 @@ impl KeyboardHookManager {
         state.ptt_hook_alive.store(false, Ordering::SeqCst);
         if let Some(handle) = member_watchdog {
             if handle.join().is_err() {
-                crate::commands::system::write_log_line(
+                crate::logging::write_log_line(
                     "[ptt-lifecycle] member watchdog panicked while stopping",
                 );
             }
@@ -1754,7 +1754,7 @@ impl KeyboardHookManager {
             *s.borrow_mut() = None;
         });
         if dispatcher_thread.join().is_err() {
-            crate::commands::system::write_log_line(
+            crate::logging::write_log_line(
                 "[ptt-lifecycle] dispatcher thread panicked while stopping",
             );
         }

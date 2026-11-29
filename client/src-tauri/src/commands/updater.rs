@@ -1,6 +1,6 @@
 #[cfg(target_os = "windows")]
 use crate::commands::file_transcription;
-use crate::commands::system::write_log_line;
+use crate::logging::write_log_line;
 use crate::storage::Storage;
 use base64::Engine;
 use serde::Serialize;

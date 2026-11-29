@@ -104,7 +104,7 @@ pub fn mute_system_output() -> Result<bool, String> {
                     .map_err(|e| format!("SetMute(true): {}", e))?;
             }
 
-            crate::commands::system::write_log_line(&format!(
+            crate::logging::write_log_line(&format!(
                 "[RUST] [audio_mute] muted output (prev_muted={})",
                 was_muted
             ));
@@ -135,7 +135,7 @@ pub fn restore_system_output() -> Result<bool, String> {
                     std::ptr::null(),
                 )
                 .map_err(|e| format!("SetMute restore: {}", e))?;
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [audio_mute] restored output (mute={})",
                     prev
                 ));
@@ -283,7 +283,7 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
         let default_id = match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
             Ok(device) => get_device_id(&device).ok(),
             Err(error) => {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [audio_mute] eConsole default endpoint unavailable: {}",
                     error
                 ));
@@ -294,7 +294,7 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
         {
             Ok(device) => get_device_id(&device).ok(),
             Err(error) => {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [audio_mute] eCommunications default endpoint unavailable: {}",
                     error
                 ));
@@ -309,7 +309,7 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
                 .map_err(|e| format!("IMMDeviceCollection.Item({}): {}", index, e))?;
             let id = get_device_id(&device)?;
             let name = get_device_friendly_name(&device).map_err(|error| {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [audio_mute] capture endpoint name unavailable: {}",
                     error
                 ));
@@ -318,7 +318,7 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
             let enumerator_name = match get_device_enumerator_name(&device) {
                 Ok(value) => value,
                 Err(error) => {
-                    crate::commands::system::write_log_line(&format!(
+                    crate::logging::write_log_line(&format!(
                         "[RUST] [audio_mute] capture endpoint enumerator unavailable: {}",
                         error
                     ));
@@ -352,7 +352,7 @@ pub fn list_capture_endpoints() -> Vec<CaptureEndpoint> {
         match query_capture_endpoints() {
             Ok(endpoints) => endpoints,
             Err(error) => {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [audio_mute] list_capture_endpoints failed: {}",
                     error
                 ));
@@ -467,7 +467,7 @@ pub fn get_mic_mute_state(device_label: Option<String>) -> MicMuteState {
         match query_mic_mute(device_label.as_deref()) {
             Ok(state) => state,
             Err(e) => {
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [audio_mute] get_mic_mute_state failed: {}",
                     e
                 ));

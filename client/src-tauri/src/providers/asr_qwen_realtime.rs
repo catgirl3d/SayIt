@@ -178,7 +178,7 @@ async fn open_socket(api_key: &str, workspace: &str) -> Result<WsStream, String>
                 format!("WebSocket connection failed: {}", e),
             )
         })?;
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [qwen_stream] connected status={} model={}",
         response.status(),
         MODEL
@@ -218,9 +218,7 @@ async fn configure_session(ws: &mut WsStream, update: serde_json::Value) -> Resu
                 if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
                     let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
                     if event_type == "session.updated" {
-                        crate::commands::system::write_log_line(
-                            "[RUST] [qwen_stream] session updated",
-                        );
+                        crate::logging::write_log_line("[RUST] [qwen_stream] session updated");
                         return Ok(());
                     }
                     if event_type == "error" {
@@ -234,7 +232,7 @@ async fn configure_session(ws: &mut WsStream, update: serde_json::Value) -> Resu
             }
             tungstenite::Message::Close(frame) => {
                 let reason = super::asr_qwen_omni::close_frame_reason(frame);
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [qwen_stream] closed before ready: {}",
                     reason
                 ));
@@ -657,7 +655,7 @@ pub async fn qwen_stream_open(
 
     let workspace = workspace_id.unwrap_or_default();
     let mut ws = open_socket(&config.api_key, &workspace).await?;
-    crate::commands::system::write_log_line(&format!("[RUST] [qwen_stream] realtime={}", realtime));
+    crate::logging::write_log_line(&format!("[RUST] [qwen_stream] realtime={}", realtime));
 
     // Send the session.update configuration.
     // The live stream contract uses 16 kHz audio.
@@ -688,7 +686,7 @@ async fn run_realtime_reader(
     app: AppHandle,
     state: Arc<Mutex<RtState>>,
 ) {
-    crate::commands::system::write_log_line("[RUST] [qwen_stream] realtime reader spawned");
+    crate::logging::write_log_line("[RUST] [qwen_stream] realtime reader spawned");
     let mut emit_count = 0usize;
     while let Some(msg) = stream.next().await {
         let msg = match msg {
@@ -731,7 +729,7 @@ async fn run_realtime_reader(
                     };
                     emit_count += 1;
                     if emit_count == 1 {
-                        crate::commands::system::write_log_line(
+                        crate::logging::write_log_line(
                             "[RUST] [qwen_stream] emitted first asr-partial (text)",
                         );
                     }
@@ -797,7 +795,7 @@ async fn run_realtime_reader(
             _ => {}
         }
     }
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [qwen_stream] reader stopped emits={}",
         emit_count
     ));
@@ -1003,7 +1001,7 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
         }
     }
 
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [qwen_stream] finished completedSegments={} utf8Len={} utf16Len={}",
         completed_count,
         final_text.len(),

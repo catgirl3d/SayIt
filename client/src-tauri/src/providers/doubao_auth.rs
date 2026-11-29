@@ -166,7 +166,7 @@ pub fn log_ws_logid(
         .get("X-Tt-Logid")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("<none>");
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [doubao] {} handshake ok logid={}",
         scope, logid
     ));
@@ -178,7 +178,7 @@ pub fn log_http_logid(scope: &str, headers: &reqwest::header::HeaderMap) {
         .get("X-Tt-Logid")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("<none>");
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [doubao] {} response logid={}",
         scope, logid
     ));

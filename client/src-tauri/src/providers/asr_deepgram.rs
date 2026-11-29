@@ -1032,7 +1032,7 @@ async fn open_realtime_session(
     let keyterms = resolve_keyterms(&config, hotwords.as_deref().unwrap_or(&[]));
     let (ws, warning) =
         connect_for_stream(base, &model, &language, sample_rate, &config, &keyterms).await?;
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [deepgram_stream] connected model={} language={}",
         model, language
     ));
@@ -1265,7 +1265,7 @@ async fn run_realtime_reader(
             if !display.is_empty() {
                 emit_count += 1;
                 if emit_count == 1 {
-                    crate::commands::system::write_log_line(
+                    crate::logging::write_log_line(
                         "[RUST] [deepgram_stream] emitted first asr-partial",
                     );
                 }
@@ -1280,7 +1280,7 @@ async fn run_realtime_reader(
             break;
         }
     }
-    crate::commands::system::write_log_line(&format!(
+    crate::logging::write_log_line(&format!(
         "[RUST] [deepgram_stream] reader stopped emits={}",
         emit_count
     ));
@@ -1652,14 +1652,14 @@ pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String
             Ok(Ok(())) => active.store(false, Ordering::SeqCst),
             Ok(Err(error)) => {
                 active.store(false, Ordering::SeqCst);
-                crate::commands::system::write_log_line(&format!(
+                crate::logging::write_log_line(&format!(
                     "[RUST] [deepgram_stream] finish send CloseStream failed: {}",
                     error
                 ));
             }
             Err(_) => {
                 active.store(false, Ordering::SeqCst);
-                crate::commands::system::write_log_line(
+                crate::logging::write_log_line(
                     "[RUST] [deepgram_stream] finish send CloseStream timed out",
                 );
             }
