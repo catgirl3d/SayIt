@@ -11,9 +11,13 @@ use tauri::{AppHandle, Emitter, State};
 
 // ─── Auto-update ───
 //
-// Division of work: version checking lives in the frontend (updateChecker.ts fetches
-// the pinned fork release manifest and compares versions); Rust is the trusted boundary
-// for downloading, integrity verification, and launching the installer. Three commands:
+// Division of work: version checking stays in the frontend (updateChecker.ts compares
+// versions against the manifest); Rust is the trusted boundary for fetching the pinned
+// fork manifest and for downloading, integrity verification, and launching the installer.
+// Four commands:
+//   · check_update_manifest            fetch the pinned manifest server-side, enforce the
+//                                      64 KiB body cap, and parse JSON; the frontend owns
+//                                      the manifest contract
 //   · download_update                  download the fork release installer, verify the
 //                                      mandatory SHA-512, and authorize it in-memory
 //   · install_downloaded_update        launch the installer only for a package this
