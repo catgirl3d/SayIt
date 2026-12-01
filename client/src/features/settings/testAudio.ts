@@ -7,6 +7,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { base64ToUint8Array, uint8ArrayToBase64 } from '@/lib/encoding'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
+import { PCM_BYTES_PER_SECOND } from '@/services/pcmFormat'
 
 /** Canonical WAV header length of the bundled clips (16 kHz mono PCM16). */
 const WAV_HEADER_BYTES = 44
@@ -26,6 +27,6 @@ export async function prepareTestPcm(language: SpeechInputLanguage): Promise<Pre
   return {
     pcmB64: uint8ArrayToBase64(pcmBytes),
     pcmBytes,
-    audioSec: pcmBytes.length / 2 / 16000,
+    audioSec: pcmBytes.length / PCM_BYTES_PER_SECOND,
   }
 }

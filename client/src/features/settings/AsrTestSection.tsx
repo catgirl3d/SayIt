@@ -16,6 +16,7 @@ import type { WorkMode } from '@/services/transcription'
 import { useT } from '@/i18n/useT'
 import { type SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { transcribeWithAsrProfile } from '@/services/transcription/customAsrRequest'
+import { PCM_BYTES_PER_SECOND } from '@/services/pcmFormat'
 import { prepareTestPcm } from './testAudio'
 
 interface TestResult {
@@ -133,8 +134,8 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
           sock.binaryType = 'arraybuffer'
           sock.onopen = () => {
             sock.send(JSON.stringify({ cmd: 'start', disable_ai: true, language: speechLanguage }))
-            // Send PCM in chunks (3200 bytes = 100 ms of 16 kHz 16-bit mono)
-            const chunkSize = 3200
+            // Send PCM in chunks (100 ms of 16 kHz 16-bit mono)
+            const chunkSize = PCM_BYTES_PER_SECOND / 10
             for (let i = 0; i < pcmBytes.length; i += chunkSize) {
               sock.send(pcmBytes.slice(i, i + chunkSize).buffer)
             }

@@ -9,6 +9,7 @@ import {
 } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
 import { uint8ArrayToBase64 } from '@/lib/encoding'
+import { PCM_BYTES_PER_SECOND } from '@/services/pcmFormat'
 import { getWorkMode } from '@/services/transcription'
 import {
   logAiOutcome,
@@ -103,7 +104,7 @@ export async function reprocessViaServer(
     readStoredServerAiSource(), // Read-only lookup: History must not overwrite the live provider's runtime value.
     getSetting<number>('aiMinDurationSec'),
   ])
-  const audioDurationSec = (chunk.byteLength / 2) / 16000
+  const audioDurationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
   const aiMinDurationSec = Math.max(0, Number(rawAiMinDurationSec) || 0)
   const skipAiForDuration = aiEnabled && aiMinDurationSec > 0 && audioDurationSec < aiMinDurationSec
   const route = resolveAiPolishRoute({ workMode: 'server', serverAiSource, selectionAiChosen: false })
@@ -147,8 +148,8 @@ export async function reprocessViaServer(
       if (hotwords.length > 0) startMsg.hotwords = hotwords
       socket.send(JSON.stringify(startMsg))
 
-      // Send the PCM data in chunks
-      const CHUNK_SIZE = 32000
+      // Send one second of 16 kHz, 16-bit mono PCM per chunk.
+      const CHUNK_SIZE = PCM_BYTES_PER_SECOND
       const totalBytes = chunk.byteLength
       for (let offset = 0; offset < totalBytes; offset += CHUNK_SIZE) {
         const end = Math.min(offset + CHUNK_SIZE, totalBytes)
@@ -280,7 +281,7 @@ export async function reprocessViaCloudApi(
   systemPrompt: string | undefined,
   language: SpeechInputLanguage,
 ): Promise<ReprocessResult> {
-  const durationSec = (chunk.byteLength / 2) / 16000
+  const durationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
   const audioB64 = uint8ArrayToBase64(new Uint8Array(chunk))
 
   const loadedProfile = await loadActiveAsrProfile()
@@ -345,7 +346,7 @@ export async function reprocessViaLocal(
   systemPrompt: string | undefined,
   language: SpeechInputLanguage,
 ): Promise<ReprocessResult> {
-  const durationSec = (chunk.byteLength / 2) / 16000
+  const durationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
   const audioB64 = uint8ArrayToBase64(new Uint8Array(chunk))
 
   const modelId = await getSelectedLocalModelId()
