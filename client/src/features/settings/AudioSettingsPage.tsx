@@ -3,7 +3,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import MicrophoneSection, { type MicVolumeLevel } from './MicrophoneSection'
 import { listMicrophones } from '@/services/audio'
-import { getSetting, setSetting } from '@/services/store'
+import { getSetting, getSettingOrDefault, setSetting } from '@/services/store'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { DEFAULT_MIC_BOOST, resolveMicBoost, type MicBoostSetting } from '@/services/defaults'
 import { drawBars, resetWaveform } from '@/services/waveform'
@@ -59,9 +59,9 @@ export default function AudioSettingsPage() {
     let cancelled = false
     void (async () => {
       const [mute, readySound, boost] = await Promise.all([
-        getSetting<boolean>('muteSystemAudioWhileRecording').catch(() => false),
-        getSetting<boolean>('readySoundEnabled').catch(() => true),
-        getSetting<unknown>('micBoost').catch(() => DEFAULT_MIC_BOOST),
+        getSettingOrDefault<boolean>('muteSystemAudioWhileRecording'),
+        getSettingOrDefault<boolean>('readySoundEnabled'),
+        getSettingOrDefault<unknown>('micBoost'),
       ])
       if (cancelled) return
       setMuteSystemAudio(Boolean(mute))

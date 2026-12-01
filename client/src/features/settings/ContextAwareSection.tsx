@@ -5,7 +5,7 @@ import { Modal } from '@/components/ui/modal'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { refreshRecorderSettings } from '@/services/recorder'
-import { getSetting, setSetting } from '@/services/store'
+import { getSettingOrDefault, setSetting } from '@/services/store'
 import {
   CONTEXT_SELECTION_EDIT_PROMPT,
   CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY,
@@ -33,8 +33,8 @@ export default function ContextAwareSection() {
   useEffect(() => {
     let cancelled = false
     void Promise.all([
-      getSetting<boolean>('contextAwareWritingEnabled').catch(() => false),
-      getSetting(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT).catch(() => CONTEXT_SELECTION_EDIT_PROMPT),
+      getSettingOrDefault<boolean>('contextAwareWritingEnabled'),
+      getSettingOrDefault(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT),
     ])
       .then(([enabled, prompt]) => {
         if (cancelled) return

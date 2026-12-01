@@ -22,6 +22,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 vi.mock('@/services/store', () => ({
   getSetting: (...args: unknown[]) => mocks.getSetting(...args),
+  getSettingOrDefault: (key: string, fallback?: unknown) =>
+    Promise.resolve()
+      .then(() => mocks.getSetting(key, fallback))
+      .catch(() => getDefault(key, fallback)),
   setSetting: (...args: unknown[]) => mocks.setSetting(...args),
 }))
 vi.mock('@/services/audio', () => ({

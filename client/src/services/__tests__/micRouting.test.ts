@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const native = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -11,6 +12,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 vi.mock('../store', () => ({
   getSetting: (...args: unknown[]) => native.getSetting(...args),
+  getSettingOrDefault: (key: string, fallback?: unknown) =>
+    Promise.resolve()
+      .then(() => native.getSetting(key, fallback))
+      .catch(() => getDefault(key, fallback)),
   setSetting: (...args: unknown[]) => native.setSetting(...args),
 }))
 

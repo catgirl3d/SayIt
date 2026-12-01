@@ -8,7 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { themeList } from '@/themes'
 import { switchTheme, getActiveThemeId } from '@/stores/theme'
-import { getSetting, setSetting } from '@/services/store'
+import { getSettingOrDefault, setSetting } from '@/services/store'
 import { getDefault } from '@/services/defaults'
 import { setMotionEnabled } from '@/lib/motion'
 import { refreshOverlaySettings, setStreamingDisplayCache } from '@/services/recorder'
@@ -224,12 +224,12 @@ export default function AppearancePage() {
     let cancelled = false
     void (async () => {
       const [showDuration, streaming, waveTheme, waveCustom, width, animations] = await Promise.all([
-        getSetting<boolean>('overlayShowDuration').catch(() => true),
-        getSetting<boolean>('streamingDisplayEnabled').catch(() => false),
-        getSetting<unknown>('overlayWaveTheme').catch(() => DEFAULT_WAVE_THEME),
-        getSetting<unknown>('overlayWaveCustom').catch(() => DEFAULT_CUSTOM_WAVE),
-        getSetting<string>('overlayWidth').catch(() => getDefault<string>('overlayWidth')),
-        getSetting<boolean>('ui.animations').catch(() => true),
+        getSettingOrDefault<boolean>('overlayShowDuration'),
+        getSettingOrDefault<boolean>('streamingDisplayEnabled'),
+        getSettingOrDefault<unknown>('overlayWaveTheme'),
+        getSettingOrDefault<unknown>('overlayWaveCustom'),
+        getSettingOrDefault<string>('overlayWidth'),
+        getSettingOrDefault<boolean>('ui.animations'),
       ])
       if (cancelled) return
       setOverlayShowDuration(Boolean(showDuration))

@@ -38,12 +38,8 @@ const harness = vi.hoisted(() => ({
   stopCapture: vi.fn(),
 }))
 
-vi.mock('@/services/store', () => ({
-  addHistory: (...args: unknown[]) => harness.addHistory(...args),
-  deleteHistory: (...args: unknown[]) => harness.deleteHistory(...args),
-  getActivePresetId: vi.fn(async () => 'intent'),
-  getPromptPresets: vi.fn(async () => harness.promptPresets),
-  getSetting: vi.fn(async (key: string, fallback: unknown) => {
+vi.mock('@/services/store', () => {
+  const getSetting = vi.fn(async (key: string, fallback: unknown) => {
     const gate = harness.settingGates.get(key)
     if (gate) await gate
     if (key === 'historyEnabled' && harness.historyReadError) throw new Error('history setting unavailable')
@@ -53,11 +49,22 @@ vi.mock('@/services/store', () => ({
     }
     if (key === 'selectedMic' && harness.unrelatedSettingsReadError) throw new Error('microphone setting unavailable')
     return harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
-  }),
-  recordUsage: (...args: unknown[]) => harness.recordUsage(...args),
-  setActivePresetId: vi.fn(async () => undefined),
-  setSetting: vi.fn(async (key: string, value: unknown) => harness.settings.set(key, value)),
-}))
+  })
+  return {
+    addHistory: (...args: unknown[]) => harness.addHistory(...args),
+    deleteHistory: (...args: unknown[]) => harness.deleteHistory(...args),
+    getActivePresetId: vi.fn(async () => 'intent'),
+    getPromptPresets: vi.fn(async () => harness.promptPresets),
+    getSetting,
+    getSettingOrDefault: (key: string, fallback?: unknown) =>
+      Promise.resolve()
+        .then(() => getSetting(key, fallback))
+        .catch(() => getDefault(key, fallback)),
+    recordUsage: (...args: unknown[]) => harness.recordUsage(...args),
+    setActivePresetId: vi.fn(async () => undefined),
+    setSetting: vi.fn(async (key: string, value: unknown) => harness.settings.set(key, value)),
+  }
+})
 vi.mock('@/services/audio', () => ({
   startCapture: (...args: unknown[]) => harness.startCapture(...args),
   stopCapture: () => harness.stopCapture(),

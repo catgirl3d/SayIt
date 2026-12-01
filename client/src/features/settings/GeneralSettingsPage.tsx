@@ -2,7 +2,7 @@ import * as bridge from '@/services/bridge'
 import { useEffect, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { refreshRecorderSettings, setSuppressLateFinalInsertionCache } from '@/services/recorder'
-import { getSetting, setSetting } from '@/services/store'
+import { getSetting, getSettingOrDefault, setSetting } from '@/services/store'
 import { setAutomaticUpdateChecksEnabled } from '@/features/update/autoUpdate'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/ui/segmented'
@@ -40,14 +40,14 @@ export default function GeneralSettingsPage() {
     void (async () => {
       const [launch, clip, history, suppressLateInsertion, retention, audioDays, logDays, autoCheck] = await Promise.all([
         bridge.getAutoLaunch().catch(() => false),
-        getSetting<boolean>('protectClipboard').catch(() => true),
-        getSetting<boolean>('historyEnabled').catch(() => true),
+        getSettingOrDefault<boolean>('protectClipboard'),
+        getSettingOrDefault<boolean>('historyEnabled'),
         getSetting<boolean>('suppressLateFinalInsertion')
           .then((value) => Boolean(value), () => null),
-        getSetting<boolean>('audioRetentionEnabled').catch(() => true),
-        getSetting<number>('audioRetentionDays').catch(() => -1),
-        getSetting<number>('logRetentionDays').catch(() => 30),
-        getSetting<boolean>('autoCheckUpdate').catch(() => true),
+        getSettingOrDefault<boolean>('audioRetentionEnabled'),
+        getSettingOrDefault<number>('audioRetentionDays'),
+        getSettingOrDefault<number>('logRetentionDays'),
+        getSettingOrDefault<boolean>('autoCheckUpdate'),
       ])
       if (cancelled) return
       setAutoLaunch(Boolean(launch))

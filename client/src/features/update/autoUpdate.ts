@@ -32,7 +32,7 @@
 
 import { listen } from '@tauri-apps/api/event'
 import { checkVersionUpdate, type VersionInfo } from './updateChecker'
-import { getSetting, setSetting } from '@/services/store'
+import { getSettingOrDefault, setSetting } from '@/services/store'
 import * as bridge from '@/services/bridge'
 import { addRuntimeEvent } from '@/services/debugLog'
 
@@ -234,7 +234,7 @@ export async function startUpdateService(): Promise<void> {
       addRuntimeEvent('warn', 'update', 'legacy update cleanup failed', { error: String(err) })
     })
 
-    const enabled = await getSetting<boolean>('autoCheckUpdate').catch(() => true)
+    const enabled = await getSettingOrDefault<boolean>('autoCheckUpdate')
     if (!enabled) {
       addRuntimeEvent('info', 'update', 'automatic update checks are disabled by the user')
       return

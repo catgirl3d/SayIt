@@ -6,9 +6,9 @@
 import { PCMResampler } from '../../../server/web/pcm-processor.js'
 import pcmProcessorSource from '../../../server/web/pcm-processor.js?raw'
 import { addRuntimeEvent } from './debugLog'
-import { DEFAULT_MIC_BOOST, resolveMicBoost } from './defaults'
+import { resolveMicBoost } from './defaults'
 import { PCM_BYTES_PER_SECOND, PCM_SAMPLE_RATE } from './pcmFormat'
-import { getSetting } from './store'
+import { getSettingOrDefault } from './store'
 
 let audioCtx: AudioContext | null = null
 let workletNode: AudioWorkletNode | null = null
@@ -407,9 +407,7 @@ export async function startCapture(
   await teardownCapture()
   ensureCurrent()
 
-  const boostConfig = await getSetting<unknown>('micBoost')
-    .then(resolveMicBoost)
-    .catch(() => resolveMicBoost(DEFAULT_MIC_BOOST))
+  const boostConfig = resolveMicBoost(await getSettingOrDefault<unknown>('micBoost'))
   ensureCurrent()
 
   onAudioData = onData

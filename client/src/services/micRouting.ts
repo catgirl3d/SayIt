@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { addRuntimeEvent } from './debugLog'
 import { cleanActiveMicLabel } from './recorder/micSourceReminder'
-import { getSetting, setSetting } from './store'
+import { getSetting, getSettingOrDefault, setSetting } from './store'
 
 /** A capture endpoint reported by the native audio layer. */
 export interface CaptureEndpoint {
@@ -198,7 +198,7 @@ export async function resolveMicPlan(
 
   const [webDevices, lastGoodKey] = await Promise.all([
     options.webDevices ?? snapshotWebInputs(),
-    getSetting<string>(LAST_GOOD_MIC_KEY, '').catch(() => ''),
+    getSettingOrDefault<string>(LAST_GOOD_MIC_KEY, ''),
   ])
 
   return {
