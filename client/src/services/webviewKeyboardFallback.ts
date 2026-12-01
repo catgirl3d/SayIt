@@ -295,7 +295,7 @@ export async function refreshPTTSetting() {
   releasePTT('setting_refreshed')
 
   try {
-    const hfSettingVal = await getSetting('shortcutHandsFree', 'AltRight')
+    const hfSettingVal = await getSetting('shortcutHandsFree')
     hfSetting = String(hfSettingVal ?? 'AltRight')
   } catch {
     hfSetting = 'AltRight'

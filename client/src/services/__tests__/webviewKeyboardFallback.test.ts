@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const dependencies = vi.hoisted(() => ({
   emit: vi.fn(),
@@ -9,7 +10,10 @@ const dependencies = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/event', () => ({ emit: dependencies.emit }))
 vi.mock('../bridge', () => ({ getPTTPhysicalKeyStates: dependencies.getPTTPhysicalKeyStates }))
 vi.mock('../store', () => ({
-  getSetting: async (key: string, fallback?: unknown) => dependencies.settings.get(key) ?? fallback,
+  getSetting: async (key: string, fallback?: unknown) => {
+    const stored = dependencies.settings.get(key)
+    return stored === null || stored === undefined ? getDefault(key, fallback) : stored
+  },
 }))
 
 import { startWebviewKeyboardFallback, stopWebviewKeyboardFallback } from '../webviewKeyboardFallback'
@@ -142,6 +146,15 @@ describe('focused WebView keyboard fallback modifier guard', () => {
       false,
       false,
     ])
+  })
+
+  it('uses the default hands-free shortcut when the setting is missing', async () => {
+    dependencies.settings.set('shortcutPTT', 'ControlRight')
+    await startWebviewKeyboardFallback()
+
+    dispatchKeyboard('keydown', 'AltRight')
+
+    expect(emittedEvents()).toEqual(['toggle-hands-free'])
   })
 
   it('does not block a configured modifier key used as its own PTT or hands-free shortcut', async () => {

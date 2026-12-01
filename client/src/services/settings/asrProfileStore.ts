@@ -12,6 +12,7 @@
 //
 // profiles 里带密钥，会跟着配置导出走（Rust 侧 export_app_settings 是整表导出，无需登记新键）。
 
+import { storeGet } from '@/services/bridge'
 import { getSetting, setSetting } from '@/services/store'
 import { DOUBAO_KEYS, resolveDoubaoConsole } from '@/lib/cloudAsrCreds'
 import {
@@ -105,12 +106,15 @@ interface PlatformCreds {
 }
 
 async function readPlatformCreds(platform: AsrPlatform): Promise<PlatformCreds> {
-  const omniPrompt = await getSetting('cloudAsr.omniSystemPrompt', '') as string
+  const omniPrompt = await getSetting<string>('cloudAsr.omniSystemPrompt')
   if (platform === 'doubao') {
     const appId = await getSetting(DOUBAO_KEYS.appId, '') as string
     const accessToken = await getSetting(DOUBAO_KEYS.accessToken, '') as string
-    const consoleKey = await getSetting(DOUBAO_KEYS.consoleKey, '') as string
-    const mode = resolveDoubaoConsole(await getSetting(DOUBAO_KEYS.console, '') as string, appId)
+    const consoleKey = await getSetting<string>(DOUBAO_KEYS.consoleKey)
+    // Read the raw stored value: getSetting would substitute the DEFAULTS value 'new' for an
+    // unsaved key and hide the legacy console that a stored App ID implies.
+    const savedConsole = await storeGet(DOUBAO_KEYS.console)
+    const mode = resolveDoubaoConsole(typeof savedConsole === 'string' ? savedConsole : null, appId)
     return {
       apiKey: mode === 'new' ? consoleKey : accessToken,
       otherKey: mode === 'new' ? accessToken : consoleKey,
@@ -185,9 +189,9 @@ export function topUpProfiles(
  */
 async function loadAsrProfilesUnlocked(): Promise<AsrProfileState> {
   const [rawProfiles, storedActiveId, rawAuto] = await Promise.all([
-    getSetting(ASR_PROFILES_KEY, [] as unknown[]) as Promise<unknown>,
-    getSetting(ASR_ACTIVE_PROFILE_KEY, '') as Promise<string>,
-    getSetting(ASR_AUTO_CREATED_KEY, [] as unknown[]) as Promise<unknown>,
+    getSetting<unknown>(ASR_PROFILES_KEY),
+    getSetting<string>(ASR_ACTIVE_PROFILE_KEY),
+    getSetting<unknown>(ASR_AUTO_CREATED_KEY),
   ])
 
   let profiles = parseAsrProfiles(rawProfiles)
@@ -211,7 +215,7 @@ async function loadAsrProfilesUnlocked(): Promise<AsrProfileState> {
 
   // 启用项：没有记录时沿用运行时那个 provider 对应的档案（升级前用的就是它）
   if (!activeId && profiles.length > 0) {
-    const legacyProvider = await getSetting('cloudAsr.provider', 'doubao_v2') as string
+    const legacyProvider = await getSetting<string>('cloudAsr.provider')
     activeId = profiles.find((p) => p.provider === legacyProvider)?.id ?? profiles[0].id
     needsWrite = true
   }

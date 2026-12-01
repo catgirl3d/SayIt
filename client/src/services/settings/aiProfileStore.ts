@@ -94,9 +94,9 @@ async function readLegacyData(): Promise<LegacyProviderData[]> {
  */
 async function loadAiProfilesUnlocked(): Promise<AiProfileState> {
   const [migrated, rawProfiles, storedActiveId] = await Promise.all([
-    getSetting(AI_PROFILES_MIGRATED_KEY, false) as Promise<boolean>,
-    getSetting(AI_PROFILES_KEY, [] as unknown[]) as Promise<unknown>,
-    getSetting(AI_ACTIVE_PROFILE_KEY, '') as Promise<string>,
+    getSetting<boolean>(AI_PROFILES_MIGRATED_KEY),
+    getSetting<unknown>(AI_PROFILES_KEY),
+    getSetting<string>(AI_ACTIVE_PROFILE_KEY),
   ])
 
   const parsedProfiles = parseProfiles(rawProfiles)
@@ -112,8 +112,8 @@ async function loadAiProfilesUnlocked(): Promise<AiProfileState> {
     if (profiles.length === 0) {
       const [legacy, legacyProvider, legacyModel] = await Promise.all([
         readLegacyData(),
-        getSetting('cloudAi.provider', '') as Promise<string>,
-        getSetting('cloudAi.model', '') as Promise<string>,
+        getSetting<string>('cloudAi.provider'),
+        getSetting<string>('cloudAi.model'),
       ])
       const result = migrateLegacyProfiles(legacy, legacyProvider, legacyModel)
       profiles = result.profiles

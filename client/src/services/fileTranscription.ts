@@ -343,13 +343,13 @@ export class FileTranscriptionService {
       acceleratorValue,
       globalModelId,
     ] = await Promise.all([
-      getSetting('fileTranscription.engine', ''),
-      getSetting('fileTranscription.modelId', ''),
-      getSetting('fileTranscription.cloudProfileId', ''),
-      getSetting('fileTranscription.cloudWindowSeconds', null),
-      getSetting('fileTranscription.language', ''),
+      getSetting<string>('fileTranscription.engine'),
+      getSetting<string>('fileTranscription.modelId'),
+      getSetting<string>('fileTranscription.cloudProfileId'),
+      getSetting<unknown>('fileTranscription.cloudWindowSeconds'),
+      getSetting<string>('fileTranscription.language'),
       getSpeechInputLanguage(),
-      getSetting('localAsr.accelerator', 'auto'),
+      getSetting<string>('localAsr.accelerator'),
       getSelectedLocalModelId(),
     ])
 
@@ -444,7 +444,7 @@ export class FileTranscriptionService {
       // the worker is invoked. A readable list that lacks the model still reaches
       // the worker, which reports the real reason.
       await checkLocalModelInstalled(invokeIpc, modelId)
-      const acceleratorValue = await getSetting('localAsr.accelerator', 'auto')
+      const acceleratorValue = await getSetting<string>('localAsr.accelerator')
       return {
         ...fileOptions,
         engine: 'local',

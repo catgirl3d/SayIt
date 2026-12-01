@@ -32,11 +32,11 @@ describe('selected local model id', () => {
     expect(DEFAULT_LOCAL_MODEL_ID).toBe('nemotron-asr-streaming-0.6b-gguf')
   })
 
-  it('reads the stored id with the default as the setting fallback', async () => {
+  it('reads the stored id without a redundant caller fallback', async () => {
     getSettingMock.mockResolvedValue('qwen3-asr-1.7b-gguf')
 
     await expect(getSelectedLocalModelId()).resolves.toBe('qwen3-asr-1.7b-gguf')
-    expect(getSettingMock).toHaveBeenCalledWith('localAsr.modelId', DEFAULT_LOCAL_MODEL_ID)
+    expect(getSettingMock).toHaveBeenCalledExactlyOnceWith('localAsr.modelId')
   })
 
   it('treats an empty stored value as the default model', async () => {

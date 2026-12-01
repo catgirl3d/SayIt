@@ -84,7 +84,7 @@ function cloudProviderShort(provider: string): string {
 /** 重新从设置里读一遍模式/模型并广播。相关设置变更后调用。 */
 export async function refreshModeStatus(): Promise<void> {
   const fallbackMode = getDefault<ModeStatusMode>('workMode')
-  const stored = await getSetting('workMode', fallbackMode) as ModeStatusMode
+  const stored = await getSetting<ModeStatusMode>('workMode')
   const mode: ModeStatusMode =
     stored === 'server' || stored === 'local' || stored === 'cloud_api' ? stored : fallbackMode
 

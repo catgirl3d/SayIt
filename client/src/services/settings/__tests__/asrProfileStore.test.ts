@@ -1,4 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 import {
   ASR_ACTIVE_PROFILE_KEY,
   ASR_AUTO_CREATED_KEY,
@@ -25,7 +26,10 @@ const failedWrites = vi.hoisted(() => new Set<string>())
 const writeStarted = vi.hoisted(() => new Map<string, () => void>())
 
 vi.mock('@/services/store', () => ({
-  getSetting: vi.fn(async (key: string, fallback: unknown) => storedSettings.get(key) ?? fallback),
+  getSetting: vi.fn(async (key: string, fallback: unknown) => {
+    const saved = storedSettings.get(key)
+    return saved === null || saved === undefined ? getDefault(key, fallback) : saved
+  }),
   setSetting: vi.fn(async (key: string, value: unknown) => {
     writeStarted.get(key)?.()
     if (failedWrites.has(key)) throw new Error(`write failed: ${key}`)
@@ -33,6 +37,10 @@ vi.mock('@/services/store', () => ({
     if (delay) await delay
     storedSettings.set(key, structuredClone(value))
   }),
+}))
+
+vi.mock('@/services/bridge', () => ({
+  storeGet: vi.fn(async (key: string) => storedSettings.get(key) ?? null),
 }))
 
 beforeEach(() => {
@@ -513,5 +521,33 @@ describe('ASR profile persistence', () => {
 
     expect(state.profiles[0]).toMatchObject({ id: 'imported-openai', model: 'gpt-transcribe' })
     expect(state.profiles[0].check).toBeUndefined()
+  })
+
+  it('infers the legacy Doubao console from a saved App ID when no console is saved', async () => {
+    storedSettings.set('cloudAsr.doubao.appId', '123')
+    storedSettings.set('cloudAsr.doubao.apiKey', 'TOKEN')
+
+    const state = await loadAsrProfiles()
+
+    expect(state.profiles.find(({ provider }) => provider === 'doubao_v2')).toMatchObject({
+      console: 'legacy',
+      apiKey: 'TOKEN',
+      appId: '123',
+    })
+  })
+
+  it('keeps a saved new Doubao console even when an App ID is saved', async () => {
+    storedSettings.set('cloudAsr.doubao.appId', '123')
+    storedSettings.set('cloudAsr.doubao.apiKey', 'TOKEN')
+    storedSettings.set('cloudAsr.doubao.console', 'new')
+    storedSettings.set('cloudAsr.doubao.consoleKey', 'NEWKEY')
+
+    const state = await loadAsrProfiles()
+
+    expect(state.profiles.find(({ provider }) => provider === 'doubao_v2')).toMatchObject({
+      console: 'new',
+      apiKey: 'NEWKEY',
+      otherKey: 'TOKEN',
+    })
   })
 })

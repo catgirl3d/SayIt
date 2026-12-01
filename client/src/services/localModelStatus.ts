@@ -15,7 +15,7 @@ export type LocalModelIpc = <T>(command: string, args?: Record<string, unknown>)
  * src-tauri/src/main.rs applies the same rule to the same setting.
  */
 export async function getSelectedLocalModelId(): Promise<string> {
-  const stored = await getSetting('localAsr.modelId', DEFAULT_LOCAL_MODEL_ID)
+  const stored = await getSetting<string>('localAsr.modelId')
   return String(stored ?? '').trim() || DEFAULT_LOCAL_MODEL_ID
 }
 

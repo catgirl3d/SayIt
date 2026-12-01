@@ -377,7 +377,7 @@ export const DEFAULT_POST_PROCESS: TextPostProcessOptions = {
 }
 
 export async function getTextPostProcessOptions(): Promise<TextPostProcessOptions> {
-  const saved = await getSetting<Partial<TextPostProcessOptions>>(STORAGE_KEY, {})
+  const saved = await getSetting<Partial<TextPostProcessOptions>>(STORAGE_KEY)
   return { ...DEFAULT_POST_PROCESS, ...(saved || {}) }
 }
 

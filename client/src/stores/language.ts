@@ -46,7 +46,7 @@ async function resolvePreference(preference: LanguagePreference): Promise<Locale
  * 必须在首帧渲染之前 await（见 main.tsx），否则会先闪一帧默认语言再跳。
  */
 export async function initLanguage(): Promise<Locale> {
-  const preference = normalizePreference(await getSetting(LANGUAGE_SETTING_KEY, 'auto'))
+  const preference = normalizePreference(await getSetting(LANGUAGE_SETTING_KEY))
   const locale = await resolvePreference(preference)
   setLocale(locale)
   return locale
@@ -79,7 +79,7 @@ export async function switchLanguage(preference: LanguagePreference): Promise<Lo
 
 /** 读回持久化的偏好（可能是 'auto'）；设置页要用它显示当前选中项。 */
 export async function getLanguagePreference(): Promise<LanguagePreference> {
-  return normalizePreference(await getSetting(LANGUAGE_SETTING_KEY, 'auto'))
+  return normalizePreference(await getSetting(LANGUAGE_SETTING_KEY))
 }
 
 /** 当前实际生效的语言（永远是具体值，不会是 'auto'）。 */

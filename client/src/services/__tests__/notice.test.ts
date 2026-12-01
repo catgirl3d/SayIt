@@ -6,7 +6,7 @@ const setSetting = vi.hoisted(() => vi.fn())
 vi.mock('../runtimeConfig', () => ({ getBackendBaseUrl }))
 vi.mock('../store', () => ({ getSetting, setSetting }))
 
-import { fetchActiveNotice, normalizeRemoteNotice } from '../notice'
+import { dismissNotice, fetchActiveNotice, normalizeRemoteNotice } from '../notice'
 
 const base = { id: 'notice-1', level: 'info' as const }
 
@@ -89,6 +89,26 @@ describe('notice loading', () => {
       expect(fetchSpy.mock.calls[0]?.[1]?.redirect).toBe('error')
     },
   )
+
+  it('does not treat a non-array dismissed value as a list of notice ids', async () => {
+    getBackendBaseUrl.mockReturnValue('https://server.example')
+    getSetting.mockResolvedValueOnce('notice-1')
+    const fetchSpy = vi.fn(async (_input: string, _init?: RequestInit) => ({
+      ok: true,
+      json: async () => ({ ...base, title: 'Maintenance notice' }),
+    }))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    await expect(fetchActiveNotice('0.0.0', 'en')).resolves.toMatchObject({ id: 'notice-1' })
+  })
+
+  it('starts a new dismissed list when the saved value is not an array', async () => {
+    getSetting.mockResolvedValueOnce('notice-1')
+
+    await dismissNotice('notice-1')
+
+    expect(setSetting).toHaveBeenCalledWith('dismissedNoticeIds', ['notice-1'])
+  })
 })
 
 describe('normalizeRemoteNotice', () => {

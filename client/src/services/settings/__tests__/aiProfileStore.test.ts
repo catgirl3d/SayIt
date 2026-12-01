@@ -206,3 +206,13 @@ describe('optional-URL normalization on load', () => {
     expect(bridge.storeSetAppSettings).not.toHaveBeenCalled()
   })
 })
+
+describe('empty-store profile migration', () => {
+  it('marks migration complete without creating a profile from the default provider alone', async () => {
+    const state = await loadAiProfiles()
+
+    expect(state).toEqual({ profiles: [], activeId: '' })
+    expect(storedSettings.get('cloudAi.profilesMigrated')).toBe(true)
+    expect(bridge.storeSetAppSettings).not.toHaveBeenCalled()
+  })
+})

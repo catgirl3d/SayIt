@@ -23,7 +23,7 @@ function emitChange() {
 export async function initAiEnabled(): Promise<void> {
   if (initialized) return
   initialized = true
-  const stored = await getSetting('aiEnabled', false)
+  const stored = await getSetting('aiEnabled')
   if (!explicitSet) {
     const next = Boolean(stored)
     if (next !== currentValue) {

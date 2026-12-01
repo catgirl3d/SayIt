@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const state = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
@@ -8,7 +9,10 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: state.invoke }))
 vi.mock('../../services/store', () => ({
-  getSetting: vi.fn(async (key: string, fallback: unknown) => state.settings.get(key) ?? fallback),
+  getSetting: vi.fn(async (key: string, fallback?: unknown) => {
+    const stored = state.settings.get(key)
+    return stored === null || stored === undefined ? getDefault(key, fallback) : stored
+  }),
 }))
 vi.mock('@/services/settings/asrProfileStore', () => ({ loadAsrProfiles: state.loadAsrProfiles }))
 vi.mock('@/services/settings/asrProviderCatalog', () => ({
@@ -123,6 +127,15 @@ describe('mode status local readiness', () => {
     state.settings.set('workMode', 'server')
     await refreshModeStatus()
     expect(getModeStatus()).toMatchObject({ mode: 'server', ready: null, detail: '', blockedReason: '' })
+  })
+
+  it('falls back to the default mode when the saved mode is invalid', async () => {
+    configureLocal()
+    state.settings.set('workMode', 'invalid')
+
+    await refreshModeStatus()
+
+    expect(getModeStatus()).toMatchObject({ mode: 'local', ready: true })
   })
 
   it('shows a localized provider label and readiness for a valid keyless custom endpoint', async () => {

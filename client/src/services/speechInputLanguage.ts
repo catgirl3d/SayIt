@@ -14,7 +14,7 @@ export function normalizeSpeechInputLanguage(value: unknown): SpeechInputLanguag
 }
 
 export async function getSpeechInputLanguage(): Promise<SpeechInputLanguage> {
-  return normalizeSpeechInputLanguage(await getSetting('speechInput.language', 'auto'))
+  return normalizeSpeechInputLanguage(await getSetting('speechInput.language'))
 }
 
 export async function setSpeechInputLanguage(language: SpeechInputLanguage): Promise<void> {

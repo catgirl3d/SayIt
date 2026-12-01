@@ -1,11 +1,29 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import * as bridge from '../bridge'
 import {
   convertChineseNumbers,
+  getTextPostProcessOptions,
   normalizeChinesePunctuation,
   restoreHotwordSpacing,
   stripTrailingPunctuation,
   replacePunctuationWithSpace,
 } from '../textPostProcess'
+
+describe('getTextPostProcessOptions', () => {
+  it('fills missing post-processing options while preserving an explicit false value', async () => {
+    const storeGet = vi.spyOn(bridge, 'storeGet').mockResolvedValue({ normalizeNumbers: false })
+    try {
+      expect(await getTextPostProcessOptions()).toEqual({
+        autoSegment: true,
+        normalizeNumbers: false,
+        stripTrailingPunctuation: false,
+        punctuationToSpace: false,
+      })
+    } finally {
+      storeGet.mockRestore()
+    }
+  })
+})
 
 describe('normalizeChinesePunctuation', () => {
   // Whisper（Groq 的 whisper-large-v3-turbo）转写中文时混用两种宽度：句号给全角，

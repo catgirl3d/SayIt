@@ -167,7 +167,7 @@ export async function fetchActiveNotice(
     if (!matchesVersion(notice, currentVersion)) return null
     if (!withinTimeWindow(notice)) return null
     if (notice.dismissible !== false) {
-      const dismissed = await getSetting<string[]>(DISMISSED_KEY, [])
+      const dismissed = await getSetting<string[]>(DISMISSED_KEY)
       if (Array.isArray(dismissed) && dismissed.includes(notice.id)) return null
     }
     return notice
@@ -178,7 +178,7 @@ export async function fetchActiveNotice(
 
 /** 记住某条公告已被用户关闭（按 id）。 */
 export async function dismissNotice(id: string): Promise<void> {
-  const dismissed = await getSetting<string[]>(DISMISSED_KEY, [])
+  const dismissed = await getSetting<string[]>(DISMISSED_KEY)
   const list = Array.isArray(dismissed) ? dismissed : []
   if (!list.includes(id)) {
     // 只保留最近 50 条，避免无限增长
