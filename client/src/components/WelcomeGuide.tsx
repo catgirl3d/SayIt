@@ -146,12 +146,12 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
   const settingsDirtyRef = useRef(false)
 
   useEffect(() => {
-    getSetting('shortcutHandsFree', 'AltRight').then((k) => {
-      const key = k as string
+    getSetting<string>('shortcutHandsFree').then((k) => {
+      const key = k
       setHfKey(key)
       hfKeyRef.current = key
     })
-    getSetting('shortcutPTT', 'ControlRight').then((value) => setPttKey(value as string))
+    getSetting<string>('shortcutPTT').then((value) => setPttKey(value))
     setWorkMode(getWorkMode())
     void getSpeechInputLanguage().then(setSpeechLanguage)
   }, [])

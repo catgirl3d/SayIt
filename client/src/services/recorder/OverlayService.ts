@@ -1,5 +1,6 @@
 import { getLocale, t, type TranslationKey } from '@/i18n'
 import * as bridge from '../bridge'
+import { getDefault } from '../defaults'
 import { addRuntimeEvent } from '../debugLog'
 import { getSetting } from '../store'
 import { clampSec } from '../timeModel'
@@ -73,7 +74,7 @@ const AI_CLEANUP_FAILURE_TOAST_KEYS: Record<AiFailureReason, TranslationKey> = {
 }
 
 function normalizeWidthPreset(value: unknown): OverlayWidthPreset {
-  return isOverlayWidthPreset(value) ? value : 'long'
+  return isOverlayWidthPreset(value) ? value : getDefault<OverlayWidthPreset>('overlayWidth')
 }
 
 export class OverlayService {
@@ -82,7 +83,7 @@ export class OverlayService {
   private showDuration = true
   private animationsEnabled = true
   private readySoundEnabled = true
-  private widthPreset: OverlayWidthPreset = 'medium'
+  private widthPreset: OverlayWidthPreset = getDefault<OverlayWidthPreset>('overlayWidth')
   private lastFrameAt = 0
   /** Arrival time of the latest PCM frame, which can be newer than `lastFrameAt` when the throttle drops it. */
   private lastPcmAt = 0

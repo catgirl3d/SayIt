@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const mocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -54,7 +55,7 @@ describe('AudioSettingsPage microphone test', () => {
     previousMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
     mocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'selectedMic') return ''
-      return fallback
+      return getDefault(key, fallback)
     })
     mocks.setSetting.mockReset().mockResolvedValue(undefined)
     mocks.listMicrophones.mockReset().mockResolvedValue(visibleInputs('physical-device'))

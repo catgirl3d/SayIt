@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 const mocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -35,7 +36,7 @@ beforeEach(() => {
   mocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => {
     if (key === 'overlayWaveTheme') return 'custom'
     if (key === 'overlayWaveCustom') return SAVED_CUSTOM_WAVE
-    return fallback
+    return getDefault(key, fallback)
   })
   mocks.setSetting.mockReset().mockResolvedValue(undefined)
   mocks.refreshOverlaySettings.mockReset().mockResolvedValue(undefined)
@@ -127,7 +128,7 @@ describe('AppearancePage interface animations', () => {
   it('applies a saved animations=false on mount when no attribute is set yet', async () => {
     mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'ui.animations') return false
-      return fallback
+      return getDefault(key, fallback)
     })
 
     render(<AppearancePage />)
@@ -135,5 +136,43 @@ describe('AppearancePage interface animations', () => {
     const toggle = await screen.findByRole('switch', { name: 'Interface animations' })
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
     expect(document.documentElement.dataset.motion).toBe('off')
+  })
+})
+
+describe('AppearancePage overlay width default', () => {
+  it('selects the shared short default when no width is saved', async () => {
+    render(<AppearancePage />)
+
+    const shortWidth = await screen.findByRole('button', { name: 'Short' })
+    expect(shortWidth.className).toContain('border-primary')
+    expect(screen.getByRole('button', { name: 'Medium' }).className).not.toContain('border-primary')
+  })
+
+  it('selects the short preset when reading the saved width rejects', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'overlayWidth') throw new Error('read failed')
+      return getDefault(key, fallback)
+    })
+
+    render(<AppearancePage />)
+
+    const shortWidth = await screen.findByRole('button', { name: 'Short' })
+    expect(shortWidth.className).toContain('border-primary')
+    expect(screen.getByRole('button', { name: 'Medium' }).className).not.toContain('border-primary')
+    expect(screen.getByRole('button', { name: 'Long' }).className).not.toContain('border-primary')
+  })
+
+  it('selects the short preset when the saved width is invalid', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'overlayWidth') return 'tiny'
+      return getDefault(key, fallback)
+    })
+
+    render(<AppearancePage />)
+
+    const shortWidth = await screen.findByRole('button', { name: 'Short' })
+    expect(shortWidth.className).toContain('border-primary')
+    expect(screen.getByRole('button', { name: 'Medium' }).className).not.toContain('border-primary')
+    expect(screen.getByRole('button', { name: 'Long' }).className).not.toContain('border-primary')
   })
 })

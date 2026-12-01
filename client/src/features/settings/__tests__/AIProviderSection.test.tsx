@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
+import { getDefault } from '@/services/defaults'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import AIProviderSection from '../AIProviderSection'
 import { blankProfile, type AiProfile } from '@/services/settings/aiProviderCatalog'
@@ -153,7 +154,7 @@ describe('AIProviderSection deletion with the real profile store', () => {
     settings.set('cloudAi.profilesMigrated', true)
     settings.set('cloudAi.profiles', [first, profile, third])
     settings.set('cloudAi.activeProfileId', first.id)
-    storeMocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => settings.get(key) ?? fallback)
+    storeMocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => settings.get(key) ?? getDefault(key, fallback))
     storeMocks.setSetting.mockReset().mockImplementation(async (key: string, value: unknown) => {
       settings.set(key, structuredClone(value))
     })
@@ -250,7 +251,7 @@ describe('AIProviderSection usage status', () => {
     storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'workMode') return mode
       if (key === 'server.aiSource') return source
-      return fallback
+      return getDefault(key, fallback)
     })
     render(<AIProviderSection />)
     await screen.findByRole('radio')
@@ -304,7 +305,7 @@ describe('AIProviderSection usage status', () => {
     storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
       if (key === 'workMode') return 'cloud_api'
       if (key === 'server.aiSource') return 'managed'
-      return fallback
+      return getDefault(key, fallback)
     })
     render(<AIProviderSection />)
 

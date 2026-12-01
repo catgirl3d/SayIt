@@ -234,7 +234,7 @@ export async function startUpdateService(): Promise<void> {
       addRuntimeEvent('warn', 'update', 'legacy update cleanup failed', { error: String(err) })
     })
 
-    const enabled = await getSetting('autoCheckUpdate', true).catch(() => true)
+    const enabled = await getSetting<boolean>('autoCheckUpdate').catch(() => true)
     if (!enabled) {
       addRuntimeEvent('info', 'update', 'automatic update checks are disabled by the user')
       return

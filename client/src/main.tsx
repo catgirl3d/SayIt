@@ -61,7 +61,7 @@ async function bootstrap() {
   try {
     // Set the motion attribute before the first render so no surface animates in when the user
     // has turned interface animations off.
-    setMotionEnabled(await getSetting('ui.animations', true))
+    setMotionEnabled(await getSetting<boolean>('ui.animations'))
   } catch (e) {
     console.error('[bootstrap] init motion preference error:', e)
   }

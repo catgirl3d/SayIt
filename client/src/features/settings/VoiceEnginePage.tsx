@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { getDefault } from '@/services/defaults'
 import { getSetting } from '@/services/store'
 import { getWorkMode, type WorkMode } from '@/services/transcription'
 import { applyWorkMode } from '@/services/transcription/applyWorkMode'
@@ -35,8 +34,8 @@ export default function VoiceEnginePage() {
 
   useEffect(() => {
     void getSpeechInputLanguage().then(setSpeechLanguage)
-    getSetting('workMode', getDefault<WorkMode>('workMode')).then((value) => {
-      const v = value as WorkMode
+    getSetting<WorkMode>('workMode').then((value) => {
+      const v = value
       if (v === 'server' || v === 'cloud_api' || v === 'local') setWorkMode(v)
     })
   }, [])

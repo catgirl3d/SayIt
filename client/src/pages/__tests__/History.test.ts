@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { clearRuntimeEvents, getRuntimeEvents } from '@/services/debugLog'
+import { getDefault } from '@/services/defaults'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -66,7 +67,7 @@ function mockCloudProfile(provider = 'openai_transcribe') {
 function mockSettings(settings: Record<string, unknown>) {
   let activeSettings = settings
   mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
-    activeSettings[key] ?? fallback
+    activeSettings[key] ?? getDefault(key, fallback)
   ))
   return (nextSettings: Record<string, unknown>) => { activeSettings = nextSettings }
 }
@@ -313,7 +314,7 @@ describe('history cloud ASR reprocessing', () => {
 
   it('does not relabel cloud reprocess metadata from the runtime provider setting', async () => {
     mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
-      key === 'cloudAsr.provider' ? 'groq_whisper' : fallback
+      key === 'cloudAsr.provider' ? 'groq_whisper' : getDefault(key, fallback)
     ))
 
     const meta = await buildReprocessMetadata('cloud_api', {

@@ -435,7 +435,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
     void refreshModeStatus() // Synchronize the sidebar engine indicator.
 
     try {
-      const accelerator = (await getSetting('localAsr.accelerator', 'auto')) as string
+      const accelerator = await getSetting<string>('localAsr.accelerator')
       if (!isCurrentModelIntent(generation, modelId)) return false
       await invoke<string>('preload_local_model', { modelId, accelerator })
     } catch {
@@ -517,7 +517,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
       selectedModelIdRef.current = selected
       setSelectedModelId(selected)
     }
-    const persistedSource = (await getSetting('localAsr.downloadSource', 'HuggingFace')) as string
+    const persistedSource = await getSetting<string>('localAsr.downloadSource')
     if (isActive()) setDownloadSource(persistedSource)
 
     // 当前选中的模型在折叠区时自动展开，避免"当前模型在列表里找不到"
@@ -1143,8 +1143,8 @@ export function LocalModeAdvancedSection() {
 
   useEffect(() => {
     void (async () => {
-      setAccelerator((await getSetting('localAsr.accelerator', 'auto')) as string)
-      setUnloadIdleMinutes(Number(await getSetting('localAsr.unloadIdleMinutes', 0)) || 0)
+      setAccelerator(await getSetting<string>('localAsr.accelerator'))
+      setUnloadIdleMinutes(Number(await getSetting<number>('localAsr.unloadIdleMinutes')) || 0)
       await refreshDiagnostics()
     })()
   }, [])

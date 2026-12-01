@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import { themeList } from '@/themes'
 import { switchTheme, getActiveThemeId } from '@/stores/theme'
 import { getSetting, setSetting } from '@/services/store'
+import { getDefault } from '@/services/defaults'
 import { setMotionEnabled } from '@/lib/motion'
 import { refreshOverlaySettings, setStreamingDisplayCache } from '@/services/recorder'
 import { isOverlayWidthPreset, OVERLAY_WIDTH_PRESETS, type OverlayWidthPreset } from '@/services/recorder/types'
@@ -185,7 +186,7 @@ export default function AppearancePage() {
   const customWaveSaveRef = useRef<{ timer: ReturnType<typeof setTimeout>; value: CustomWaveColors } | null>(null)
   const [overlayShowDuration, setOverlayShowDuration] = useState(true)
   const [animationsEnabled, setAnimationsEnabled] = useState(true)
-  const [overlayWidth, setOverlayWidth] = useState<OverlayWidthPreset>('medium')
+  const [overlayWidth, setOverlayWidth] = useState<OverlayWidthPreset>(getDefault<OverlayWidthPreset>('overlayWidth'))
   const [streamingDisplay, setStreamingDisplay] = useState(false)
   // Until the saved values have been read, the controls are hidden and carry no transition:
   // this avoids a flash of "default value -> saved value".
@@ -223,12 +224,12 @@ export default function AppearancePage() {
     let cancelled = false
     void (async () => {
       const [showDuration, streaming, waveTheme, waveCustom, width, animations] = await Promise.all([
-        getSetting('overlayShowDuration', true).catch(() => true),
-        getSetting('streamingDisplayEnabled', false).catch(() => false),
-        getSetting('overlayWaveTheme', DEFAULT_WAVE_THEME).catch(() => DEFAULT_WAVE_THEME),
-        getSetting<unknown>('overlayWaveCustom', DEFAULT_CUSTOM_WAVE).catch(() => DEFAULT_CUSTOM_WAVE),
-        getSetting('overlayWidth', 'medium').catch(() => 'medium'),
-        getSetting('ui.animations', true).catch(() => true),
+        getSetting<boolean>('overlayShowDuration').catch(() => true),
+        getSetting<boolean>('streamingDisplayEnabled').catch(() => false),
+        getSetting<unknown>('overlayWaveTheme').catch(() => DEFAULT_WAVE_THEME),
+        getSetting<unknown>('overlayWaveCustom').catch(() => DEFAULT_CUSTOM_WAVE),
+        getSetting<string>('overlayWidth').catch(() => getDefault<string>('overlayWidth')),
+        getSetting<boolean>('ui.animations').catch(() => true),
       ])
       if (cancelled) return
       setOverlayShowDuration(Boolean(showDuration))

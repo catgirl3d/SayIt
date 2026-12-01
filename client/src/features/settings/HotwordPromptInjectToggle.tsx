@@ -27,7 +27,7 @@ export default function HotwordPromptInjectToggle() {
   const [animate, setAnimate] = useState(false)
 
   useEffect(() => {
-    getSetting('injectHotwordsToPrompt', false)
+    getSetting<boolean>('injectHotwordsToPrompt')
       .then((v) => setEnabled(Boolean(v)))
       .finally(() => {
         setReady(true)
