@@ -34,21 +34,36 @@ export interface HotwordBudgetState {
   customThemeActive: Record<string, boolean>
 }
 
+/** The hotword sources an edit can change; a field left out keeps its current value. */
+export type HotwordSourceChange = Partial<Omit<HotwordBudgetState, 'hotwords'>>
+
+/**
+ * Composes the active list after an edit of the hotword sources. Words that belong to no source
+ * (legacy uncategorized terms) stay ahead of the composed sources in their current order. Whether
+ * a word belongs to no source is judged against the sources before the edit, so a word the edit
+ * removes from a source is dropped unless another active source still has it.
+ */
+export function recomposeHotwords(state: HotwordBudgetState, change: HotwordSourceChange): string[] {
+  const currentAllSourceWords = collectAllSourceWords(state.builtinSetWords, state.customThemes)
+  const preservedWords = state.hotwords.filter((word) => !currentAllSourceWords.has(word))
+  return composeHotwords(
+    preservedWords,
+    change.builtinSetWords ?? state.builtinSetWords,
+    change.builtinSetActive ?? state.builtinSetActive,
+    change.customThemes ?? state.customThemes,
+    change.customThemeActive ?? state.customThemeActive,
+  )
+}
+
 /**
  * Composes the active list that results from flipping built-in set `key`. Words that belong to no
  * source (legacy uncategorized terms) are preserved ahead of the composed sources, exactly as the
  * manager does when it toggles a set, so the projection matches what the toggle will store.
  */
 export function composeWithBuiltinSetToggled(state: HotwordBudgetState, key: string): string[] {
-  const currentAllSourceWords = collectAllSourceWords(state.builtinSetWords, state.customThemes)
-  const preservedWords = state.hotwords.filter((w) => !currentAllSourceWords.has(w))
-  return composeHotwords(
-    preservedWords,
-    state.builtinSetWords,
-    { ...state.builtinSetActive, [key]: !state.builtinSetActive[key] },
-    state.customThemes,
-    state.customThemeActive,
-  )
+  return recomposeHotwords(state, {
+    builtinSetActive: { ...state.builtinSetActive, [key]: !state.builtinSetActive[key] },
+  })
 }
 
 /**
@@ -86,15 +101,9 @@ export function builtinSetCopyAllowed(state: HotwordBudgetState, key: string): b
 
 /** Composes the active list that results from flipping custom category `themeId`, as the manager does. */
 export function composeWithCustomThemeToggled(state: HotwordBudgetState, themeId: string): string[] {
-  const currentAllSourceWords = collectAllSourceWords(state.builtinSetWords, state.customThemes)
-  const preservedWords = state.hotwords.filter((w) => !currentAllSourceWords.has(w))
-  return composeHotwords(
-    preservedWords,
-    state.builtinSetWords,
-    state.builtinSetActive,
-    state.customThemes,
-    { ...state.customThemeActive, [themeId]: !state.customThemeActive[themeId] },
-  )
+  return recomposeHotwords(state, {
+    customThemeActive: { ...state.customThemeActive, [themeId]: !state.customThemeActive[themeId] },
+  })
 }
 
 /**
