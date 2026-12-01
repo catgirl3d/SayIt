@@ -9,13 +9,13 @@ import { Feedback } from '@/components/ui/feedback'
 import { getSelectedLocalModelId } from '@/services/localModelStatus'
 import { getEngineDraftDirty, subscribeEngineDraft } from '@/stores/engineDraft'
 import { resolveAsrDisplayModel, resolveQwenOmniModel } from '@/lib/asrModels'
-import { buildAsrProviderConfig, CUSTOM_ASR_PROVIDER, findAsrProvider } from '@/services/settings/asrProviderCatalog'
+import { findAsrProvider } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
 import { describeProviderError, describeServerError } from '@/lib/errorMessages'
 import type { WorkMode } from '@/services/transcription'
 import { useT } from '@/i18n/useT'
 import { type SpeechInputLanguage } from '@/services/speechInputLanguage'
-import { transcribeCustomAsr } from '@/services/transcription/customAsrRequest'
+import { transcribeWithAsrProfile } from '@/services/transcription/customAsrRequest'
 import { prepareTestPcm } from './testAudio'
 
 interface TestResult {
@@ -79,7 +79,6 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
     setTesting(true)
     setResult(null)
     setError(null)
-    let customProfileTest = false
 
     try {
       const cloudProfile = workMode === 'cloud_api' ? await loadActiveAsrProfile() : null
@@ -95,27 +94,16 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
       } else if (workMode === 'cloud_api') {
         const profile = cloudProfile
         if (!profile) throw new Error('No cloud ASR profile is active')
-        customProfileTest = profile.provider === CUSTOM_ASR_PROVIDER
         const entry = findAsrProvider(profile.provider)
         const qwenOmniModel = entry?.omni ? resolveQwenOmniModel(profile.provider) : undefined
 
         const start = performance.now()
-        const r = profile.provider === CUSTOM_ASR_PROVIDER
-          ? await transcribeCustomAsr({
-            profile,
-            audioB64: pcmB64,
-            sampleRate: 16000,
-            language: speechLanguage,
-            hotwords: [],
-            isCurrent: isCurrentTest,
-          })
-          : await invoke<{ text: string; elapsed_ms: number }>('cloud_transcribe', {
-            request: {
-              audio_b64: pcmB64,
-              sample_rate: 16000,
-              asr_config: buildAsrProviderConfig(profile, speechLanguage),
-            },
-          })
+        const r = await transcribeWithAsrProfile({
+          profile,
+          audioB64: pcmB64,
+          language: speechLanguage,
+          isCurrent: isCurrentTest,
+        })
         if (!r || !isCurrentTest()) return
         const totalMs = Math.round(performance.now() - start)
         setResult({
@@ -173,7 +161,6 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
         setResult({ text: r.text, asrMs: r.asrMs, mode: 'server', model: '', audioDurationSec })
       }
     } catch (err) {
-      if (customProfileTest && !isCurrentTest()) return
       const friendly = workMode === 'server'
         ? describeServerError(err, true)
         : describeProviderError(err)

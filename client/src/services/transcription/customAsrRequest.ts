@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
-import { buildAsrProviderConfig, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { buildAsrProviderConfig, CUSTOM_ASR_PROVIDER, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { errorProtocolCode } from '@/lib/errorMessages'
 import type { SpeechInputLanguage } from '../speechInputLanguage'
+import { PCM_SAMPLE_RATE } from '../pcmFormat'
+import type { AsrWarningCode } from './types'
 
 interface CustomAsrResult {
   text: string
@@ -22,6 +24,7 @@ interface CloudTranscribeRequest {
   sample_rate: number
   asr_config: ReturnType<typeof buildAsrProviderConfig>
   hotwords: string[]
+  leading_context_ms?: number
 }
 
 const AUTO_PROTOCOL_MISMATCH_CODE = 'asr_protocol_mismatch'
@@ -120,5 +123,63 @@ export async function transcribeCustomAsr(input: CustomAsrInput): Promise<Custom
       if (!input.isCurrent()) return null
       throw chatError
     }
+  }
+}
+
+/** Result of a cloud ASR request; only the standard providers ever add a warning. */
+export interface CloudAsrResult {
+  text: string
+  elapsed_ms: number
+  warning?: AsrWarningCode
+}
+
+export interface CloudAsrInput {
+  profile: AsrProfile
+  /** Base64 of 16 kHz mono Int16 PCM. */
+  audioB64: string
+  language: SpeechInputLanguage
+  hotwords?: readonly string[]
+  /**
+   * Milliseconds of already-transcribed context at the start of the audio. Only the Deepgram batch
+   * route accepts it, so the caller decides when to pass it; the custom route never receives it.
+   */
+  leadingContextMs?: number
+  isCurrent: () => boolean
+}
+
+/**
+ * Transcribes PCM with a cloud ASR profile: a custom profile goes through transcribeCustomAsr, any
+ * other provider through one cloud_transcribe request. Both routes resolve to null when the run is
+ * no longer current before sending, when the result arrives, or when the request fails, so a stale
+ * run never surfaces a result or an error.
+ */
+export async function transcribeWithAsrProfile(input: CloudAsrInput): Promise<CloudAsrResult | null> {
+  const hotwords = input.hotwords ?? []
+  if (input.profile.provider === CUSTOM_ASR_PROVIDER) {
+    return transcribeCustomAsr({
+      profile: input.profile,
+      audioB64: input.audioB64,
+      sampleRate: PCM_SAMPLE_RATE,
+      language: input.language,
+      hotwords,
+      isCurrent: input.isCurrent,
+    })
+  }
+
+  if (!input.isCurrent()) return null
+  const leadingContextMs = input.leadingContextMs ?? 0
+  const request: CloudTranscribeRequest = {
+    audio_b64: input.audioB64,
+    sample_rate: PCM_SAMPLE_RATE,
+    asr_config: buildAsrProviderConfig(input.profile, input.language),
+    hotwords: [...hotwords],
+    ...(leadingContextMs > 0 ? { leading_context_ms: leadingContextMs } : {}),
+  }
+  try {
+    const result = await invoke<CloudAsrResult>('cloud_transcribe', { request })
+    return input.isCurrent() ? result : null
+  } catch (error) {
+    if (!input.isCurrent()) return null
+    throw error
   }
 }

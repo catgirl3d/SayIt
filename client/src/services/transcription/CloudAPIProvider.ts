@@ -6,10 +6,8 @@ import { isLiveRecognitionProvider, isQwenOmniProvider, isStreamingDisplayReady 
 import { concatByteChunks } from '@/lib/bytes'
 import {
   buildAsrProviderConfig,
-  CUSTOM_ASR_PROVIDER,
   effectiveAsrCredentials,
   resolveAsrRequestMetadata,
-  type AsrProviderConfig,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
@@ -26,7 +24,7 @@ import { PCM_BYTES_PER_SECOND, PCM_SAMPLE_RATE } from '../pcmFormat'
 import { resolveAiPolishRoute } from './aiPolicy'
 import { polishWithClientAi, skipPolish } from './clientAiPolish'
 import { logAiOutcome, outcomeToResultFields, resolveAiOutcome } from './aiOutcome'
-import { transcribeCustomAsr } from './customAsrRequest'
+import { transcribeWithAsrProfile } from './customAsrRequest'
 import {
   DEEPGRAM_KEYTERM_LIMIT,
   type AsrWarningCode,
@@ -41,8 +39,6 @@ import {
   type LiveAsrWarning,
   type WorkMode,
 } from './types'
-
-interface AsrResult { text: string; elapsed_ms: number; warning?: AsrWarningCode }
 
 const LIVE_PCM_BUDGET_BYTES = 384_000
 const LIVE_PCM_BATCH_BYTES = 16_000
@@ -1125,30 +1121,15 @@ export class CloudAPIProvider implements TranscriptionProvider {
           leadingContextMs > 0 && !usesLeadingContext ? withoutLeadingContext(merged, leadingContextMs) : merged,
         )
 
-        const asrConfig: AsrProviderConfig = buildAsrProviderConfig(
-          profile,
-          normalizeSpeechInputLanguage(startOpts.language),
-        )
-
         addRuntimeEvent('info', 'cloud_api', 'ASR started', { provider: asrProvider, durationSec })
-        const asrResult = asrProvider === CUSTOM_ASR_PROVIDER
-          ? await transcribeCustomAsr({
-            profile,
-            audioB64,
-            sampleRate: PCM_SAMPLE_RATE,
-            language: normalizeSpeechInputLanguage(startOpts.language),
-            hotwords: startOpts.hotwords ?? [],
-            isCurrent: () => this.isRunCurrent(runId),
-          })
-          : await invoke<AsrResult>('cloud_transcribe', {
-            request: {
-              audio_b64: audioB64,
-              sample_rate: PCM_SAMPLE_RATE,
-              asr_config: asrConfig,
-              hotwords: startOpts.hotwords ?? [],
-              ...(usesLeadingContext ? { leading_context_ms: leadingContextMs } : {}),
-            },
-          })
+        const asrResult = await transcribeWithAsrProfile({
+          profile,
+          audioB64,
+          language: normalizeSpeechInputLanguage(startOpts.language),
+          hotwords: startOpts.hotwords ?? [],
+          leadingContextMs: usesLeadingContext ? leadingContextMs : undefined,
+          isCurrent: () => this.isRunCurrent(runId),
+        })
         if (!this.isRunCurrent(runId) || !asrResult) return
         if ('warning' in asrResult) this.reportWarning(runId, asrResult.warning)
         asrText = asrResult.text

@@ -5,8 +5,6 @@ import {
   isQwenOmniProvider,
 } from '@/lib/asrModels'
 import {
-  buildAsrProviderConfig,
-  CUSTOM_ASR_PROVIDER,
   resolveAsrRequestMetadata,
 } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
@@ -21,7 +19,7 @@ import {
   type ServerLlmEvidence,
 } from '@/services/transcription/aiOutcome'
 import { polishWithClientAi, skippedPolishResult, skipPolish, type ClientAiPolishResult } from '@/services/transcription/clientAiPolish'
-import { transcribeCustomAsr } from '@/services/transcription/customAsrRequest'
+import { transcribeWithAsrProfile } from '@/services/transcription/customAsrRequest'
 import { readStoredServerAiSource } from '@/services/transcription/serverAiSource'
 import { resolveAiPolishRoute } from '@/services/transcription/aiPolicy'
 import type { AiExecutionSource, AiExecutionStatus, WorkMode } from '@/services/transcription'
@@ -274,7 +272,7 @@ async function polishReprocessed(
   return polish ?? skippedPolishResult(asrText)
 }
 
-/** Cloud API reprocessing: cloud_transcribe for ASR plus the shared client-AI cleanup policy. */
+/** Cloud API reprocessing: profile-based ASR through the shared helper and the shared client-AI cleanup policy. */
 export async function reprocessViaCloudApi(
   chunk: ArrayBuffer,
   hotwords: string[],
@@ -296,21 +294,15 @@ export async function reprocessViaCloudApi(
     requireTranslation: false,
     selectionAiChosen: false,
   })
-  const asrConfig = buildAsrProviderConfig(profile, language)
 
   const asrStart = performance.now()
-  const asrResult = asrProvider === CUSTOM_ASR_PROVIDER
-    ? await transcribeCustomAsr({
-      profile,
-      audioB64,
-      sampleRate: 16000,
-      language,
-      hotwords,
-      isCurrent: () => true,
-    })
-    : await invoke<{ text: string; elapsed_ms: number; warning?: AsrWarningCode }>('cloud_transcribe', {
-      request: { audio_b64: audioB64, sample_rate: 16000, asr_config: asrConfig, hotwords },
-    })
+  const asrResult = await transcribeWithAsrProfile({
+    profile,
+    audioB64,
+    language,
+    hotwords,
+    isCurrent: () => true,
+  })
   if (!asrResult) throw new Error('History reprocessing no longer has an active custom ASR request')
   const asrWarning = asrProvider === 'deepgram'
     && 'warning' in asrResult

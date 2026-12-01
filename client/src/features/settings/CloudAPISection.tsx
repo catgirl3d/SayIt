@@ -16,7 +16,6 @@
 // UI says where it came from.
 
 import { useEffect, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
 import { open as shellOpen } from '@tauri-apps/plugin-shell'
 import { ExternalLink, Info, Plus, RefreshCw } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -42,7 +41,6 @@ import {
   asrProfileCheckShouldInvalidate,
   changeAsrProfileProvider,
   describeAsrMissing,
-  buildAsrProviderConfig,
   CUSTOM_ASR_PROVIDER,
   emptyAsrProfile,
   findAsrProvider,
@@ -61,7 +59,7 @@ import { useBatchTest, type BatchRunResult } from './useBatchTest'
 import { formatCheckedAt, formatLatency, isCheckFresh } from '@/services/settings/aiProviderCatalog'
 import { t, type TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
-import { transcribeCustomAsr } from '@/services/transcription/customAsrRequest'
+import { transcribeWithAsrProfile } from '@/services/transcription/customAsrRequest'
 
 const DOUBAO_CONSOLE_OPTIONS = [
   { value: 'new', labelKey: 'asr.console.new' },
@@ -129,22 +127,12 @@ async function runAsrTest(
   }
   try {
     const start = performance.now()
-    const r = profile.provider === CUSTOM_ASR_PROVIDER
-      ? await transcribeCustomAsr({
-        profile,
-        audioB64: audio.pcmB64,
-        sampleRate: 16000,
-        language,
-        hotwords: [],
-        isCurrent: () => true,
-      })
-      : await invoke<{ text: string; elapsed_ms: number }>('cloud_transcribe', {
-        request: {
-          audio_b64: audio.pcmB64,
-          sample_rate: 16000,
-          asr_config: buildAsrProviderConfig(profile, language),
-        },
-      })
+    const r = await transcribeWithAsrProfile({
+      profile,
+      audioB64: audio.pcmB64,
+      language,
+      isCurrent: () => true,
+    })
     if (!r) throw new Error(t('asr.msg.testCanceled'))
     const latencyMs = Math.round(performance.now() - start)
     const text = r.text.trim()
