@@ -7,6 +7,7 @@ import {
   estimateHotwordTokens,
   getBlockedBuiltinSets,
   getBlockedCustomThemes,
+  recomposeHotwords,
   termAdditionFits,
   type HotwordBudgetState,
 } from '../budget'
@@ -242,6 +243,83 @@ describe('customThemeActivationFits', () => {
       themeActive: { t1: true },
     })
     expect(customThemeActivationFits(state, 't1')).toBe(true)
+  })
+})
+
+describe('recomposeHotwords', () => {
+  it('keeps uncategorized words in their original order before active sources', () => {
+    const state = buildState({
+      builtin: { a: ['builtin-word'] },
+      builtinActive: { a: true },
+      themes: [{ id: 't1', name: 'Theme', words: ['theme-word'] }],
+      themeActive: { t1: true },
+      legacy: ['z-legacy', 'a-legacy'],
+    })
+
+    expect(recomposeHotwords(state, { customThemeActive: { t1: false } })).toEqual([
+      'z-legacy',
+      'a-legacy',
+      'builtin-word',
+    ])
+  })
+
+  it('drops removed words unless another active source still contributes them', () => {
+    const uniqueState = buildState({
+      builtin: {},
+      builtinActive: {},
+      themes: [{ id: 't1', name: 'Theme 1', words: ['unique-word'] }],
+      themeActive: { t1: true },
+    })
+    expect(recomposeHotwords(uniqueState, {
+      customThemes: [{ id: 't1', name: 'Theme 1', words: [] }],
+    })).toEqual([])
+
+    const sharedActiveState = buildState({
+      builtin: {},
+      builtinActive: {},
+      themes: [
+        { id: 't1', name: 'Theme 1', words: ['shared-word'] },
+        { id: 't2', name: 'Theme 2', words: ['shared-word'] },
+      ],
+      themeActive: { t1: true, t2: true },
+    })
+    expect(recomposeHotwords(sharedActiveState, {
+      customThemes: [
+        { id: 't1', name: 'Theme 1', words: [] },
+        { id: 't2', name: 'Theme 2', words: ['shared-word'] },
+      ],
+    })).toEqual(['shared-word'])
+
+    const sharedInactiveState = buildState({
+      builtin: {},
+      builtinActive: {},
+      themes: [
+        { id: 't1', name: 'Theme 1', words: ['inactive-shared-word'] },
+        { id: 't2', name: 'Theme 2', words: ['inactive-shared-word'] },
+      ],
+      themeActive: { t1: true, t2: false },
+    })
+    expect(recomposeHotwords(sharedInactiveState, {
+      customThemes: [
+        { id: 't1', name: 'Theme 1', words: [] },
+        { id: 't2', name: 'Theme 2', words: ['inactive-shared-word'] },
+      ],
+    })).toEqual([])
+  })
+
+  it('uses the existing source fields omitted from the change', () => {
+    const builtinWords = ['builtin-word']
+    const state = buildState({
+      builtin: { a: builtinWords },
+      builtinActive: { a: true },
+      themes: [{ id: 't1', name: 'Theme', words: ['theme-word'] }],
+      themeActive: { t1: false },
+    })
+
+    expect(recomposeHotwords(state, { customThemeActive: { t1: true } })).toEqual([
+      'builtin-word',
+      'theme-word',
+    ])
   })
 })
 

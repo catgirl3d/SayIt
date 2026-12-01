@@ -29,17 +29,16 @@ import {
 import {
   builtinSetActivationFits,
   builtinSetCopyAllowed,
-  composeWithBuiltinSetToggled,
-  composeWithCustomThemeToggled,
   customThemeActivationFits,
   estimateHotwordTokens,
   getBlockedBuiltinSets,
   getBlockedCustomThemes,
+  recomposeHotwords,
   termAdditionFits,
   type HotwordBudgetState,
 } from './budget'
 import { t } from '@/i18n'
-import { hotwordsReducer, initialHotwordsState } from './stateMachine'
+import { hotwordsReducer, initialHotwordsState, type HotwordsState } from './stateMachine'
 
 // Persist extras first so a failed second write cannot lose user words on the next load. Reversing
 // the order could drop a new user word before the extras that record it reach the store.
@@ -200,6 +199,20 @@ export function useHotwordsManager() {
     customThemeActive,
   }), [builtinSetActive, builtinSetWords, customThemeActive, customThemes, hotwords])
 
+  /**
+   * Applies an edit of the hotword sources: recomposes the active list from the edited sources,
+   * stores the new state, then runs the caller's own writes alongside the recorder refresh.
+   * `patch` may also carry state that does not feed the list (inputs, built-in extras).
+   */
+  const commitSourceChange = useCallback(async (
+    patch: Partial<HotwordsState>,
+    persist: () => Promise<unknown>,
+  ) => {
+    const updated = recomposeHotwords(budgetState, patch)
+    setSnapshot({ ...patch, hotwords: updated })
+    await Promise.all([persist(), syncToBackend(updated)])
+  }, [budgetState, setSnapshot, syncToBackend])
+
   const addTheme = useCallback(async () => {
     const name = newThemeName.trim()
     if (!name) return
@@ -244,35 +257,8 @@ export function useHotwordsManager() {
 
     const words = uniqueWords([...currentWords, ...addedWords])
     const { patch, persist } = build(words, addedWords)
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((word) => !currentAllSourceWords.has(word))
-    const updated = composeHotwords(
-      preservedWords,
-      patch.builtinSetWords ?? builtinSetWords,
-      builtinSetActive,
-      patch.customThemes ?? customThemes,
-      customThemeActive,
-    )
-
-    setSnapshot({
-      ...patch,
-      ...clearInput(),
-      hotwords: updated,
-    })
-
-    await Promise.all([
-      persist(),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetWords,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    setSnapshot,
-    syncToBackend,
-  ])
+    await commitSourceChange({ ...patch, ...clearInput() }, persist)
+  }, [commitSourceChange, setSnapshot])
 
   const addWordsToTheme = useCallback(async (themeId: string) => {
     const theme = customThemes.find((item) => item.id === themeId)
@@ -292,7 +278,7 @@ export function useHotwordsManager() {
         }
       },
     )
-  }, [applyAddedWords, customThemeActive, customThemes, themeInputs])
+  }, [applyAddedWords, customThemeActive, customThemes, persistCustomThemeStates, themeInputs])
 
   const addWordsToBuiltinSet = useCallback(async (setKey: string) => {
     if (!BUILTIN_SETS[setKey]) return
@@ -328,73 +314,29 @@ export function useHotwordsManager() {
     const [moved] = nextThemes.splice(from, 1)
     nextThemes.splice(to, 0, moved)
 
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      builtinSetWords,
-      builtinSetActive,
-      nextThemes,
-      customThemeActive,
+    await commitSourceChange(
+      { customThemes: nextThemes },
+      () => persistCustomThemeStates(nextThemes, customThemeActive),
     )
-
-    setSnapshot({ customThemes: nextThemes, hotwords: updated })
-
-    await Promise.all([
-      persistCustomThemeStates(nextThemes, customThemeActive),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetWords,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    persistCustomThemeStates,
-    setSnapshot,
-    syncToBackend,
-  ])
+  }, [commitSourceChange, customThemeActive, customThemes, persistCustomThemeStates])
 
   const removeTheme = useCallback(async (themeId: string) => {
     const nextThemes = customThemes.filter((item) => item.id !== themeId)
     const nextActiveMap = { ...customThemeActive }
     delete nextActiveMap[themeId]
 
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      builtinSetWords,
-      builtinSetActive,
-      nextThemes,
-      nextActiveMap,
-    )
-
     const nextInputs = { ...themeInputs }
     delete nextInputs[themeId]
 
-    setSnapshot({
-      customThemes: nextThemes,
-      customThemeActive: nextActiveMap,
-      hotwords: updated,
-      themeInputs: nextInputs,
-    })
-
-    await Promise.all([
-      persistCustomThemeStates(nextThemes, nextActiveMap),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetWords,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    persistCustomThemeStates,
-    setSnapshot,
-    syncToBackend,
-    themeInputs,
-  ])
+    await commitSourceChange(
+      {
+        customThemes: nextThemes,
+        customThemeActive: nextActiveMap,
+        themeInputs: nextInputs,
+      },
+      () => persistCustomThemeStates(nextThemes, nextActiveMap),
+    )
+  }, [commitSourceChange, customThemeActive, customThemes, persistCustomThemeStates, themeInputs])
 
   const toggleCustomTheme = useCallback(async (themeId: string) => {
     // Switching a category ON is refused when it would exceed the token budget, even if the UI did
@@ -405,18 +347,11 @@ export function useHotwordsManager() {
       ...customThemeActive,
       [themeId]: !customThemeActive[themeId],
     }
-    const updated = composeWithCustomThemeToggled(budgetState, themeId)
-
-    setSnapshot({
-      customThemeActive: nextActiveMap,
-      hotwords: updated,
-    })
-
-    await Promise.all([
-      setSetting(CUSTOM_THEME_ACTIVE_KEY, nextActiveMap),
-      syncToBackend(updated),
-    ])
-  }, [budgetState, customThemeActive, setSnapshot, syncToBackend])
+    await commitSourceChange(
+      { customThemeActive: nextActiveMap },
+      () => setSetting(CUSTOM_THEME_ACTIVE_KEY, nextActiveMap),
+    )
+  }, [budgetState, commitSourceChange, customThemeActive])
 
   /**
    * Removes a word from one custom category only. The word stays active when another active
@@ -424,31 +359,11 @@ export function useHotwordsManager() {
    */
   const removeWordFromTheme = useCallback(async (themeId: string, word: string) => {
     const nextThemes = removeThemeWord(customThemes, themeId, word)
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      builtinSetWords,
-      builtinSetActive,
-      nextThemes,
-      customThemeActive,
+    await commitSourceChange(
+      { customThemes: nextThemes },
+      () => setSetting(CUSTOM_THEMES_KEY, nextThemes),
     )
-
-    setSnapshot({ customThemes: nextThemes, hotwords: updated })
-
-    await Promise.all([
-      setSetting(CUSTOM_THEMES_KEY, nextThemes),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetWords,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    setSnapshot,
-    syncToBackend,
-  ])
+  }, [commitSourceChange, customThemes])
 
   /** Removes a word from one built-in set only; Reset brings it back. */
   const removeWordFromBuiltinSet = useCallback(async (key: string, word: string) => {
@@ -461,36 +376,11 @@ export function useHotwordsManager() {
     if (remainingExtras.length > 0) nextExtraWords[key] = remainingExtras
     else delete nextExtraWords[key]
 
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      nextSetWords,
-      builtinSetActive,
-      customThemes,
-      customThemeActive,
+    await commitSourceChange(
+      { builtinSetWords: nextSetWords, builtinSetExtraWords: nextExtraWords },
+      () => persistBuiltinWords(nextSetWords, nextExtraWords),
     )
-
-    setSnapshot({
-      builtinSetWords: nextSetWords,
-      builtinSetExtraWords: nextExtraWords,
-      hotwords: updated,
-    })
-
-    await Promise.all([
-      persistBuiltinWords(nextSetWords, nextExtraWords),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetExtraWords,
-    builtinSetWords,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    setSnapshot,
-    syncToBackend,
-  ])
+  }, [builtinSetExtraWords, builtinSetWords, commitSourceChange])
 
   /** Removes a legacy word that belongs to no built-in set or custom category. */
   const removeLegacyWord = useCallback(async (word: string) => {
@@ -505,18 +395,11 @@ export function useHotwordsManager() {
     if (!builtinSetActivationFits(budgetState, key)) return
 
     const nextActiveMap = { ...builtinSetActive, [key]: !builtinSetActive[key] }
-    const updated = composeWithBuiltinSetToggled(budgetState, key)
-
-    setSnapshot({
-      builtinSetActive: nextActiveMap,
-      hotwords: updated,
-    })
-
-    await Promise.all([
-      setSetting(BUILTIN_SET_ACTIVE_KEY, nextActiveMap),
-      syncToBackend(updated),
-    ])
-  }, [budgetState, builtinSetActive, setSnapshot, syncToBackend])
+    await commitSourceChange(
+      { builtinSetActive: nextActiveMap },
+      () => setSetting(BUILTIN_SET_ACTIVE_KEY, nextActiveMap),
+    )
+  }, [budgetState, builtinSetActive, commitSourceChange])
 
   const resetBuiltinSet = useCallback(async (key: string) => {
     const setDef = BUILTIN_SETS[key]
@@ -527,36 +410,11 @@ export function useHotwordsManager() {
     const nextExtraWords = { ...builtinSetExtraWords }
     delete nextExtraWords[key]
 
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      nextWordsMap,
-      builtinSetActive,
-      customThemes,
-      customThemeActive,
+    await commitSourceChange(
+      { builtinSetWords: nextWordsMap, builtinSetExtraWords: nextExtraWords },
+      () => persistBuiltinWords(nextWordsMap, nextExtraWords),
     )
-
-    setSnapshot({
-      builtinSetWords: nextWordsMap,
-      builtinSetExtraWords: nextExtraWords,
-      hotwords: updated,
-    })
-
-    await Promise.all([
-      persistBuiltinWords(nextWordsMap, nextExtraWords),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetExtraWords,
-    builtinSetWords,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    setSnapshot,
-    syncToBackend,
-  ])
+  }, [builtinSetExtraWords, builtinSetWords, commitSourceChange])
 
   /**
    * Copies a built-in set into a new, active custom category so its terms can be curated one by
@@ -577,39 +435,26 @@ export function useHotwordsManager() {
     const nextThemeActive = { ...customThemeActive, [nextTheme.id]: true }
     const nextSetActive = { ...builtinSetActive, [key]: false }
 
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      builtinSetWords,
-      nextSetActive,
-      nextThemes,
-      nextThemeActive,
+    await commitSourceChange(
+      {
+        customThemes: nextThemes,
+        customThemeActive: nextThemeActive,
+        builtinSetActive: nextSetActive,
+        themeInputs: { ...themeInputs, [nextTheme.id]: '' },
+      },
+      () => Promise.all([
+        persistCustomThemeStates(nextThemes, nextThemeActive),
+        setSetting(BUILTIN_SET_ACTIVE_KEY, nextSetActive),
+      ]),
     )
-
-    setSnapshot({
-      customThemes: nextThemes,
-      customThemeActive: nextThemeActive,
-      builtinSetActive: nextSetActive,
-      hotwords: updated,
-      themeInputs: { ...themeInputs, [nextTheme.id]: '' },
-    })
-
-    await Promise.all([
-      persistCustomThemeStates(nextThemes, nextThemeActive),
-      setSetting(BUILTIN_SET_ACTIVE_KEY, nextSetActive),
-      syncToBackend(updated),
-    ])
   }, [
     budgetState,
     builtinSetActive,
     builtinSetWords,
+    commitSourceChange,
     customThemeActive,
     customThemes,
-    hotwords,
     persistCustomThemeStates,
-    setSnapshot,
-    syncToBackend,
     themeInputs,
   ])
 
@@ -646,32 +491,11 @@ export function useHotwordsManager() {
     if (adding && !canAddSuggestedTerm(themeId, word)) return
 
     const nextThemes = toggleThemeWord(customThemes, themeId, word)
-    const currentAllSourceWords = collectAllSourceWords(builtinSetWords, customThemes)
-    const preservedWords = hotwords.filter((w) => !currentAllSourceWords.has(w))
-    const updated = composeHotwords(
-      preservedWords,
-      builtinSetWords,
-      builtinSetActive,
-      nextThemes,
-      customThemeActive,
+    await commitSourceChange(
+      { customThemes: nextThemes },
+      () => setSetting(CUSTOM_THEMES_KEY, nextThemes),
     )
-
-    setSnapshot({ customThemes: nextThemes, hotwords: updated })
-
-    await Promise.all([
-      setSetting(CUSTOM_THEMES_KEY, nextThemes),
-      syncToBackend(updated),
-    ])
-  }, [
-    builtinSetActive,
-    builtinSetWords,
-    canAddSuggestedTerm,
-    customThemeActive,
-    customThemes,
-    hotwords,
-    setSnapshot,
-    syncToBackend,
-  ])
+  }, [canAddSuggestedTerm, commitSourceChange, customThemes])
   const allKnownWords = useMemo(() => collectAllSourceWords(builtinSetWords, customThemes), [builtinSetWords, customThemes])
   const unknownWords = useMemo(
     () => hotwords.filter((word) => !allKnownWords.has(word)),
