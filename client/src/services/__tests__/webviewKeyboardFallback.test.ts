@@ -9,12 +9,19 @@ const dependencies = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/event', () => ({ emit: dependencies.emit }))
 vi.mock('../bridge', () => ({ getPTTPhysicalKeyStates: dependencies.getPTTPhysicalKeyStates }))
-vi.mock('../store', () => ({
-  getSetting: async (key: string, fallback?: unknown) => {
+vi.mock('../store', () => {
+  const getSetting = async (key: string, fallback?: unknown) => {
     const stored = dependencies.settings.get(key)
     return stored === null || stored === undefined ? getDefault(key, fallback) : stored
-  },
-}))
+  }
+  return {
+    getSetting,
+    getSettingOrDefault: (key: string, fallback?: unknown) =>
+      Promise.resolve()
+        .then(() => getSetting(key, fallback))
+        .catch(() => getDefault(key, fallback)),
+  }
+})
 
 import { startWebviewKeyboardFallback, stopWebviewKeyboardFallback } from '../webviewKeyboardFallback'
 

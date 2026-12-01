@@ -25,18 +25,25 @@ const harness = vi.hoisted(() => ({
   },
 }))
 
-vi.mock('@/services/store', () => ({
-  addHistory: vi.fn(async () => undefined),
-  deleteHistory: vi.fn(async () => undefined),
-  getActivePresetId: vi.fn(async () => 'intent'),
-  getPromptPresets: vi.fn(async () => [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]),
-  getSetting: vi.fn(async (key: string, fallback: unknown) => (
+vi.mock('@/services/store', () => {
+  const getSetting = vi.fn(async (key: string, fallback: unknown) => (
     harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
-  )),
-  recordUsage: vi.fn(async () => undefined),
-  setActivePresetId: vi.fn(async () => undefined),
-  setSetting: vi.fn(async (key: string, value: unknown) => harness.settings.set(key, value)),
-}))
+  ))
+  return {
+    addHistory: vi.fn(async () => undefined),
+    deleteHistory: vi.fn(async () => undefined),
+    getActivePresetId: vi.fn(async () => 'intent'),
+    getPromptPresets: vi.fn(async () => [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]),
+    getSetting,
+    getSettingOrDefault: (key: string, fallback?: unknown) =>
+      Promise.resolve()
+        .then(() => getSetting(key, fallback))
+        .catch(() => getDefault(key, fallback)),
+    recordUsage: vi.fn(async () => undefined),
+    setActivePresetId: vi.fn(async () => undefined),
+    setSetting: vi.fn(async (key: string, value: unknown) => harness.settings.set(key, value)),
+  }
+})
 vi.mock('@/services/audio', () => ({
   startCapture: (...args: unknown[]) => harness.startCapture(...args),
   stopCapture: () => harness.stopCapture(),

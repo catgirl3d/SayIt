@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDefault } from '@/services/defaults'
 
 // Module boundaries are mocked wholesale: this suite locks the service's state
 // machine and preferences, not the IPC plumbing (covered by the Rust task) or the
@@ -21,6 +22,10 @@ vi.mock('@/services/bridge', () => ({
 
 vi.mock('@/services/store', () => ({
   getSetting: vi.fn(),
+  getSettingOrDefault: (key: string, fallback?: unknown) =>
+    Promise.resolve()
+      .then(() => getSetting(key, fallback))
+      .catch(() => getDefault(key, fallback)),
   setSetting: vi.fn(),
 }))
 

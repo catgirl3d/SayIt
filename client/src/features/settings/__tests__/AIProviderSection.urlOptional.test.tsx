@@ -25,6 +25,10 @@ const coreMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 
 vi.mock('@/services/store', () => ({
   getSetting: storeMocks.getSetting,
+  getSettingOrDefault: (key: string, fallback?: unknown) =>
+    Promise.resolve()
+      .then(() => storeMocks.getSetting(key, fallback))
+      .catch(() => getDefault(key, fallback)),
   setSetting: storeMocks.setSetting,
 }))
 

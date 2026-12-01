@@ -20,6 +20,20 @@ export async function getSetting<T>(key: string, fallback?: T): Promise<T> {
   return val as T
 }
 
+/**
+ * getSetting for reads whose caller has no better answer than the default: a failed store
+ * read resolves to getDefault(key, fallback) instead of rejecting. Callers that must tell a
+ * failed read from an unsaved key (migrations) keep using getSetting.
+ */
+export async function getSettingOrDefault<T>(key: string, fallback?: T): Promise<T> {
+  try {
+    return await getSetting<T>(key, fallback)
+  } catch (error) {
+    console.warn('[store] reading a setting failed, using its default:', key, error)
+    return getDefault(key, fallback) as T
+  }
+}
+
 export async function setSetting(key: string, value: unknown): Promise<void> {
   await api().storeSet(key, value)
 }

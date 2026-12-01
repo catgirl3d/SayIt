@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UsageEventInput } from '@/types/usage'
 
 const bridge = vi.hoisted(() => ({
@@ -16,7 +16,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: nativeInvoke }))
 
 vi.mock('../bridge', () => bridge)
 
-import { clearStats, countHistory, EMPTY_USAGE_SUMMARY, estimateTypingTimeSec, getSetting, getStats, listHistory, recordUsage, setSetting } from '../store'
+import { clearStats, countHistory, EMPTY_USAGE_SUMMARY, estimateTypingTimeSec, getSetting, getSettingOrDefault, getStats, listHistory, recordUsage, setSetting } from '../store'
 import { getDefault } from '../defaults'
 
 describe('native app settings batch', () => {
@@ -340,6 +340,42 @@ describe('local ASR model default', () => {
     expect(expected).not.toBe('')
     await expect(getSetting<string>('localAsr.modelId')).resolves.toBe(expected)
     await expect(getSetting<string>('localAsr.modelId', '')).resolves.toBe(expected)
+  })
+})
+
+describe('getSettingOrDefault', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('resolves a failed read of a DEFAULTS key to the DEFAULTS value even when another fallback is passed', async () => {
+    const failure = new Error('store unavailable')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    bridge.storeGet.mockRejectedValue(failure)
+
+    await expect(getSettingOrDefault<boolean>('protectClipboard', false)).resolves.toBe(true)
+
+    expect(warn).toHaveBeenCalledWith('[store] reading a setting failed, using its default:', 'protectClipboard', failure)
+  })
+
+  it('resolves a failed read of a key without a DEFAULTS entry to the provided fallback', async () => {
+    const failure = new Error('store unavailable')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    bridge.storeGet.mockRejectedValue(failure)
+
+    await expect(getSettingOrDefault<string>('test.missingKey', 'fallback')).resolves.toBe('fallback')
+
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the stored value when the read succeeds', async () => {
+    bridge.storeGet.mockResolvedValue('saved-value')
+
+    await expect(getSettingOrDefault<string>('test.savedKey', 'fallback')).resolves.toBe('saved-value')
   })
 })
 

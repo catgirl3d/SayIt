@@ -11,7 +11,7 @@
 
 import { emit } from '@tauri-apps/api/event'
 import { getPTTPhysicalKeyStates } from './bridge'
-import { getSetting } from './store'
+import { getSetting, getSettingOrDefault } from './store'
 import { getDefault } from './defaults'
 import {
   canonicalizePTTShortcut,
@@ -294,12 +294,7 @@ export async function refreshPTTSetting() {
   }
   releasePTT('setting_refreshed')
 
-  try {
-    const hfSettingVal = await getSetting('shortcutHandsFree')
-    hfSetting = String(hfSettingVal ?? 'AltRight')
-  } catch {
-    hfSetting = 'AltRight'
-  }
+  hfSetting = await getSettingOrDefault<string>('shortcutHandsFree')
   hfCode = settingToCode(hfSetting)
   hfKeyDown = false
 

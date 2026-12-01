@@ -37,8 +37,7 @@ import { Switch } from '@/components/ui/switch'
 import { Select } from '@/components/ui/select'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { getDefault } from '@/services/defaults'
-import { getSetting, setSetting } from '@/services/store'
+import { getSettingOrDefault, setSetting } from '@/services/store'
 import {
   SERVER_AI_SOURCE_KEY,
   setRuntimeServerAiSource,
@@ -360,10 +359,9 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       setLoaded(true)
     })()
 
-    const fallbackWorkMode = getDefault<string>('workMode')
     void Promise.all([
-      getSetting<string>('workMode').catch(() => fallbackWorkMode),
-      getSetting<string>(SERVER_AI_SOURCE_KEY).catch(() => 'managed'),
+      getSettingOrDefault<string>('workMode'),
+      getSettingOrDefault<string>(SERVER_AI_SOURCE_KEY),
     ]).then(([mode, value]) => {
       if (cancelled) return
       const source = value === 'custom' ? 'custom' : 'managed'

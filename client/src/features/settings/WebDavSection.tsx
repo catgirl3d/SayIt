@@ -48,7 +48,7 @@ import { Segmented } from '@/components/ui/segmented'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { FormatHint } from '@/components/ui/feedback'
-import { getSetting, setSetting } from '@/services/store'
+import { getSettingOrDefault, setSetting } from '@/services/store'
 import { restartApp } from '@/services/backup'
 import {
   describeWebDavError,
@@ -164,14 +164,14 @@ export default function WebDavSection() {
     let cancelled = false
     void (async () => {
       const [en, u, name, pass, hist, audio, interval, keep] = await Promise.all([
-        getSetting<boolean>('webdav.enabled').catch(() => false),
-        getSetting<string>('webdav.url').catch(() => ''),
-        getSetting<string>('webdav.username').catch(() => ''),
-        getSetting<string>('webdav.password').catch(() => ''),
-        getSetting<boolean>('webdav.includeHistory').catch(() => false),
-        getSetting<boolean>('webdav.includeAudio').catch(() => false),
-        getSetting<number>('webdav.intervalHours').catch(() => 24),
-        getSetting<number>('webdav.keepCount').catch(() => 5),
+        getSettingOrDefault<boolean>('webdav.enabled'),
+        getSettingOrDefault<string>('webdav.url'),
+        getSettingOrDefault<string>('webdav.username'),
+        getSettingOrDefault<string>('webdav.password'),
+        getSettingOrDefault<boolean>('webdav.includeHistory'),
+        getSettingOrDefault<boolean>('webdav.includeAudio'),
+        getSettingOrDefault<number>('webdav.intervalHours'),
+        getSettingOrDefault<number>('webdav.keepCount'),
       ])
       if (cancelled) return
       setEnabled(en)
