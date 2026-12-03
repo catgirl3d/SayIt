@@ -78,6 +78,7 @@ import {
 } from '@/services/settings/aiProviderCatalog'
 import { loadAiProfiles, saveAiProfiles } from '@/services/settings/aiProfileStore'
 import { ConfirmDeleteModal } from './ConfirmDeleteModal'
+import { composeBatchSummary, type BatchSummaryKeys } from './batchSummary'
 import { helpIconClass, inputClass, linkClass } from './formStyles'
 import { ModelPicker, RecommendedModels } from './ModelPicker'
 import { ProfileCard } from './ProfileCard'
@@ -189,6 +190,14 @@ function renderStatusChip(status: CardStatus) {
 }
 
 const NEUTRAL_BOX = 'bg-muted text-muted-foreground'
+
+const AI_BATCH_SUMMARY_KEYS = {
+  ok: 'ai.msg.batchOk',
+  fail: 'ai.msg.batchFail',
+  skipped: 'ai.msg.batchSkipped',
+  note: 'ai.msg.batchNote',
+  done: 'ai.msg.batchDone',
+} as const satisfies BatchSummaryKeys
 
 /**
  * Determine status tag display properties for an AI profile card.
@@ -837,30 +846,19 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       activeId,
     )
 
-    let okCount = 0
-    let failCount = 0
-    const lines = results.map(({ item, result }) => {
-      if (result.ok) {
-        okCount += 1
-        return t('ai.msg.batchLineOk', { model: item.model, latency: formatLatency(result.elapsedMs) })
+    const rows = results.map(({ item, result }) => result.ok
+      ? {
+        ok: true,
+        line: t('ai.msg.batchLineOk', { model: item.model, latency: formatLatency(result.elapsedMs) }),
       }
-      failCount += 1
-      return t('ai.msg.batchLineFail', { model: item.model, message: result.message })
-    })
-
-    const skipped = profiles.length - results.length
-    const parts = [t('ai.msg.batchOk', { count: okCount })]
-    if (failCount > 0) parts.push(t('ai.msg.batchFail', { count: failCount }))
-    if (skipped > 0) parts.push(t('ai.msg.batchSkipped', { count: skipped }))
-    if (results.length > 1) {
-      lines.push('', t('ai.msg.batchNote'))
-    }
+      : {
+        ok: false,
+        line: t('ai.msg.batchLineFail', { model: item.model, message: result.message }),
+      })
 
     setNotice({
-      tone: failCount > 0 ? 'warning' : 'success',
+      ...composeBatchSummary(rows, profiles.length, AI_BATCH_SUMMARY_KEYS),
       scope: 'list',
-      message: t('ai.msg.batchDone', { parts: parts.join(t('asr.listSeparator')) }),
-      detail: lines.join('\n'),
     })
   }
 
