@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { emptyAsrProfile, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { buildAsrProviderConfig, emptyAsrProfile, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import CloudAPISection from '@/features/settings/CloudAPISection'
 import { describeProviderError } from '@/lib/errorMessages'
 import en from '@/i18n/locales/en.json'
 import uk from '@/i18n/locales/uk.json'
+import { PCM_SAMPLE_RATE } from '@/services/pcmFormat'
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
 const hookStateOverrides = vi.hoisted(() => ({ values: [] as unknown[] }))
@@ -31,7 +32,7 @@ vi.mock('react-dom', async (importOriginal) => {
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeMock(...args) }))
 
-import { transcribeCustomAsr } from '../customAsrRequest'
+import { transcribeCustomAsr, transcribeWithAsrProfile } from '../customAsrRequest'
 
 type CapturedRequest = {
   audio_b64: string
@@ -448,5 +449,179 @@ describe('custom ASR native request dispatch', () => {
 
     await expect(pending).resolves.toBeNull()
     expect(invokeMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+type StandardInput = {
+  profile: AsrProfile
+  audioB64: string
+  language: 'en'
+  hotwords?: readonly string[]
+  leadingContextMs?: number
+  isCurrent: () => boolean
+}
+
+function standardInput(overrides: Partial<StandardInput> = {}): StandardInput {
+  return {
+    profile: { ...emptyAsrProfile('deepgram'), apiKey: 'key' },
+    audioB64: 'cloud-audio-base64',
+    language: 'en',
+    isCurrent: () => true,
+    ...overrides,
+  }
+}
+
+function expectStandardRequest(input: StandardInput, extraFields: Record<string, number> = {}) {
+  expect(invokeMock).toHaveBeenCalledTimes(1)
+  expect(invokeMock.mock.calls[0]).toEqual([
+    'cloud_transcribe',
+    {
+      request: {
+        audio_b64: input.audioB64,
+        sample_rate: PCM_SAMPLE_RATE,
+        asr_config: buildAsrProviderConfig(input.profile, input.language),
+        hotwords: [...(input.hotwords ?? [])],
+        ...extraFields,
+      },
+    },
+  ])
+}
+
+describe('transcribeWithAsrProfile', () => {
+  beforeEach(() => invokeMock.mockReset())
+
+  it('sends the exact standard payload and defaults omitted hotwords to an empty list', async () => {
+    const input = standardInput()
+    const response = { text: 'recognized', elapsed_ms: 24 }
+    invokeMock.mockResolvedValue(response)
+
+    await expect(transcribeWithAsrProfile(input)).resolves.toBe(response)
+
+    expectStandardRequest(input)
+    expect(invokeMock.mock.calls[0][1].request).not.toHaveProperty('leading_context_ms')
+  })
+
+  it('forwards provided hotwords in the standard request', async () => {
+    const input = standardInput({ hotwords: ['SayIt'] })
+    invokeMock.mockResolvedValue({ text: 'recognized', elapsed_ms: 24 })
+
+    await transcribeWithAsrProfile(input)
+
+    expectStandardRequest(input)
+    expect(invokeMock.mock.calls[0][1].request.hotwords).toEqual(['SayIt'])
+  })
+
+  it('includes positive leading context in the standard request', async () => {
+    const input = standardInput({ leadingContextMs: 750 })
+    invokeMock.mockResolvedValue({ text: 'recognized', elapsed_ms: 24 })
+
+    await transcribeWithAsrProfile(input)
+
+    expectStandardRequest(input, { leading_context_ms: 750 })
+    expect(invokeMock.mock.calls[0][1].request).toHaveProperty('leading_context_ms', 750)
+  })
+
+  it.each([
+    ['zero', 0],
+    ['undefined', undefined],
+  ] as const)('omits leading context when it is %s', async (_label, leadingContextMs) => {
+    const input = standardInput({ leadingContextMs })
+    invokeMock.mockResolvedValue({ text: 'recognized', elapsed_ms: 24 })
+
+    await transcribeWithAsrProfile(input)
+
+    expectStandardRequest(input)
+    expect(invokeMock.mock.calls[0][1].request).not.toHaveProperty('leading_context_ms')
+  })
+
+  it('returns a warning-bearing standard response by object identity', async () => {
+    const input = standardInput()
+    const response = { text: 'recognized', elapsed_ms: 24, warning: 'deepgram_keyterm_limit' as const }
+    invokeMock.mockResolvedValue(response)
+
+    const result = await transcribeWithAsrProfile(input)
+
+    expect(result).toBe(response)
+    expectStandardRequest(input)
+  })
+
+  it('does not add a warning property when the standard response has none', async () => {
+    const input = standardInput()
+    const response = { text: 'recognized', elapsed_ms: 24 }
+    invokeMock.mockResolvedValue(response)
+
+    const result = await transcribeWithAsrProfile(input)
+
+    expect(result).toBe(response)
+    expect(result).not.toHaveProperty('warning')
+    expectStandardRequest(input)
+  })
+
+  it('uses the custom Auto route fallback for a custom profile', async () => {
+    const input = standardInput({
+      profile: customProfile({
+        id: 'custom-helper-auto-fallback-profile',
+        baseUrl: 'http://localhost:8097/v1',
+        protocol: 'auto',
+      }),
+    })
+    const response = { text: 'custom transcript', elapsed_ms: 30 }
+    invokeMock
+      .mockRejectedValueOnce('sayit_error:asr_protocol_mismatch:route mismatch')
+      .mockResolvedValueOnce(response)
+
+    const result = await transcribeWithAsrProfile(input)
+
+    expect(result).toBe(response)
+    expect(invokeMock).toHaveBeenCalledTimes(2)
+    expect((invokeMock.mock.calls[1][1] as { request: CapturedRequest }).request.asr_config.extra?.protocol).toBe('chat')
+  })
+
+  it('returns null without sending when the standard run is stale before dispatch', async () => {
+    const input = standardInput({ isCurrent: () => false })
+
+    await expect(transcribeWithAsrProfile(input)).resolves.toBeNull()
+
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+
+  it('returns null when the standard response arrives after the run becomes stale', async () => {
+    let resolveRequest!: (response: { text: string; elapsed_ms: number }) => void
+    const input = standardInput()
+    let current = true
+    input.isCurrent = () => current
+    invokeMock.mockReturnValueOnce(new Promise((resolve) => { resolveRequest = resolve }))
+
+    const pending = transcribeWithAsrProfile(input)
+    current = false
+    resolveRequest({ text: 'late result', elapsed_ms: 24 })
+
+    await expect(pending).resolves.toBeNull()
+    expectStandardRequest(input)
+  })
+
+  it('returns null when the standard request errors after the run becomes stale', async () => {
+    let rejectRequest!: (error: Error) => void
+    const input = standardInput()
+    let current = true
+    input.isCurrent = () => current
+    invokeMock.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectRequest = reject }))
+
+    const pending = transcribeWithAsrProfile(input)
+    current = false
+    rejectRequest(new Error('late request failure'))
+
+    await expect(pending).resolves.toBeNull()
+    expectStandardRequest(input)
+  })
+
+  it('rethrows the same standard request error while the run is current', async () => {
+    const input = standardInput()
+    const error = new Error('request failed')
+    invokeMock.mockRejectedValueOnce(error)
+
+    await expect(transcribeWithAsrProfile(input)).rejects.toBe(error)
+
+    expectStandardRequest(input)
   })
 })

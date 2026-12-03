@@ -5,12 +5,11 @@ import {
   isQwenOmniProvider,
 } from '@/lib/asrModels'
 import {
-  buildAsrProviderConfig,
-  CUSTOM_ASR_PROVIDER,
   resolveAsrRequestMetadata,
 } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
 import { uint8ArrayToBase64 } from '@/lib/encoding'
+import { PCM_BYTES_PER_SECOND } from '@/services/pcmFormat'
 import { getWorkMode } from '@/services/transcription'
 import {
   logAiOutcome,
@@ -21,7 +20,7 @@ import {
   type ServerLlmEvidence,
 } from '@/services/transcription/aiOutcome'
 import { polishWithClientAi, skippedPolishResult, skipPolish, type ClientAiPolishResult } from '@/services/transcription/clientAiPolish'
-import { transcribeCustomAsr } from '@/services/transcription/customAsrRequest'
+import { transcribeWithAsrProfile } from '@/services/transcription/customAsrRequest'
 import { readStoredServerAiSource } from '@/services/transcription/serverAiSource'
 import { resolveAiPolishRoute } from '@/services/transcription/aiPolicy'
 import type { AiExecutionSource, AiExecutionStatus, WorkMode } from '@/services/transcription'
@@ -105,7 +104,7 @@ export async function reprocessViaServer(
     readStoredServerAiSource(), // Read-only lookup: History must not overwrite the live provider's runtime value.
     getSetting<number>('aiMinDurationSec'),
   ])
-  const audioDurationSec = (chunk.byteLength / 2) / 16000
+  const audioDurationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
   const aiMinDurationSec = Math.max(0, Number(rawAiMinDurationSec) || 0)
   const skipAiForDuration = aiEnabled && aiMinDurationSec > 0 && audioDurationSec < aiMinDurationSec
   const route = resolveAiPolishRoute({ workMode: 'server', serverAiSource, selectionAiChosen: false })
@@ -149,8 +148,8 @@ export async function reprocessViaServer(
       if (hotwords.length > 0) startMsg.hotwords = hotwords
       socket.send(JSON.stringify(startMsg))
 
-      // Send the PCM data in chunks
-      const CHUNK_SIZE = 32000
+      // Send one second of 16 kHz, 16-bit mono PCM per chunk.
+      const CHUNK_SIZE = PCM_BYTES_PER_SECOND
       const totalBytes = chunk.byteLength
       for (let offset = 0; offset < totalBytes; offset += CHUNK_SIZE) {
         const end = Math.min(offset + CHUNK_SIZE, totalBytes)
@@ -274,7 +273,7 @@ async function polishReprocessed(
   return polish ?? skippedPolishResult(asrText)
 }
 
-/** Cloud API reprocessing: cloud_transcribe for ASR plus the shared client-AI cleanup policy. */
+/** Cloud API reprocessing: profile-based ASR through the shared helper and the shared client-AI cleanup policy. */
 export async function reprocessViaCloudApi(
   chunk: ArrayBuffer,
   hotwords: string[],
@@ -282,7 +281,7 @@ export async function reprocessViaCloudApi(
   systemPrompt: string | undefined,
   language: SpeechInputLanguage,
 ): Promise<ReprocessResult> {
-  const durationSec = (chunk.byteLength / 2) / 16000
+  const durationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
   const audioB64 = uint8ArrayToBase64(new Uint8Array(chunk))
 
   const loadedProfile = await loadActiveAsrProfile()
@@ -296,21 +295,15 @@ export async function reprocessViaCloudApi(
     requireTranslation: false,
     selectionAiChosen: false,
   })
-  const asrConfig = buildAsrProviderConfig(profile, language)
 
   const asrStart = performance.now()
-  const asrResult = asrProvider === CUSTOM_ASR_PROVIDER
-    ? await transcribeCustomAsr({
-      profile,
-      audioB64,
-      sampleRate: 16000,
-      language,
-      hotwords,
-      isCurrent: () => true,
-    })
-    : await invoke<{ text: string; elapsed_ms: number; warning?: AsrWarningCode }>('cloud_transcribe', {
-      request: { audio_b64: audioB64, sample_rate: 16000, asr_config: asrConfig, hotwords },
-    })
+  const asrResult = await transcribeWithAsrProfile({
+    profile,
+    audioB64,
+    language,
+    hotwords,
+    isCurrent: () => true,
+  })
   if (!asrResult) throw new Error('History reprocessing no longer has an active custom ASR request')
   const asrWarning = asrProvider === 'deepgram'
     && 'warning' in asrResult
@@ -353,7 +346,7 @@ export async function reprocessViaLocal(
   systemPrompt: string | undefined,
   language: SpeechInputLanguage,
 ): Promise<ReprocessResult> {
-  const durationSec = (chunk.byteLength / 2) / 16000
+  const durationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
   const audioB64 = uint8ArrayToBase64(new Uint8Array(chunk))
 
   const modelId = await getSelectedLocalModelId()
