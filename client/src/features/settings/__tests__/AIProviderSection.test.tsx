@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import AIProviderSection from '../AIProviderSection'
-import { blankProfile, type AiProfile } from '@/services/settings/aiProviderCatalog'
+import { blankProfile, formatLatency, type AiProfile } from '@/services/settings/aiProviderCatalog'
 
 const storeMocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -17,6 +17,17 @@ const profileStoreMocks = vi.hoisted(() => ({
   loadAiProfiles: vi.fn(),
   saveAiProfiles: vi.fn(),
 }))
+
+const coreMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: coreMocks.invoke }))
+// Answer connection tests with a realistic unsuccessful verdict: the component reads
+// result.ok, so a bare `undefined` would only fail with a TypeError inside the catch
+// path. Other commands (for example the tray toggle) chain .catch on the result and
+// therefore keep receiving `undefined`.
+coreMocks.invoke.mockImplementation(async (command: string) =>
+  command === 'test_ai_connection' ? { ok: false, message: '', elapsed_ms: 0 } : undefined,
+)
 
 vi.mock('@/services/store', () => ({
   getSetting: storeMocks.getSetting,
@@ -316,5 +327,126 @@ describe('AIProviderSection usage status', () => {
     expect(await screen.findByText(t('ai.empty'))).toBeTruthy()
     expect(screen.queryByText(t('ai.inactiveAiOff'))).toBeNull()
     expect(screen.queryByText(t('ai.inactiveServerManaged'))).toBeNull()
+  })
+})
+
+describe('AIProviderSection batch test summary', () => {
+  const okProfile: AiProfile = {
+    ...blankProfile('deepseek'),
+    id: 'p-batch-ok',
+    model: 'batch-model-ok',
+    apiKey: 'sk-ok',
+  }
+  const failProfile: AiProfile = {
+    ...blankProfile('deepseek'),
+    id: 'p-batch-fail',
+    model: 'batch-model-fail',
+    apiKey: 'sk-fail',
+  }
+  const skippedProfile: AiProfile = {
+    ...blankProfile('deepseek'),
+    id: 'p-batch-skipped',
+    model: 'batch-model-skipped',
+    apiKey: '',
+  }
+
+  beforeEach(() => {
+    storeMocks.getSetting.mockReset()
+    storeMocks.setSetting.mockReset()
+    profileStoreMocks.loadAiProfiles.mockReset()
+    profileStoreMocks.saveAiProfiles.mockReset()
+    coreMocks.invoke.mockReset()
+    storeMocks.getSetting.mockImplementation(async (key: string) => key === 'workMode' ? 'local' : 'managed')
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({
+      profiles: [okProfile, failProfile, skippedProfile],
+      activeId: okProfile.id,
+    })
+    profileStoreMocks.saveAiProfiles.mockResolvedValue(undefined)
+  })
+
+  it('summarizes one working, one failing, and one skipped profile', async () => {
+    coreMocks.invoke.mockImplementation(async (command: string, payload: { config: { model: string } }) => {
+      if (command !== 'test_ai_connection') return undefined
+      if (payload.config.model === okProfile.model) {
+        return { ok: true, message: '', elapsed_ms: 120 }
+      }
+      return { ok: false, message: 'boom', elapsed_ms: 0 }
+    })
+    render(<AIProviderSection />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('ai.testAll') }))
+
+    const expectedMessage = t('ai.msg.batchDone', {
+      parts: [
+        t('ai.msg.batchOk', { count: 1 }),
+        t('ai.msg.batchFail', { count: 1 }),
+        t('ai.msg.batchSkipped', { count: 1 }),
+      ].join(t('asr.listSeparator')),
+    })
+    const expectedDetail = [
+      t('ai.msg.batchLineOk', { model: okProfile.model, latency: formatLatency(120) }),
+      t('ai.msg.batchLineFail', { model: failProfile.model, message: t('err.connectFailed') }),
+      '',
+      t('ai.msg.batchNote'),
+    ].join('\n')
+
+    const messageNode = await screen.findByText(expectedMessage)
+    expect(messageNode.nextElementSibling?.textContent).toBe(expectedDetail)
+    await waitFor(() => expect(coreMocks.invoke).toHaveBeenCalledTimes(2))
+    expect(coreMocks.invoke.mock.calls.map(([, payload]) =>
+      (payload as { config: { model: string } }).config.model,
+    )).toEqual([okProfile.model, failProfile.model])
+  })
+
+  it('summarizes one working profile without the concurrent note', async () => {
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [okProfile], activeId: okProfile.id })
+    coreMocks.invoke.mockResolvedValue({ ok: true, message: '', elapsed_ms: 120 })
+    render(<AIProviderSection />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('ai.testAll') }))
+
+    const expectedMessage = t('ai.msg.batchDone', {
+      parts: t('ai.msg.batchOk', { count: 1 }),
+    })
+    const expectedDetail = t('ai.msg.batchLineOk', {
+      model: okProfile.model,
+      latency: formatLatency(120),
+    })
+
+    const messageNode = await screen.findByText(expectedMessage)
+    expect(messageNode.nextElementSibling?.textContent).toBe(expectedDetail)
+  })
+
+  it('reports a save failure instead of the summary when the batch verdict cannot be stored', async () => {
+    let rejectSave!: (reason: unknown) => void
+    const savePending = new Promise<void>((_, reject) => { rejectSave = reject })
+    profileStoreMocks.saveAiProfiles.mockReturnValue(savePending)
+    coreMocks.invoke.mockImplementation(async (command: string) =>
+      command === 'test_ai_connection' ? { ok: false, message: '', elapsed_ms: 0 } : undefined,
+    )
+    render(<AIProviderSection />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('ai.testAll') }))
+
+    const summaryMessage = t('ai.msg.batchDone', {
+      parts: [
+        t('ai.msg.batchOk', { count: 0 }),
+        t('ai.msg.batchFail', { count: 2 }),
+        t('ai.msg.batchSkipped', { count: 1 }),
+      ].join(t('asr.listSeparator')),
+    })
+    // Both verdicts are in and the batch is writing them: the button shows the final
+    // progress while the save is still pending.
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+    await screen.findByText(t('ai.testingBatch', { done: 2, total: 2 }))
+    expect(screen.queryByText(summaryMessage)).toBeNull()
+
+    await act(async () => { rejectSave(saveFailure) })
+
+    // The error is posted only after the runner has collected both verdicts and its
+    // commit has failed, so finding it proves the run finished.
+    expect(await screen.findByText(t('ai.err.saveFailed'))).toBeTruthy()
+    expect(screen.queryByText(summaryMessage)).toBeNull()
+    expect(coreMocks.invoke.mock.calls.filter(([command]) => command === 'test_ai_connection')).toHaveLength(2)
   })
 })

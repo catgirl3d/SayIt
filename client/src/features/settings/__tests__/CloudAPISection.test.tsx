@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import CloudAPISection from '../CloudAPISection'
-import { emptyAsrProfile, findAsrProvider } from '@/services/settings/asrProviderCatalog'
+import { emptyAsrProfile, findAsrProvider, gradeAsrLatency } from '@/services/settings/asrProviderCatalog'
+import { formatLatency } from '@/services/settings/aiProviderCatalog'
 
 const storeMocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -101,5 +102,136 @@ describe('CloudAPISection persistence failures', () => {
     await waitFor(() => {
       expect((screen.getByLabelText(testAria) as HTMLButtonElement).disabled).toBe(false)
     })
+  })
+})
+
+describe('CloudAPISection batch test summary', () => {
+  const audioSec = 1
+  const okProfile = { ...emptyAsrProfile('mimo'), id: 'a-batch-ok', apiKey: 'ok-key' }
+  const failProfile = { ...emptyAsrProfile('groq_whisper'), id: 'a-batch-fail', apiKey: 'fail-key' }
+  const skippedProfile = { ...emptyAsrProfile('deepgram'), id: 'a-batch-skipped' }
+  const okLabel = findAsrProvider(okProfile.provider)?.label ?? okProfile.provider
+  const failLabel = findAsrProvider(failProfile.provider)?.label ?? failProfile.provider
+
+  beforeEach(() => {
+    storeMocks.getSetting.mockReset()
+    storeMocks.setSetting.mockReset()
+    profileStoreMocks.loadAsrProfiles.mockReset()
+    profileStoreMocks.saveAsrProfiles.mockReset()
+    profileStoreMocks.saveAsrProfileChecks.mockReset()
+    coreMocks.invoke.mockReset()
+    testAudioMocks.prepareTestPcm.mockReset()
+    storeMocks.getSetting.mockImplementation(async (_key: string, fallback: unknown) => fallback)
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [okProfile, failProfile, skippedProfile],
+      activeId: okProfile.id,
+    })
+    profileStoreMocks.saveAsrProfileChecks.mockImplementation(async () => ({
+      profiles: [okProfile, failProfile, skippedProfile],
+      activeId: okProfile.id,
+    }))
+    testAudioMocks.prepareTestPcm.mockResolvedValue({
+      pcmB64: 'AA==',
+      pcmBytes: new Uint8Array(),
+      audioSec,
+    })
+    vi.spyOn(performance, 'now').mockReturnValue(1000)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('summarizes one working, one failing, and one skipped profile', async () => {
+    coreMocks.invoke.mockImplementation(async (
+      command: string,
+      payload: { request: { asr_config: { provider: string } } },
+    ) => {
+      if (command !== 'cloud_transcribe') return undefined
+      if (payload.request.asr_config.provider === failProfile.provider) {
+        throw new Error('boom')
+      }
+      return { text: 'hello world', elapsed_ms: 5 }
+    })
+    render(<CloudAPISection speechLanguage="zh" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('asr.testAll') }))
+
+    // Both performance.now() reads are pinned to the same value, so the success line has zero latency.
+    const grade = gradeAsrLatency(0, audioSec)
+    const expectedMessage = t('asr.msg.batchDone', {
+      parts: [
+        t('asr.msg.batchOk', { count: 1 }),
+        t('asr.msg.batchFail', { count: 1 }),
+        t('asr.msg.batchSkipped', { count: 1 }),
+      ].join(t('asr.listSeparator')),
+    })
+    const expectedDetail = [
+      t('asr.msg.batchLine', { label: okLabel, latency: formatLatency(0), grade: grade.label }),
+      `${failLabel}: ${t('asr.msg.testFailed', { message: t('err.connectFailed') })}`,
+      '',
+      t('asr.msg.batchNote'),
+    ].join('\n')
+
+    const messageNode = await screen.findByText(expectedMessage)
+    expect(messageNode.nextElementSibling?.textContent).toBe(expectedDetail)
+    const transcriptions = coreMocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')
+    expect(transcriptions.map(([, payload]) =>
+      (payload as { request: { asr_config: { provider: string } } }).request.asr_config.provider,
+    )).toEqual([okProfile.provider, failProfile.provider])
+  })
+
+  it('summarizes one working profile without the concurrent note', async () => {
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [okProfile], activeId: okProfile.id })
+    profileStoreMocks.saveAsrProfileChecks.mockImplementation(async () => ({
+      profiles: [okProfile],
+      activeId: okProfile.id,
+    }))
+    coreMocks.invoke.mockResolvedValue({ text: 'hello world', elapsed_ms: 5 })
+    render(<CloudAPISection speechLanguage="zh" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('asr.testAll') }))
+
+    const grade = gradeAsrLatency(0, audioSec)
+    const expectedMessage = t('asr.msg.batchDone', {
+      parts: t('asr.msg.batchOk', { count: 1 }),
+    })
+    const expectedDetail = t('asr.msg.batchLine', {
+      label: okLabel,
+      latency: formatLatency(0),
+      grade: grade.label,
+    })
+
+    const messageNode = await screen.findByText(expectedMessage)
+    expect(messageNode.nextElementSibling?.textContent).toBe(expectedDetail)
+  })
+
+  it('reports a crash instead of the summary when the batch verdict cannot be stored', async () => {
+    let rejectSave!: (reason: unknown) => void
+    const savePending = new Promise<void>((_, reject) => { rejectSave = reject })
+    profileStoreMocks.saveAsrProfileChecks.mockReturnValue(savePending)
+    coreMocks.invoke.mockResolvedValue({ text: 'hello world', elapsed_ms: 5 })
+    render(<CloudAPISection speechLanguage="zh" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('asr.testAll') }))
+
+    const summaryMessage = t('asr.msg.batchDone', {
+      parts: [
+        t('asr.msg.batchOk', { count: 2 }),
+        t('asr.msg.batchSkipped', { count: 1 }),
+      ].join(t('asr.listSeparator')),
+    })
+    // Both verdicts are in and the batch is writing them: the button shows the final
+    // progress while the save is still pending.
+    await waitFor(() => expect(profileStoreMocks.saveAsrProfileChecks).toHaveBeenCalledTimes(1))
+    await screen.findByText(t('asr.testingBatch', { done: 2, total: 2 }))
+    expect(screen.queryByText(summaryMessage)).toBeNull()
+
+    await act(async () => { rejectSave(saveFailure) })
+
+    // handleTestAll reports the rejected commit with the same friendly text as a
+    // generic provider error; reaching it proves the batch runner has finished.
+    expect(await screen.findByText(t('asr.msg.batchCrashed', { message: t('err.connectFailed') }))).toBeTruthy()
+    expect(screen.queryByText(summaryMessage)).toBeNull()
   })
 })
