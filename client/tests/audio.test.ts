@@ -398,3 +398,187 @@ describe('PCM frame diagnostics', () => {
     expect(Object.keys(detail)).toEqual(['frames', 'totalBytes', 'wallTimeSec', 'pcmDurationSec'])
   })
 })
+
+describe('capture teardown and ScriptProcessor switching', () => {
+  const switchWarnings = [
+    '[audio-diag] AudioWorklet timed out (1.5s); switching to ScriptProcessorNode',
+    '[audio-diag] AudioWorklet produced no data (800ms); switching to ScriptProcessorNode',
+  ] as const
+  const switchEvents = [
+    'AudioWorklet timed out; switching to ScriptProcessorNode fallback',
+    'AudioWorklet was silent; switching to ScriptProcessorNode fallback',
+  ] as const
+  const switchMessages = [...switchWarnings, ...switchEvents]
+
+  function switchingWarnings() {
+    return vi.mocked(console.warn).mock.calls.filter(([message]) =>
+      switchMessages.some((expected) => message === expected))
+  }
+
+  function switchingEvents() {
+    return addRuntimeEventMock.mock.calls.filter(([, , message]) =>
+      switchMessages.some((expected) => message === expected))
+  }
+
+  function stubTrack() {
+    const stop = vi.fn()
+    const track = {
+      label: 'Test microphone',
+      getSettings: () => ({ deviceId: 'test-mic' }),
+      stop,
+    }
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getTracks: () => [track],
+          getAudioTracks: () => [track],
+        }),
+      },
+    })
+    return stop
+  }
+
+  it.each(['data', 'unavailable'] as const)('releases every capture node on %s teardown', async (mode) => {
+    loadMode = mode
+    const trackStop = stubTrack()
+    const observed = await capture()
+    const { ctx } = observed
+
+    if (mode === 'data') {
+      expect(ctx.worklet).toBeDefined()
+      expect(ctx.gain.connections).toContain(ctx.worklet)
+      expect(ctx.worklet!.port.onmessage).not.toBeNull()
+    } else {
+      expect(ctx.script).toBeDefined()
+      expect(ctx.script!.onaudioprocess).not.toBeNull()
+      expect(ctx.gain.connections).toContain(ctx.script)
+    }
+
+    await stopCapture()
+
+    expect(ctx.source.connections.size).toBe(0)
+    expect(ctx.gain.connections.size).toBe(0)
+    if (mode === 'data') {
+      expect(ctx.worklet!.port.onmessage).toBeNull()
+    } else {
+      expect(ctx.script!.onaudioprocess).toBeNull()
+      expect(ctx.script!.connections.size).toBe(0)
+    }
+    expect(ctx.state).toBe('closed')
+    expect(trackStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for the AudioContext to close before resetting the sample rate', async () => {
+    const { ctx } = await capture()
+    expect(getActualSampleRate()).toBe(48000)
+
+    let resolveClose: (() => void) | undefined
+    ctx.close = vi.fn(() => new Promise<void>((resolve) => { resolveClose = resolve }))
+    let finished = false
+    const stopping = stopCapture().then(() => { finished = true })
+
+    try {
+      await Promise.resolve()
+      expect(finished).toBe(false)
+      expect(getActualSampleRate()).toBe(48000)
+      expect(ctx.close).toHaveBeenCalledTimes(1)
+
+      resolveClose!()
+      await stopping
+      expect(finished).toBe(true)
+      expect(getActualSampleRate()).toBe(16000)
+    } finally {
+      resolveClose?.()
+      await stopping
+    }
+  })
+
+  it('switches a silent worklet to ScriptProcessor after 800ms', async () => {
+    const observed = await capture()
+    const worklet = observed.ctx.worklet!
+    expect(observed.ctx.gain.connections).toContain(worklet)
+
+    await vi.advanceTimersByTimeAsync(800)
+
+    expect(switchingWarnings()).toEqual([[
+      '[audio-diag] AudioWorklet produced no data (800ms); switching to ScriptProcessorNode',
+    ]])
+    expect(switchingEvents()).toEqual([[
+      'warn',
+      'audio',
+      'AudioWorklet was silent; switching to ScriptProcessorNode fallback',
+    ]])
+    expect(observed.ctx.script).toBeDefined()
+    expect(observed.ctx.gain.connections).toContain(observed.ctx.script)
+    expect(observed.ctx.gain.connections).not.toContain(worklet)
+    expect(worklet.port.onmessage).toBeNull()
+  })
+
+  it('switches a timed-out worklet to ScriptProcessor after 1500ms', async () => {
+    loadMode = 'pending'
+    const starting = capture()
+
+    await vi.advanceTimersByTimeAsync(1500)
+
+    expect(switchingWarnings()).toEqual([[
+      '[audio-diag] AudioWorklet timed out (1.5s); switching to ScriptProcessorNode',
+    ]])
+    expect(switchingEvents()).toEqual([[
+      'warn',
+      'audio',
+      'AudioWorklet timed out; switching to ScriptProcessorNode fallback',
+    ]])
+    expect(contexts[0].script).toBeDefined()
+    expect(contexts[0].gain.connections).toContain(contexts[0].script)
+
+    finishPendingLoad!()
+    const observed = await starting
+    expect(observed.ctx).toBe(contexts[0])
+  })
+
+  it('does not switch after the worklet sends data', async () => {
+    const observed = await capture()
+    observed.ctx.worklet!.feed(input)
+
+    await vi.advanceTimersByTimeAsync(800)
+
+    expect(observed.buffers).not.toHaveLength(0)
+    expect(observed.ctx.script).toBeUndefined()
+    expect(switchingWarnings()).toEqual([])
+    expect(switchingEvents()).toEqual([])
+  })
+
+  it('does not switch after capture stops before the silence timer', async () => {
+    const observed = await capture()
+    const ctx = observed.ctx
+    expect(ctx.worklet).toBeDefined()
+
+    await stopCapture()
+    await vi.advanceTimersByTimeAsync(800)
+
+    expect(ctx.script).toBeUndefined()
+    expect(switchingWarnings()).toEqual([])
+    expect(switchingEvents()).toEqual([])
+  })
+
+  it('does not switch after capture stops before the timeout timer', async () => {
+    loadMode = 'pending'
+    const starting = capture()
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(finishPendingLoad).toEqual(expect.any(Function))
+    expect(contexts).toHaveLength(1)
+    const ctx = contexts[0]
+    const rejected = expect(starting).rejects.toThrow('Microphone capture start superseded')
+
+    await stopCapture()
+    await vi.advanceTimersByTimeAsync(1500)
+
+    expect(ctx.script).toBeUndefined()
+    expect(switchingWarnings()).toEqual([])
+    expect(switchingEvents()).toEqual([])
+
+    finishPendingLoad!()
+    await rejected
+  })
+})
