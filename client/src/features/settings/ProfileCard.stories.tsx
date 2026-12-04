@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { CheckCircle2 } from 'lucide-react'
+import { StatusChip } from '@/components/ui/status-chip'
 import { ProfileCard } from './ProfileCard'
 
 const meta = {
@@ -32,7 +32,7 @@ export const ActiveAvailable: Story = {
         ariaLabel="OpenAI transcription profile, available"
         title="OpenAI transcription"
         subtitle="gpt-4o-mini-transcribe"
-        statusChip={<span className="rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success-strong">Available</span>}
+        statusChip={<StatusChip tone="success">Available</StatusChip>}
         test={{ ariaLabel: 'Test OpenAI transcription', onClick: () => undefined }}
         edit={{ ariaLabel: 'Edit OpenAI transcription', onClick: () => undefined }}
         delete={{ ariaLabel: 'Delete OpenAI transcription', onClick: () => undefined }}
@@ -54,7 +54,7 @@ export const NeedsSetup: Story = {
         title="Qwen realtime"
         subtitle="qwen3-asr-flash-realtime"
         actionsVisible
-        statusChip={<span className="rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning-strong">Needs setup</span>}
+        statusChip={<StatusChip tone="warning">Needs setup</StatusChip>}
         test={{ ariaLabel: 'Test Qwen realtime', onClick: () => undefined }}
         edit={{ ariaLabel: 'Edit Qwen realtime', onClick: () => undefined }}
         delete={{ ariaLabel: 'Delete Qwen realtime', onClick: () => undefined }}
@@ -76,7 +76,7 @@ export const DisabledActions: Story = {
         ariaLabel="Profile activation pending"
         title="DeepSeek"
         subtitle="deepseek-v4-flash"
-        statusChip={<span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"><CheckCircle2 className="h-3 w-3" />Testing</span>}
+        statusChip={<StatusChip tone="neutral">Testing</StatusChip>}
         test={{ ariaLabel: 'Test DeepSeek', onClick: () => undefined, disabled: true, spinning: true }}
         edit={{ ariaLabel: 'Edit DeepSeek', onClick: () => undefined, disabled: true }}
         delete={{ ariaLabel: 'Delete DeepSeek', onClick: () => undefined, disabled: true }}

@@ -35,6 +35,7 @@ import { Modal } from '@/components/ui/modal'
 import { PasswordInput } from '@/components/ui/password-input'
 import { Switch } from '@/components/ui/switch'
 import { Select } from '@/components/ui/select'
+import { StatusChip, type StatusChipTone } from '@/components/ui/status-chip'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { getSettingOrDefault, setSetting } from '@/services/store'
@@ -129,7 +130,7 @@ interface CardStatus {
   /** Visible label on the card tag: shows only elapsed ms when available, using color for speed tiers */
   text: string
   /** Background and text tone of the status pill */
-  box: string
+  tone: StatusChipTone
   /** Full spoken text for screen readers including qualitative assessment */
   spoken: string
   /** Tooltip explanation string */
@@ -169,28 +170,6 @@ function successDetail(profile: AiProfile, outcome: TestOutcome): string {
   ].filter(Boolean).join('\n')
 }
 
-function renderStatusChip(status: CardStatus) {
-  const chip = (
-    <span
-      className={cn(
-        'inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium tabular-nums',
-        status.box,
-        status.hint && 'cursor-help',
-      )}
-    >
-      {status.text}
-    </span>
-  )
-  if (!status.hint) return <span className="shrink-0">{chip}</span>
-  return (
-    <Tooltip variant="light" className="pointer-events-auto relative z-10 shrink-0" content={status.hint}>
-      {chip}
-    </Tooltip>
-  )
-}
-
-const NEUTRAL_BOX = 'bg-muted text-muted-foreground'
-
 const AI_BATCH_SUMMARY_KEYS = {
   ok: 'ai.msg.batchOk',
   fail: 'ai.msg.batchFail',
@@ -205,14 +184,14 @@ const AI_BATCH_SUMMARY_KEYS = {
  */
 function describeStatus(profile: AiProfile, checking: boolean): CardStatus {
   if (checking) {
-    return { text: t('ai.status.testing'), box: 'bg-warning/10 text-warning-strong', spoken: t('ai.status.testing'), hint: t('ai.status.testingHint') }
+    return { text: t('ai.status.testing'), tone: 'warning', spoken: t('ai.status.testing'), hint: t('ai.status.testingHint') }
   }
 
   const check = profile.check
   if (!check) {
     return isProfileComplete(profile)
-      ? { text: t('ai.status.untested'), box: NEUTRAL_BOX, spoken: t('ai.status.untested'), hint: t('ai.status.untestedHint') }
-      : { text: t('ai.status.incomplete'), box: NEUTRAL_BOX, spoken: t('ai.status.incomplete'), hint: t('ai.status.incompleteHint') }
+      ? { text: t('ai.status.untested'), tone: 'neutral', spoken: t('ai.status.untested'), hint: t('ai.status.untestedHint') }
+      : { text: t('ai.status.incomplete'), tone: 'neutral', spoken: t('ai.status.incomplete'), hint: t('ai.status.incompleteHint') }
   }
 
   const fresh = isCheckFresh(check)
@@ -225,7 +204,7 @@ function describeStatus(profile: AiProfile, checking: boolean): CardStatus {
   if (!check.ok) {
     return {
       text: t('ai.status.unavailable'),
-      box: fresh ? 'bg-destructive/10 text-destructive-strong' : NEUTRAL_BOX,
+      tone: fresh ? 'danger' : 'neutral',
       spoken: t('ai.status.unavailable'),
       hint: [when(t('ai.status.verdictFail')), check.reason, staleNote].filter(Boolean).join(' · '),
     }
@@ -235,24 +214,24 @@ function describeStatus(profile: AiProfile, checking: boolean): CardStatus {
   if (ms === undefined) {
     return {
       text: t('ai.status.available'),
-      box: fresh ? 'bg-success/10 text-success-strong' : NEUTRAL_BOX,
+      tone: fresh ? 'success' : 'neutral',
       spoken: t('ai.status.available'),
       hint: [when(t('ai.status.verdictPass')), staleNote].filter(Boolean).join(' · '),
     }
   }
 
   const grade = gradeLatency(ms)
-  const box = !fresh
-    ? NEUTRAL_BOX
+  const tone: StatusChipTone = !fresh
+    ? 'neutral'
     : grade.tone === 'bad'
-      ? 'bg-destructive/15 text-destructive-strong'
+      ? 'danger'
       : grade.tone === 'warn'
-        ? 'bg-warning/10 text-warning-strong'
-        : 'bg-success/10 text-success-strong'
+        ? 'warning'
+        : 'success'
 
   return {
     text: formatLatency(ms),
-    box,
+    tone,
     spoken: t('ai.status.availableSpoken', { grade: grade.label, latency: formatLatency(ms) }),
     hint: [
       when(t('ai.status.verdictPass')),
@@ -901,7 +880,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
         title={profileTitle(profile)}
         subtitle={profileSubtitle(profile)}
         subtitleTitle={profile.apiUrl}
-        statusChip={renderStatusChip(status)}
+        statusChip={<StatusChip tone={status.tone} hint={status.hint}>{status.text}</StatusChip>}
         test={{
           ariaLabel: t('ai.testAria', { title: profileTitle(profile) }),
           onClick: () => void handleCheck(profile),

@@ -555,7 +555,7 @@ describe('AIProviderSection status chip colors', () => {
     await expectChip(
       { ...completeProfile, check: { ok: true, at: Date.now(), latencyMs: ms } },
       formatLatency(ms),
-      ['bg-destructive/15', 'text-destructive-strong'],
+      ['bg-destructive/10', 'text-destructive-strong'],
     )
   })
 
