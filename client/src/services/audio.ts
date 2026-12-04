@@ -75,6 +75,73 @@ export function getActualSampleRate(): number {
 
 const PCM_WORKLET_CODE = `${pcmProcessorSource}\nregisterPCMProcessor();`
 
+interface PcmFrameDiagnosticsOptions {
+  /** Appended to every log label: ' (ScriptProcessor)' on the fallback path, '' on the worklet path. */
+  labelSuffix: string
+  /**
+   * Log the running totals every this many frames. A frame is one callback on the fallback path
+   * (4096 input samples) and one port message on the worklet path (one 128-sample render quantum),
+   * so the two paths use different counts for a similar wall-clock period.
+   */
+  totalsEvery: number
+  /** `sampleRate` reported in the first-frame runtime event. */
+  eventSampleRate: () => number
+  /** `contextSampleRate` in the first-frame console line. */
+  contextSampleRate: () => number | undefined
+  /** Fields appended after `targetSampleRate` in the first-frame console line. */
+  extraConsoleFields?: () => Record<string, number>
+}
+
+/**
+ * Counts one capture path's PCM frames and writes its diagnostics: the first frame of a capture
+ * (shared across paths through `firstPCMFrameLogged`) and the running totals every `totalsEvery`
+ * frames. Returns the per-frame recorder; call it once for every non-empty frame.
+ */
+function createPcmFrameDiagnostics(options: PcmFrameDiagnosticsOptions): (pcm: Int16Array, byteLength: number) => void {
+  let totalPCMBytes = 0
+  let totalPCMFrames = 0
+  let captureStartTime = performance.now()
+
+  return (pcm, byteLength) => {
+    totalPCMBytes += byteLength
+    totalPCMFrames++
+
+    if (!firstPCMFrameLogged) {
+      firstPCMFrameLogged = true
+      captureStartTime = performance.now()
+      let peak = 0
+      for (let i = 0; i < pcm.length; i++) {
+        const value = Math.abs(pcm[i])
+        if (value > peak) peak = value
+      }
+      addRuntimeEvent('info', 'audio', `First PCM frame received${options.labelSuffix}`, {
+        samples: pcm.length,
+        peak,
+        byteLength,
+        sampleRate: options.eventSampleRate(),
+      })
+      console.log(`[audio-diag] first PCM frame${options.labelSuffix}`, {
+        samples: pcm.length,
+        byteLength,
+        contextSampleRate: options.contextSampleRate(),
+        targetSampleRate: PCM_SAMPLE_RATE,
+        ...options.extraConsoleFields?.(),
+      })
+    }
+
+    if (totalPCMFrames % options.totalsEvery === 0) {
+      const elapsedSec = (performance.now() - captureStartTime) / 1000
+      const pcmDurationSec = totalPCMBytes / PCM_BYTES_PER_SECOND
+      console.log(`[audio-diag] PCM total${options.labelSuffix}`, {
+        frames: totalPCMFrames,
+        totalBytes: totalPCMBytes,
+        wallTimeSec: elapsedSec.toFixed(2),
+        pcmDurationSec: pcmDurationSec.toFixed(2),
+      })
+    }
+  }
+}
+
 export async function listMicrophones(): Promise<MediaDeviceInfo[]> {
   const audioInputs = (list: MediaDeviceInfo[]) => list.filter((d) => d.kind === 'audioinput')
 
@@ -177,9 +244,12 @@ function setupScriptProcessorFallback(ctx: AudioContext, src: AudioNode, generat
   const spn = ctx.createScriptProcessor(4096, 1, 1)
   scriptNode = spn
 
-  let totalPCMBytes = 0
-  let totalPCMFrames = 0
-  let captureStartTime = performance.now()
+  const recordPcmFrame = createPcmFrameDiagnostics({
+    labelSuffix: ' (ScriptProcessor)',
+    totalsEvery: 100,
+    eventSampleRate: () => PCM_SAMPLE_RATE,
+    contextSampleRate: () => ctx.sampleRate,
+  })
 
   spn.onaudioprocess = (event) => {
     if (generation !== captureGeneration) return
@@ -197,41 +267,7 @@ function setupScriptProcessorFallback(ctx: AudioContext, src: AudioNode, generat
 
     if (pcm.length > 0) {
       const pcmBuffer = pcm.buffer as ArrayBuffer
-      totalPCMBytes += pcmBuffer.byteLength
-      totalPCMFrames++
-
-      if (!firstPCMFrameLogged) {
-        firstPCMFrameLogged = true
-        captureStartTime = performance.now()
-        let peak = 0
-        for (let i = 0; i < pcm.length; i++) {
-          const value = Math.abs(pcm[i])
-          if (value > peak) peak = value
-        }
-        addRuntimeEvent('info', 'audio', 'First PCM frame received (ScriptProcessor)', {
-          samples: pcm.length,
-          peak,
-          byteLength: pcmBuffer.byteLength,
-          sampleRate: PCM_SAMPLE_RATE,
-        })
-        console.log('[audio-diag] first PCM frame (ScriptProcessor)', {
-          samples: pcm.length,
-          byteLength: pcmBuffer.byteLength,
-          contextSampleRate: ctx.sampleRate,
-          targetSampleRate: PCM_SAMPLE_RATE,
-        })
-      }
-
-      if (totalPCMFrames % 100 === 0) {
-        const elapsedSec = (performance.now() - captureStartTime) / 1000
-        const pcmDurationSec = totalPCMBytes / PCM_BYTES_PER_SECOND
-        console.log('[audio-diag] PCM total (ScriptProcessor)', {
-          frames: totalPCMFrames,
-          totalBytes: totalPCMBytes,
-          wallTimeSec: elapsedSec.toFixed(2),
-          pcmDurationSec: pcmDurationSec.toFixed(2),
-        })
-      }
+      recordPcmFrame(pcm, pcmBuffer.byteLength)
 
       onPCMFrame?.(pcm)
       onAudioData?.(pcmBuffer)
@@ -301,9 +337,13 @@ function setupAudioWorkletNode(ctx: AudioContext, src: AudioNode, generation: nu
     ratio: (ctx.sampleRate / PCM_SAMPLE_RATE).toFixed(4),
   })
 
-  let totalPCMBytes = 0
-  let totalPCMFrames = 0
-  let captureStartTime = performance.now()
+  const recordPcmFrame = createPcmFrameDiagnostics({
+    labelSuffix: '',
+    totalsEvery: 5000,
+    eventSampleRate: () => actualSampleRate,
+    contextSampleRate: () => audioCtx?.sampleRate,
+    extraConsoleFields: () => ({ actualSampleRate }),
+  })
 
   node.port.onmessage = (e) => {
     if (generation !== captureGeneration) return
@@ -328,40 +368,7 @@ function setupAudioWorkletNode(ctx: AudioContext, src: AudioNode, generation: nu
     const pcmBuffer = e.data.pcm as ArrayBuffer | undefined
     if (pcmBuffer && pcmBuffer.byteLength > 0) {
       const pcmFrame = new Int16Array(pcmBuffer)
-      totalPCMBytes += pcmBuffer.byteLength
-      totalPCMFrames++
-      if (!firstPCMFrameLogged) {
-        firstPCMFrameLogged = true
-        captureStartTime = performance.now()
-        let peak = 0
-        for (let i = 0; i < pcmFrame.length; i++) {
-          const value = Math.abs(pcmFrame[i])
-          if (value > peak) peak = value
-        }
-        addRuntimeEvent('info', 'audio', 'First PCM frame received', {
-          samples: pcmFrame.length,
-          peak,
-          byteLength: pcmBuffer.byteLength,
-          sampleRate: actualSampleRate,
-        })
-        console.log('[audio-diag] first PCM frame', {
-          samples: pcmFrame.length,
-          byteLength: pcmBuffer.byteLength,
-          contextSampleRate: audioCtx?.sampleRate,
-          targetSampleRate: PCM_SAMPLE_RATE,
-          actualSampleRate,
-        })
-      }
-      if (totalPCMFrames % 5000 === 0) {
-        const elapsedSec = (performance.now() - captureStartTime) / 1000
-        const pcmDurationSec = totalPCMBytes / PCM_BYTES_PER_SECOND
-        console.log('[audio-diag] PCM total', {
-          frames: totalPCMFrames,
-          totalBytes: totalPCMBytes,
-          wallTimeSec: elapsedSec.toFixed(2),
-          pcmDurationSec: pcmDurationSec.toFixed(2),
-        })
-      }
+      recordPcmFrame(pcmFrame, pcmBuffer.byteLength)
       onPCMFrame?.(pcmFrame)
       onAudioData?.(pcmBuffer)
     }
