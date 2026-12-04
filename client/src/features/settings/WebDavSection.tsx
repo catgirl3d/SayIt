@@ -45,6 +45,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Modal } from '@/components/ui/modal'
 import { PasswordInput } from '@/components/ui/password-input'
 import { Segmented } from '@/components/ui/segmented'
+import { StatusChip, type StatusChipTone } from '@/components/ui/status-chip'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { FormatHint } from '@/components/ui/feedback'
@@ -307,18 +308,18 @@ export default function WebDavSection() {
   )
 
   /**
-   * Status badge, written the same way as the one on the "AI providers" cards (same corner radius,
-   * font size and color vocabulary). While a backup runs it shows only the percentage: the phase
-   * name ("Packing recording files…") is too long, and putting it in the badge would squeeze out
-   * the address, so it goes in the progress line below.
+   * Status badge rendered with the shared StatusChip used by the "AI providers" cards.
+   * While a backup runs it shows only the percentage: the phase name ("Packing recording
+   * files…") is too long, and putting it in the badge would squeeze out the address, so it
+   * goes in the progress line below.
    */
-  const chip = uploading
-    ? { text: `${Math.round(percent)}%`, box: 'bg-warning/10 text-warning-strong' }
+  const chip: { text: string; tone: StatusChipTone } = uploading
+    ? { text: `${Math.round(percent)}%`, tone: 'warning' }
     : lastResult?.ok
-      ? { text: t('webdav.state.ok'), box: 'bg-success/10 text-success-strong' }
+      ? { text: t('webdav.state.ok'), tone: 'success' }
       : lastResult
-        ? { text: t('webdav.state.failed'), box: 'bg-destructive/10 text-destructive-strong' }
-        : { text: t('webdav.state.never'), box: 'bg-muted text-muted-foreground' }
+        ? { text: t('webdav.state.failed'), tone: 'danger' }
+        : { text: t('webdav.state.never'), tone: 'neutral' }
 
   // Summary: what is backed up · how often (only when automatic backup is on) · when last · how large
   const metaParts = [contentSummary]
@@ -386,14 +387,7 @@ export default function WebDavSection() {
                 <span className="min-w-0 flex-1 truncate text-xs font-medium" title={url}>
                   {shortServer(url)}
                 </span>
-                <span
-                  className={cn(
-                    'inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium tabular-nums',
-                    chip.box,
-                  )}
-                >
-                  {chip.text}
-                </span>
+                <StatusChip tone={chip.tone}>{chip.text}</StatusChip>
               </div>
 
               {/* The three actions are collapsed into icons + tooltips on the card, matching the "AI

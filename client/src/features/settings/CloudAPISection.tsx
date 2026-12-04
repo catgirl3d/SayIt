@@ -25,6 +25,7 @@ import { Modal } from '@/components/ui/modal'
 import { PasswordInput } from '@/components/ui/password-input'
 import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
+import { StatusChip, type StatusChipTone } from '@/components/ui/status-chip'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -613,12 +614,12 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
     }
   }
 
-  const chipToneClass: Record<CardStatus['tone'], string> = {
-    neutral: 'bg-muted text-muted-foreground',
-    ok: 'bg-success/10 text-success-strong',
-    warn: 'bg-warning/10 text-warning-strong',
-    bad: 'bg-destructive/10 text-destructive',
-  }
+  const chipTone = {
+    neutral: 'neutral',
+    ok: 'success',
+    warn: 'warning',
+    bad: 'danger',
+  } satisfies Record<CardStatus['tone'], StatusChipTone>
 
   function renderCard(profile: AsrProfile) {
     const entry = findAsrProvider(profile.provider)
@@ -638,13 +639,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
         ariaLabel={t('common.cardStatusAria', { title, subtitle: model, status: status.spoken })}
         title={title}
         subtitle={model}
-        statusChip={
-          <Tooltip className="pointer-events-auto relative z-10 shrink-0" variant="light" content={status.hint}>
-            <span className={cn('cursor-help rounded-full px-2 py-0.5 text-[11px] font-medium', chipToneClass[status.tone])}>
-              {status.label}
-            </span>
-          </Tooltip>
-        }
+        statusChip={<StatusChip tone={chipTone[status.tone]} hint={status.hint}>{status.label}</StatusChip>}
         actionsVisible={status.needsSetup}
         test={{
           ariaLabel: t('asr.testAria', { title }),

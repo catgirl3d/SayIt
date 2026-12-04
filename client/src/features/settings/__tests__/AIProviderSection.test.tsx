@@ -5,7 +5,13 @@ import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import AIProviderSection from '../AIProviderSection'
-import { blankProfile, formatLatency, type AiProfile } from '@/services/settings/aiProviderCatalog'
+import {
+  blankProfile,
+  CHECK_FRESH_MS,
+  formatLatency,
+  gradeLatency,
+  type AiProfile,
+} from '@/services/settings/aiProviderCatalog'
 
 const storeMocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -448,5 +454,136 @@ describe('AIProviderSection batch test summary', () => {
     expect(await screen.findByText(t('ai.err.saveFailed'))).toBeTruthy()
     expect(screen.queryByText(summaryMessage)).toBeNull()
     expect(coreMocks.invoke.mock.calls.filter(([command]) => command === 'test_ai_connection')).toHaveLength(2)
+  })
+})
+
+describe('AIProviderSection status chip colors', () => {
+  const completeProfile: AiProfile = {
+    ...blankProfile('deepseek'),
+    id: 'p-status',
+    model: 'deepseek-v4-flash',
+    apiKey: 'sk-test',
+  }
+
+  const staleAt = () => Date.now() - CHECK_FRESH_MS - 60_000
+
+  beforeEach(() => {
+    storeMocks.getSetting.mockReset()
+    storeMocks.setSetting.mockReset()
+    profileStoreMocks.loadAiProfiles.mockReset()
+    profileStoreMocks.saveAiProfiles.mockReset()
+    coreMocks.invoke.mockReset()
+    storeMocks.getSetting.mockImplementation(async (key: string) =>
+      key === 'workMode' ? 'local' : 'managed',
+    )
+    profileStoreMocks.saveAiProfiles.mockResolvedValue(undefined)
+  })
+
+  async function renderProfile(profile: AiProfile) {
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: '' })
+    render(<AIProviderSection />)
+    await screen.findByRole('radio')
+  }
+
+  async function expectChip(profile: AiProfile, text: string, classes: string[]) {
+    await renderProfile(profile)
+    const chip = screen.getByText(text)
+    for (const className of classes) expect(chip.className).toContain(className)
+  }
+
+  it('shows an untested complete profile as neutral', async () => {
+    await expectChip(completeProfile, t('ai.status.untested'), [
+      'bg-muted',
+      'text-muted-foreground',
+    ])
+  })
+
+  it('shows an untested incomplete profile as neutral', async () => {
+    await expectChip({ ...completeProfile, id: 'p-incomplete', apiKey: '' }, t('ai.status.incomplete'), [
+      'bg-muted',
+      'text-muted-foreground',
+    ])
+  })
+
+  it('shows a fresh failure as danger', async () => {
+    await expectChip(
+      { ...completeProfile, check: { ok: false, at: Date.now(), reason: 'boom' } },
+      t('ai.status.unavailable'),
+      ['bg-destructive/10', 'text-destructive-strong'],
+    )
+  })
+
+  it('shows a stale failure as neutral', async () => {
+    await expectChip(
+      { ...completeProfile, check: { ok: false, at: staleAt(), reason: 'boom' } },
+      t('ai.status.unavailable'),
+      ['bg-muted', 'text-muted-foreground'],
+    )
+  })
+
+  it('shows a fresh successful check without latency as success', async () => {
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now() } },
+      t('ai.status.available'),
+      ['bg-success/10', 'text-success-strong'],
+    )
+  })
+
+  it('shows a fresh ok latency as success', async () => {
+    const ms = 100
+    expect(gradeLatency(ms).tone).toBe('ok')
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now(), latencyMs: ms } },
+      formatLatency(ms),
+      ['bg-success/10', 'text-success-strong'],
+    )
+  })
+
+  it('shows a fresh warn latency as warning', async () => {
+    const ms = 1500
+    expect(gradeLatency(ms).tone).toBe('warn')
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now(), latencyMs: ms } },
+      formatLatency(ms),
+      ['bg-warning/10', 'text-warning-strong'],
+    )
+  })
+
+  it('shows a fresh bad latency as danger', async () => {
+    const ms = 2500
+    expect(gradeLatency(ms).tone).toBe('bad')
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now(), latencyMs: ms } },
+      formatLatency(ms),
+      ['bg-destructive/10', 'text-destructive-strong'],
+    )
+  })
+
+  it('shows a stale latency as neutral', async () => {
+    const ms = 100
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: staleAt(), latencyMs: ms } },
+      formatLatency(ms),
+      ['bg-muted', 'text-muted-foreground'],
+    )
+  })
+
+  it('shows a running check as warning', async () => {
+    let resolveTest!: (value: unknown) => void
+    coreMocks.invoke.mockImplementation((command: string) => command === 'test_ai_connection'
+      ? new Promise((resolve) => { resolveTest = resolve })
+      : Promise.resolve(undefined))
+
+    await renderProfile(completeProfile)
+    fireEvent.click(screen.getByLabelText(t('ai.testAria', { title: completeProfile.model })))
+
+    const chip = await screen.findByText(t('ai.status.testing'))
+    expect(chip.className).toContain('bg-warning/10')
+    expect(chip.className).toContain('text-warning-strong')
+
+    await act(async () => {
+      resolveTest({ ok: true, message: '', elapsed_ms: 120 })
+    })
+    await waitFor(() => expect(screen.queryByText(t('ai.status.testing'))).toBeNull())
   })
 })
