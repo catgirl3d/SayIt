@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import AIProviderSection from '../AIProviderSection'
-import { blankProfile, type AiProfile } from '@/services/settings/aiProviderCatalog'
+import { blankProfile, checkApiUrl, type AiProfile } from '@/services/settings/aiProviderCatalog'
 
 // OpenRouter is the first provider whose URL field may be left blank: the editor
 // promises the official endpoint instead. These tests pin the whole promise down
@@ -206,5 +206,77 @@ describe('AIProviderSection optional API URL', () => {
 
     expect(await screen.findByText(t('ai.err.apiUrlEmpty'))).toBeTruthy()
     expect(coreMocks.invoke).not.toHaveBeenCalled()
+  })
+})
+
+const ollama: AiProfile = {
+  ...blankProfile('ollama'),
+  id: 'p-ollama',
+}
+
+// The editor warning is the product behavior these cases pin down: Feedback renders a warning
+// with role="status", while the same text may also sit under the field as a plain FormatHint <p>.
+// The warning is looked up inside the editor dialog: a list-scoped notice renders beneath the
+// cards, behind the open modal, where the user would never see it.
+const draftUrlCases = [
+  {
+    scenario: 'a URL without a scheme',
+    profile: deepseek,
+    apiUrl: 'api.deepseek.com',
+    urlLabel: t('ai.apiUrl'),
+    message: t('aiProvider.urlNeedsScheme'),
+  },
+  {
+    scenario: 'an unparseable URL',
+    profile: deepseek,
+    apiUrl: 'http://',
+    urlLabel: t('ai.apiUrl'),
+    message: t('aiProvider.urlInvalid'),
+  },
+  {
+    scenario: 'an empty URL on a keyless provider',
+    profile: ollama,
+    apiUrl: '',
+    urlLabel: t('ai.ollamaUrl'),
+    message: t('ai.err.ollamaUrlEmpty'),
+  },
+]
+
+const draftUrlActions = [
+  {
+    action: 'loading models',
+    label: t('ai.fetchModels'),
+    expectBlocked: () => expect(coreMocks.invoke).not.toHaveBeenCalled(),
+  },
+  {
+    action: 'testing the connection',
+    label: t('ai.testConnection'),
+    expectBlocked: () => expect(coreMocks.invoke).not.toHaveBeenCalled(),
+  },
+  {
+    action: 'saving',
+    label: t('common.save'),
+    expectBlocked: () => expect(profileStoreMocks.saveAiProfiles).not.toHaveBeenCalled(),
+  },
+]
+
+describe('AIProviderSection draft URL warnings', () => {
+  it('reads http:// as an unparseable URL', () => {
+    expect(checkApiUrl('http://')).toBe(t('aiProvider.urlInvalid'))
+  })
+
+  describe.each(draftUrlCases)('with $scenario', ({ profile, apiUrl, urlLabel, message }) => {
+    it.each(draftUrlActions)('blocks $action and posts the warning in the editor', async ({ label, expectBlocked }) => {
+      profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+      render(<AIProviderSection />)
+
+      const urlInput = await openEditor(profile, urlLabel)
+      fireEvent.change(urlInput, { target: { value: apiUrl } })
+      fireEvent.click(screen.getByRole('button', { name: label }))
+
+      const warning = await within(screen.getByRole('dialog')).findByRole('status')
+      expect(within(warning).getByText(message)).toBeTruthy()
+      expectBlocked()
+    })
   })
 })
