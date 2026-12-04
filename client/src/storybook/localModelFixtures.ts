@@ -79,6 +79,18 @@ export const diagnosticsWithGpu = {
   process_memory_mb: 1240,
 }
 
+export const diagnosticsWithTwoGpus = {
+  devices: [
+    { kind: 'cpu', name: '12th Gen Intel(R) Core(TM)', memory_mb: 0 },
+    { kind: 'vulkan', name: 'Intel(R) Arc(TM) Graphics', memory_mb: 0 },
+    { kind: 'vulkan', name: 'NVIDIA RTX 4060', memory_mb: 8192 },
+  ],
+  current_backend: 'vulkan',
+  loading_model: null,
+  native_version: '1.2.0',
+  process_memory_mb: 1240,
+}
+
 export const diagnosticsCpuOnly = {
   devices: [{ kind: 'cpu', name: '12th Gen Intel(R) Core(TM)', memory_mb: 0 }],
   current_backend: 'cpu',
