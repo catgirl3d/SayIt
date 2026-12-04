@@ -3,12 +3,21 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 import { constants, Script } from 'node:vm'
 import { getActualSampleRate, startCapture, stopCapture } from '../src/services/audio'
+import { PCM_BYTES_PER_SECOND } from '../src/services/pcmFormat'
 
 // Only the native IPC boundary is replaced; capture and conversion run unchanged.
 vi.mock('../src/services/bridge', () => ({
   storeGet: async () => null,
   appendDebugLog: () => {},
 }))
+
+const { addRuntimeEventMock } = vi.hoisted(() => ({ addRuntimeEventMock: vi.fn() }))
+
+// Record runtime events without changing the debug log's other exports.
+vi.mock('../src/services/debugLog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/debugLog')>()
+  return { ...actual, addRuntimeEvent: addRuntimeEventMock }
+})
 
 interface PCMMessage {
   pcm?: ArrayBuffer
@@ -136,6 +145,7 @@ const fixtures = [
 ]
 
 beforeEach(() => {
+  addRuntimeEventMock.mockReset()
   vi.useFakeTimers()
   inputRate = 48000
   loadMode = 'data'
@@ -284,5 +294,107 @@ describe('PCM capture contract', () => {
     expect(observed.ctx.worklet).toBeUndefined()
     observed.ctx.script!.feed(input)
     expect(observed.buffers.flatMap((buffer) => Array.from(new Int16Array(buffer)))).toEqual(fixtures[2].pcm)
+  })
+})
+
+describe('PCM frame diagnostics', () => {
+  const paths = [
+    ['data', ''],
+    ['unavailable', ' (ScriptProcessor)'],
+  ] as const
+
+  const diagnosticFixture = fixtures[2]
+  const samples = diagnosticFixture.pcm.length
+  const byteLength = samples * Int16Array.BYTES_PER_ELEMENT
+  const peak = Math.max(...diagnosticFixture.pcm.map((sample) => Math.abs(sample)))
+
+  function feed(ctx: AudioContextStub, block: Float32Array) {
+    if (ctx.script) ctx.script.feed(block)
+    else ctx.worklet!.feed(block)
+  }
+
+  function runtimeEvents(labelSuffix: string) {
+    return addRuntimeEventMock.mock.calls.filter(([, , message]) => message === `First PCM frame received${labelSuffix}`)
+  }
+
+  function consoleCalls(label: string) {
+    return vi.mocked(console.log).mock.calls.filter(([actual]) => actual === label)
+  }
+
+  it.each(paths)('logs the first PCM frame on the %s path', async (mode, labelSuffix) => {
+    loadMode = mode
+    const observed = await capture()
+    feed(observed.ctx, input)
+
+    const events = runtimeEvents(labelSuffix)
+    expect(events).toHaveLength(1)
+    const [level, source, , detail] = events[0]
+    expect(level).toBe('info')
+    expect(source).toBe('audio')
+    expect(detail).toEqual({ samples, peak, byteLength, sampleRate: 16000 })
+    expect(Object.keys(detail)).toEqual(['samples', 'peak', 'byteLength', 'sampleRate'])
+
+    const lines = consoleCalls(`[audio-diag] first PCM frame${labelSuffix}`)
+    expect(lines).toHaveLength(1)
+    const consoleDetail = lines[0][1]
+    expect(consoleDetail).toEqual({
+      samples,
+      byteLength,
+      contextSampleRate: 48000,
+      targetSampleRate: 16000,
+      ...(mode === 'data' ? { actualSampleRate: 16000 } : {}),
+    })
+    expect(Object.keys(consoleDetail)).toEqual(mode === 'data'
+      ? ['samples', 'byteLength', 'contextSampleRate', 'targetSampleRate', 'actualSampleRate']
+      : ['samples', 'byteLength', 'contextSampleRate', 'targetSampleRate'])
+  })
+
+  it.each(paths)('logs the first PCM frame once per capture on the %s path', async (mode, labelSuffix) => {
+    loadMode = mode
+    const first = await capture()
+    feed(first.ctx, input)
+    expect(runtimeEvents(labelSuffix)).toHaveLength(1)
+    expect(consoleCalls(`[audio-diag] first PCM frame${labelSuffix}`)).toHaveLength(1)
+
+    feed(first.ctx, input)
+    expect(runtimeEvents(labelSuffix)).toHaveLength(1)
+    expect(consoleCalls(`[audio-diag] first PCM frame${labelSuffix}`)).toHaveLength(1)
+
+    await stopCapture()
+    const second = await capture()
+    feed(second.ctx, input)
+    expect(runtimeEvents(labelSuffix)).toHaveLength(2)
+    expect(consoleCalls(`[audio-diag] first PCM frame${labelSuffix}`)).toHaveLength(2)
+  })
+
+  it.each([
+    [100, 'unavailable', ' (ScriptProcessor)'],
+    [5000, 'data', ''],
+  ] as const)('logs the PCM total exactly once at frame %i on the %s path', async (totalFrames, mode, labelSuffix) => {
+    loadMode = mode
+    const observed = await capture()
+    const totalsLabel = `[audio-diag] PCM total${labelSuffix}`
+
+    // The wall clock restarts on the first frame, so this wait is not counted. It stays under the
+    // worklet's 800 ms silence check, which would switch the capture to ScriptProcessor.
+    vi.advanceTimersByTime(500)
+    feed(observed.ctx, input)
+    vi.advanceTimersByTime(1000)
+
+    for (let frame = 2; frame < totalFrames; frame++) feed(observed.ctx, input)
+    expect(consoleCalls(totalsLabel)).toHaveLength(0)
+
+    feed(observed.ctx, input)
+    const totals = consoleCalls(totalsLabel)
+    expect(totals).toHaveLength(1)
+    const detail = totals[0][1]
+    const totalBytes = totalFrames * byteLength
+    expect(detail).toEqual({
+      frames: totalFrames,
+      totalBytes,
+      wallTimeSec: '1.00',
+      pcmDurationSec: (totalBytes / PCM_BYTES_PER_SECOND).toFixed(2),
+    })
+    expect(Object.keys(detail)).toEqual(['frames', 'totalBytes', 'wallTimeSec', 'pcmDurationSec'])
   })
 })
