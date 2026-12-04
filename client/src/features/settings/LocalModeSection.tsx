@@ -49,6 +49,19 @@ function formatList(items: string[]): string {
   return items.join(t('common.listSeparator'))
 }
 
+/**
+ * Names the GPUs among the local engine's devices for the hardware hints in local mode: CPU entries are
+ * skipped, `(R)` / `(TM)` marks are dropped from names, and VRAM is appended when the engine reports it.
+ * Empty when there is no GPU.
+ */
+function formatGpuSummary(devices: GgufDevice[]): string {
+  return formatList(
+    devices
+      .filter((d) => d.kind !== 'cpu')
+      .map((d) => `${d.name.replace(/\((R|TM)\)/gi, '')}${d.memory_mb > 0 ? t('local.vram', { gb: (d.memory_mb / 1024).toFixed(0) }) : ''}`),
+  )
+}
+
 interface ModelFile {
   name: string
   url: string
@@ -480,18 +493,8 @@ export default function LocalModeSection({ speechLanguage }: Props) {
     // GPU summary: one line of hardware context above the model list. A failure just hides it; choosing a model does not depend on it.
     try {
       const diag = await loadGgufDiagnostics()
-      const gpus = diag.devices.filter((d) => d.kind !== 'cpu')
       if (!isActive()) return
-      setGpuSummary(
-        gpus.length > 0
-          ? formatList(
-              gpus.map(
-                (d) =>
-                  `${d.name.replace(/\((R|TM)\)/gi, '')}${d.memory_mb > 0 ? t('local.vram', { gb: (d.memory_mb / 1024).toFixed(0) }) : ''}`,
-              ),
-            )
-          : '',
-      )
+      setGpuSummary(formatGpuSummary(diag.devices))
     } catch {
       if (!isActive()) return
       setGpuSummary(null)
@@ -1136,12 +1139,7 @@ export function LocalModeAdvancedSection() {
 
   const gpuDevices = devices.filter((d) => d.kind !== 'cpu')
   const hasGpu = gpuDevices.length > 0
-  const gpuSummary = formatList(
-    gpuDevices.map(
-      (d) =>
-        `${d.name.replace(/\((R|TM)\)/gi, '')}${d.memory_mb > 0 ? t('local.vram', { gb: (d.memory_mb / 1024).toFixed(0) }) : ''}`,
-    ),
-  )
+  const gpuSummary = formatGpuSummary(devices)
 
   /** 切换计算后端。引擎按 (模型, 后端) 缓存，换后端要重载模型——
    *  就地重新预加载当前模型，让切换立刻生效而不是等下次口述。
