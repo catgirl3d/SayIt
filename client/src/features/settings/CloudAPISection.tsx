@@ -53,6 +53,7 @@ import {
 } from '@/services/settings/asrProviderCatalog'
 import { loadAsrProfiles, saveAsrProfileChecks, saveAsrProfiles } from '@/services/settings/asrProfileStore'
 import { ConfirmDeleteModal } from './ConfirmDeleteModal'
+import { composeBatchSummary, type BatchSummaryKeys } from './batchSummary'
 import { helpIconClass, inputClass, linkClass } from './formStyles'
 import { ProfileCard } from './ProfileCard'
 import { useBatchTest, type BatchRunResult } from './useBatchTest'
@@ -65,6 +66,14 @@ const DOUBAO_CONSOLE_OPTIONS = [
   { value: 'new', labelKey: 'asr.console.new' },
   { value: 'legacy', labelKey: 'asr.console.legacy' },
 ] as const
+
+const ASR_BATCH_SUMMARY_KEYS = {
+  ok: 'asr.msg.batchOk',
+  fail: 'asr.msg.batchFail',
+  skipped: 'asr.msg.batchSkipped',
+  note: 'asr.msg.batchNote',
+  done: 'asr.msg.batchDone',
+} as const satisfies BatchSummaryKeys
 
 // ⚠️ The two blocks below are System Prompts SENT TO THE MODEL, not UI copy, so they
 // deliberately stay out of the locale files. The prompt language follows what the user
@@ -363,32 +372,23 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
     // The test clip was prepared once and shared by every card by the batch runner
     await persistChecks(results.map(({ item, result }) => ({ profile: item, check: result.check })))
 
-    let okCount = 0
-    let failCount = 0
-    const lines = results.map(({ item, result }) => {
+    const rows = results.map(({ item, result }) => {
       const label = findAsrProvider(item.provider)?.label ?? item.provider
       if (result.ok) {
-        okCount += 1
         const grade = gradeAsrLatency(result.latencyMs, result.audioSec)
-        return t('asr.msg.batchLine', { label, latency: formatLatency(result.latencyMs), grade: grade.label })
+        return {
+          ok: true,
+          line: t('asr.msg.batchLine', {
+            label,
+            latency: formatLatency(result.latencyMs),
+            grade: grade.label,
+          }),
+        }
       }
-      failCount += 1
-      return `${label}: ${result.message}`
+      return { ok: false, line: `${label}: ${result.message}` }
     })
 
-    const skipped = profiles.length - results.length
-    const parts = [t('asr.msg.batchOk', { count: okCount })]
-    if (failCount > 0) parts.push(t('asr.msg.batchFail', { count: failCount }))
-    if (skipped > 0) parts.push(t('asr.msg.batchSkipped', { count: skipped }))
-    if (results.length > 1) {
-      lines.push('', t('asr.msg.batchNote'))
-    }
-    setNotice({
-      tone: failCount > 0 ? 'warning' : 'success',
-      // The separator also comes from the locale: Chinese uses "，", English ", "
-      message: t('asr.msg.batchDone', { parts: parts.join(t('asr.listSeparator')) }),
-      detail: lines.join('\n'),
-    })
+    setNotice(composeBatchSummary(rows, profiles.length, ASR_BATCH_SUMMARY_KEYS))
   }
 
   async function handleTestAll() {
