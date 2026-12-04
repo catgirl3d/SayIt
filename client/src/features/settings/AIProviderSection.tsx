@@ -453,25 +453,26 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   }
 
   /**
+   * Posts the editor warning when the draft's endpoint cannot be used and returns true, so the
+   * caller stops. A malformed address reports the format problem first; an empty one asks for an
+   * address (keyless providers such as Ollama get their own wording).
+   */
+  function rejectUnusableDraftUrl(apiUrl: string): boolean {
+    const message = checkApiUrl(apiUrl)
+      || (apiUrl ? '' : draftNeedsKey ? t('ai.err.apiUrlEmpty') : t('ai.err.ollamaUrlEmpty'))
+    if (!message) return false
+    setNotice({ tone: 'warning', scope: 'editor', message })
+    return true
+  }
+
+  /**
    * Load a temporary model catalog for the configured chat endpoint.
    * The catalog is kept separate from draftModels: each fetched name is an option, not a new profile.
    */
   async function handleFetchModels() {
     if (!draft || busy) return
     const apiUrl = effectiveApiUrl(draft.provider, draft.apiUrl)
-    const urlError = checkApiUrl(apiUrl)
-    if (urlError) {
-      setNotice({ tone: 'warning', scope: 'editor', message: urlError })
-      return
-    }
-    if (!apiUrl) {
-      setNotice({
-        tone: 'warning',
-        scope: 'editor',
-        message: draftNeedsKey ? t('ai.err.apiUrlEmpty') : t('ai.err.ollamaUrlEmpty'),
-      })
-      return
-    }
+    if (rejectUnusableDraftUrl(apiUrl)) return
 
     setFetchingModels(true)
     setAvailableModels([])
@@ -607,19 +608,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       apiUrl: effectiveApiUrl(draft.provider, draft.apiUrl),
       apiKey: draft.apiKey.trim(),
     }
-    const urlError = checkApiUrl(base.apiUrl)
-    if (urlError) {
-      setNotice({ tone: 'warning', scope: 'editor', message: urlError })
-      return
-    }
-    if (!base.apiUrl) {
-      setNotice({
-        tone: 'warning',
-        scope: 'editor',
-        message: draftNeedsKey ? t('ai.err.apiUrlEmpty') : t('ai.err.ollamaUrlEmpty'),
-      })
-      return
-    }
+    if (rejectUnusableDraftUrl(base.apiUrl)) return
     if (draftNeedsKey && !base.apiKey) {
       setNotice({ tone: 'warning', scope: 'editor', message: t('ai.err.testNoKey') })
       return
@@ -680,19 +669,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       reasoningEffort: draft.reasoningEffort,
       serviceTier: draft.serviceTier,
     }
-    const urlError = checkApiUrl(base.apiUrl)
-    if (urlError) {
-      setNotice({ tone: 'warning', scope: 'editor', message: urlError })
-      return
-    }
-    if (!base.apiUrl) {
-      setNotice({
-        tone: 'warning',
-        scope: 'editor',
-        message: draftNeedsKey ? t('ai.err.apiUrlEmpty') : t('ai.err.ollamaUrlEmpty'),
-      })
-      return
-    }
+    if (rejectUnusableDraftUrl(base.apiUrl)) return
 
     // The first model reuses the current profile ID (editing modifies it), and additional models each become a new profile card.
     const targets: AiProfile[] = models.length === 0
