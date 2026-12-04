@@ -222,6 +222,24 @@ async function teardownCapture() {
   actualSampleRate = PCM_SAMPLE_RATE
 }
 
+/**
+ * Moves a capture whose AudioWorklet did not load in time, or loaded but stayed silent, to the
+ * ScriptProcessor fallback. Does nothing when that capture was stopped or replaced, already runs on
+ * the fallback, or no longer owns `ctx` and `src`.
+ */
+function switchToScriptProcessor(
+  ctx: AudioContext,
+  src: AudioNode,
+  generation: number,
+  messages: { warning: string; event: string },
+) {
+  if (generation === captureGeneration && !usingFallback && ctx === audioCtx && src === gainNode) {
+    console.warn(messages.warning)
+    addRuntimeEvent('warn', 'audio', messages.event)
+    setupScriptProcessorFallback(ctx, src, generation)
+  }
+}
+
 /** Wire up ScriptProcessorNode as fallback when AudioWorklet fails */
 function setupScriptProcessorFallback(ctx: AudioContext, src: AudioNode, generation: number) {
   usingFallback = true
@@ -492,11 +510,10 @@ export async function startCapture(
     const fallbackCtx = ctx
     const fallbackSrc = gainNode
     const fallbackTimerId = setTimeout(() => {
-      if (generation === captureGeneration && !usingFallback && fallbackCtx === audioCtx && fallbackSrc === gainNode) {
-        console.warn('[audio-diag] AudioWorklet timed out (1.5s); switching to ScriptProcessorNode')
-        addRuntimeEvent('warn', 'audio', 'AudioWorklet timed out; switching to ScriptProcessorNode fallback')
-        setupScriptProcessorFallback(fallbackCtx, fallbackSrc, generation)
-      }
+      switchToScriptProcessor(fallbackCtx, fallbackSrc, generation, {
+        warning: '[audio-diag] AudioWorklet timed out (1.5s); switching to ScriptProcessorNode',
+        event: 'AudioWorklet timed out; switching to ScriptProcessorNode fallback',
+      })
     }, 1500)
 
     const workletLoaded = await tryLoadAudioWorklet(ctx)
@@ -531,10 +548,11 @@ export async function startCapture(
     let gotWorkletData = false
     workletNode.addEventListener('worklet-data', () => { gotWorkletData = true }, { once: true })
     setTimeout(() => {
-      if (generation === captureGeneration && !gotWorkletData && !usingFallback && fallbackCtx === audioCtx && fallbackSrc === gainNode) {
-        console.warn('[audio-diag] AudioWorklet produced no data (800ms); switching to ScriptProcessorNode')
-        addRuntimeEvent('warn', 'audio', 'AudioWorklet was silent; switching to ScriptProcessorNode fallback')
-        setupScriptProcessorFallback(fallbackCtx, fallbackSrc, generation)
+      if (!gotWorkletData) {
+        switchToScriptProcessor(fallbackCtx, fallbackSrc, generation, {
+          warning: '[audio-diag] AudioWorklet produced no data (800ms); switching to ScriptProcessorNode',
+          event: 'AudioWorklet was silent; switching to ScriptProcessorNode fallback',
+        })
       }
     }, 800)
 
