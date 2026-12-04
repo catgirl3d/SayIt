@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import CloudAPISection from '../CloudAPISection'
 import { emptyAsrProfile, findAsrProvider, gradeAsrLatency } from '@/services/settings/asrProviderCatalog'
-import { formatLatency } from '@/services/settings/aiProviderCatalog'
+import { CHECK_FRESH_MS, formatLatency } from '@/services/settings/aiProviderCatalog'
 
 const storeMocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -233,5 +233,109 @@ describe('CloudAPISection batch test summary', () => {
     // generic provider error; reaching it proves the batch runner has finished.
     expect(await screen.findByText(t('asr.msg.batchCrashed', { message: t('err.connectFailed') }))).toBeTruthy()
     expect(screen.queryByText(summaryMessage)).toBeNull()
+  })
+})
+
+describe('CloudAPISection status chip tones', () => {
+  const completeProfile = {
+    ...emptyAsrProfile('mimo'),
+    id: 'a-status',
+    apiKey: 'test-key',
+  }
+
+  const staleAt = () => Date.now() - CHECK_FRESH_MS - 60_000
+
+  beforeEach(() => {
+    storeMocks.getSetting.mockReset()
+    storeMocks.setSetting.mockReset()
+    profileStoreMocks.loadAsrProfiles.mockReset()
+    profileStoreMocks.saveAsrProfiles.mockReset()
+    profileStoreMocks.saveAsrProfileChecks.mockReset()
+    coreMocks.invoke.mockReset()
+    testAudioMocks.prepareTestPcm.mockReset()
+    storeMocks.getSetting.mockImplementation(async (_key: string, fallback: unknown) => fallback)
+  })
+
+  async function renderProfile(profile: typeof completeProfile) {
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+    render(<CloudAPISection speechLanguage="zh" />)
+    await screen.findByRole('radio')
+  }
+
+  async function expectChip(profile: typeof completeProfile, text: string, classes: string[]) {
+    await renderProfile(profile)
+    const chip = screen.getByText(text)
+    for (const className of classes) expect(chip.className).toContain(className)
+  }
+
+  it('shows a profile with missing settings as warning', async () => {
+    await expectChip(
+      { ...completeProfile, id: 'a-missing', apiKey: '' },
+      t('asr.status.needsSetup'),
+      ['bg-warning/10', 'text-warning-strong'],
+    )
+  })
+
+  it('shows an untested profile as neutral', async () => {
+    await expectChip(completeProfile, t('asr.status.untested'), [
+      'bg-muted',
+      'text-muted-foreground',
+    ])
+  })
+
+  it('shows a fresh failure as danger', async () => {
+    await expectChip(
+      { ...completeProfile, check: { ok: false, at: Date.now(), reason: 'boom' } },
+      t('asr.status.unavailable'),
+      ['bg-destructive/10', 'text-destructive-strong'],
+    )
+  })
+
+  it('keeps a stale failure as danger', async () => {
+    await expectChip(
+      { ...completeProfile, check: { ok: false, at: staleAt(), reason: 'boom' } },
+      t('asr.status.unavailable'),
+      ['bg-destructive/10', 'text-destructive-strong'],
+    )
+  })
+
+  it('shows a fresh successful check without latency as success', async () => {
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now() } },
+      t('asr.status.available'),
+      ['bg-success/10', 'text-success-strong'],
+    )
+  })
+
+  it('shows a fresh ok latency as success', async () => {
+    const latencyMs = 300
+    const audioSec = 1
+    expect(gradeAsrLatency(latencyMs, audioSec).tone).toBe('ok')
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now(), latencyMs, audioSec } },
+      formatLatency(latencyMs),
+      ['bg-success/10', 'text-success-strong'],
+    )
+  })
+
+  it('shows a fresh bad latency as danger', async () => {
+    const latencyMs = 1200
+    const audioSec = 1
+    expect(gradeAsrLatency(latencyMs, audioSec).tone).toBe('bad')
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: Date.now(), latencyMs, audioSec } },
+      formatLatency(latencyMs),
+      ['bg-destructive/10', 'text-destructive-strong'],
+    )
+  })
+
+  it('shows a stale latency as neutral', async () => {
+    const latencyMs = 300
+    const audioSec = 1
+    await expectChip(
+      { ...completeProfile, check: { ok: true, at: staleAt(), latencyMs, audioSec } },
+      formatLatency(latencyMs),
+      ['bg-muted', 'text-muted-foreground'],
+    )
   })
 })
