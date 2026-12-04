@@ -37,28 +37,7 @@ if ((import.meta as unknown as Record<string, unknown>).hot) {
   const hot = (import.meta as unknown as Record<string, unknown>).hot as { dispose: (cb: () => void) => void }
   hot.dispose(() => {
     console.log('[audio] HMR dispose: tearing down audio capture')
-    if (workletNode) {
-      try { workletNode.port.onmessage = null } catch { /* ignore */ }
-      try { workletNode.disconnect() } catch { /* ignore */ }
-      workletNode = null
-    }
-    if (scriptNode) {
-      try { scriptNode.onaudioprocess = null } catch { /* ignore */ }
-      try { scriptNode.disconnect() } catch { /* ignore */ }
-      scriptNode = null
-    }
-    if (gainNode) {
-      try { gainNode.disconnect() } catch { /* ignore */ }
-      gainNode = null
-    }
-    if (sourceNode) {
-      try { sourceNode.disconnect() } catch { /* ignore */ }
-      sourceNode = null
-    }
-    if (mediaStream) {
-      mediaStream.getTracks().forEach((track) => track.stop())
-      mediaStream = null
-    }
+    releaseCaptureNodes()
     if (audioCtx && audioCtx.state !== 'closed') {
       audioCtx.close().catch(() => { })
     }
@@ -191,13 +170,27 @@ function createAudioContext() {
   return new AudioContextCtor()
 }
 
-async function teardownCapture() {
-  if (workletNode) {
-    try { workletNode.port.onmessage = null } catch { /* ignore */ }
-    try { workletNode.disconnect() } catch { /* ignore */ }
-    workletNode = null
+/**
+ * Detaches the AudioWorklet node and drops its message handler. Pass `upstream` when that node stays
+ * in use (the ScriptProcessor fallback keeps the gain node), so its edge into the worklet is cut too;
+ * a full release disconnects the upstream node itself.
+ */
+function detachWorkletNode(upstream?: AudioNode) {
+  if (!workletNode) return
+  try { workletNode.port.onmessage = null } catch { /* ignore */ }
+  try { workletNode.disconnect() } catch { /* ignore */ }
+  if (upstream) {
+    try { upstream.disconnect(workletNode) } catch { /* ignore */ }
   }
+  workletNode = null
+}
 
+/**
+ * Disconnects every capture node and stops the microphone tracks. The AudioContext is left to the
+ * caller: `teardownCapture` waits for it to close, the HMR dispose does not.
+ */
+function releaseCaptureNodes() {
+  detachWorkletNode()
   if (scriptNode) {
     try { scriptNode.onaudioprocess = null } catch { /* ignore */ }
     try { scriptNode.disconnect() } catch { /* ignore */ }
@@ -218,7 +211,10 @@ async function teardownCapture() {
     mediaStream.getTracks().forEach((track) => track.stop())
     mediaStream = null
   }
+}
 
+async function teardownCapture() {
+  releaseCaptureNodes()
   if (audioCtx && audioCtx.state !== 'closed') {
     await audioCtx.close().catch(() => { })
   }
@@ -232,13 +228,7 @@ function setupScriptProcessorFallback(ctx: AudioContext, src: AudioNode, generat
   const resampler = new PCMResampler(ctx.sampleRate, PCM_SAMPLE_RATE)
   actualSampleRate = PCM_SAMPLE_RATE
 
-  // Disconnect worklet if it was connected
-  if (workletNode) {
-    try { workletNode.port.onmessage = null } catch { /* ignore */ }
-    try { workletNode.disconnect() } catch { /* ignore */ }
-    try { src.disconnect(workletNode) } catch { /* ignore */ }
-    workletNode = null
-  }
+  detachWorkletNode(src)
 
   // 4096 samples buffer — good balance between latency and efficiency
   const spn = ctx.createScriptProcessor(4096, 1, 1)
