@@ -6,6 +6,7 @@ import CopyButton from '@/components/CopyButton'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { useT } from '@/i18n/useT'
 import { t as translate } from '@/i18n'
+import { formatClockTime } from '@/lib/timeFormat'
 import {
   clearPipelineTrace,
   countCloseReasons,
@@ -35,12 +36,6 @@ export function filterRuns(runs: readonly PipelineRun[], filters: PipelineFilter
     if (filters.status === 'problems') return PROBLEM_STATUSES.includes(run.status)
     return true
   })
-}
-
-function formatTime(time: number) {
-  const date = new Date(time)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
 function formatMs(value: number | null) {
@@ -76,7 +71,7 @@ export function buildPipelineTsv(summary: ReturnType<typeof summarizeByEngine>, 
     '',
     tsvRow(runHeader),
     ...runs.map((run) => tsvRow([
-      formatTime(run.startedAt),
+      formatClockTime(run.startedAt),
       withAsrOnly(run.mode, run.asrOnly, asrOnlyMark),
       translate(`systemAudio.debug.${run.recognitionKind}`),
       formatMs(run.speechMs),
@@ -294,7 +289,7 @@ export default function PipelineDebugPanel() {
                   <tr><td colSpan={12} className="px-2 py-2 text-muted-foreground">{t('systemAudio.debug.empty')}</td></tr>
                 ) : recentRuns.map((run) => (
                   <tr key={run.id} className="border-t">
-                    <td className="px-2 py-1.5 font-mono tabular-nums">{formatTime(run.startedAt)}</td>
+                    <td className="px-2 py-1.5 font-mono tabular-nums">{formatClockTime(run.startedAt)}</td>
                     <td className="px-2 py-1.5">{withAsrOnly(formatMode(run.mode, t), run.asrOnly, t('systemAudio.debug.asrOnlyMark'))}</td>
                     <td className="px-2 py-1.5">{t(`systemAudio.debug.${run.recognitionKind}`)}</td>
                     <td className="px-2 py-1.5 font-mono tabular-nums">{formatMs(run.speechMs)}</td>

@@ -22,13 +22,6 @@ function releaseHistoryPlayback(audio: HTMLAudioElement) {
   if (activeHistoryAudio === audio) activeHistoryAudio = null
 }
 
-export function formatElapsed(value: number): string {
-  const safe = Number.isFinite(value) ? Math.max(0, value) : 0
-  const m = Math.floor(safe / 60)
-  const s = Math.floor(safe % 60)
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
 export interface RecordingPlayback {
   playing: boolean
   loading: boolean

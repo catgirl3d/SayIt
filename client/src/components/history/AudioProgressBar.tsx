@@ -1,4 +1,5 @@
-import { formatElapsed, type RecordingPlayback } from './useRecordingPlayback'
+import type { RecordingPlayback } from './useRecordingPlayback'
+import { formatElapsed } from '@/lib/timeFormat'
 
 const PLAYBACK_RATES = [0.75, 1, 1.5, 2, 2.5]
 
