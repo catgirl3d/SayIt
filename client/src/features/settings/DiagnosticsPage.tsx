@@ -1,4 +1,4 @@
-// 诊断页面 — 系统状态 + 日志查看
+// Diagnostics page — system status + log viewer
 
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -73,7 +73,7 @@ export async function checkCloudAsrHealth(profile: AsrProfile | null): Promise<H
 function StatusIcon({ status }: { status: HealthStatus }) {
   if (status === 'ok') return <CheckCircle2 className="h-4 w-4 text-green-500" />
   if (status === 'error') return <XCircle className="h-4 w-4 text-red-500" />
-  // 未开启：灰色「关闭」图标，明确区别于「正常（绿勾）」和「失败（红叉）」
+  // Disabled: gray "off" icon, deliberately distinct from "healthy (green check)" and "failed (red cross)"
   if (status === 'disabled') return <CircleSlash className="h-4 w-4 text-muted-foreground/50" />
   return <MinusCircle className="h-4 w-4 text-muted-foreground/50" />
 }
@@ -102,7 +102,7 @@ export default function DiagnosticsPage() {
   const [showFileLog, setShowFileLog] = useState(true)
   const [openFaq, setOpenFaq] = useState<number | null>(0)
 
-  // AI 整理处于「未开启」状态时，给出温和提示（依赖 AI 的功能不会生效）
+  // When AI cleanup is off, show a gentle hint (AI-dependent features will not take effect)
   const aiProofreadDisabled = health.some((item) => item.id === 'ai' && item.status === 'disabled')
 
   const faqItems: { q: string; answer: React.ReactNode }[] = [{
@@ -145,7 +145,7 @@ export default function DiagnosticsPage() {
       detail: t(workMode === 'server' ? 'diagnostics.mode.server' : workMode === 'cloud_api' ? 'diagnostics.mode.cloud' : 'diagnostics.mode.local'),
     })
 
-    // ASR 检查
+    // ASR check
     if (workMode === 'cloud_api') {
       const profile = await loadActiveAsrProfile()
       items.push(await checkCloudAsrHealth(profile))
@@ -188,9 +188,10 @@ export default function DiagnosticsPage() {
       items.push({ id: 'asr', label: t('diagnostics.health.asr'), status: 'ok', detail: t('diagnostics.fromServer') })
     }
 
-    // AI 检查：所有模式都先看「AI 整理」总开关。关闭即极速模式（不经 AI），
-    // 无论服务器/云 API/本地都应显示「未开启」。此前服务器模式跳过该判断、
-    // 固定显示「由服务器提供」，导致用户关掉 AI 整理后诊断页看不出未开启。
+    // AI check: every mode first looks at the "AI cleanup" master switch. When it is off,
+    // the app runs in fast mode without AI and must show "disabled" for server/cloud API/local
+    // alike. Server mode used to skip this check and always show "provided by server", so
+    // turning AI cleanup off was invisible on the diagnostics page.
     const aiEnabled = await getSetting<boolean>('aiEnabled')
     if (!aiEnabled) {
       items.push({ id: 'ai', label: t('diagnostics.health.ai'), status: 'disabled', detail: t('diagnostics.aiDisabled') })
@@ -199,14 +200,15 @@ export default function DiagnosticsPage() {
     } else {
       const ai = await loadRuntimeAiConfig()
       const aiProvider = ai.provider
-      // 供应商显示名只有一份真相（aiProviderCatalog）。这里原先另有一张 AI_DISPLAY 表，
-      // 少了小米 MiMo、Ollama 的写法也和设置页不一致。
+      // Provider display names have a single source of truth (aiProviderCatalog). This used
+      // to have a separate AI_DISPLAY table, which was missing Xiaomi MiMo and spelled Ollama
+      // differently from the settings page.
       const displayName = aiProvider ? providerLabel(aiProvider) : ''
 
       if (!aiProvider || (!ai.apiKey && aiProvider !== 'ollama') || !ai.apiUrl) {
         items.push({ id: 'ai', label: t('diagnostics.health.ai'), status: 'error', detail: t('diagnostics.incomplete') })
       } else {
-        // 实际测试连通性
+        // Actually test connectivity
         try {
           const result = await invoke<{ ok: boolean; message: string }>('test_ai_connection', {
             config: buildAiProviderConfig(ai),
@@ -233,7 +235,7 @@ export default function DiagnosticsPage() {
       if (!content) {
         setLogContent(t('diagnostics.fileEmpty'))
       } else {
-        // 最新的日志放上面
+        // Newest log lines first
         const lines = content.split('\n').filter(Boolean)
         setLogContent(lines.reverse().join('\n'))
       }
@@ -264,7 +266,7 @@ export default function DiagnosticsPage() {
       <h1 className="mb-6 text-2xl font-bold">{t('diagnostics.title')}</h1>
 
       <div className="space-y-6">
-        {/* 系统状态 */}
+        {/* System status */}
         <Card>
           <CardContent className="p-6">
             <div className="mb-4 flex items-center justify-between">
@@ -297,7 +299,7 @@ export default function DiagnosticsPage() {
           </CardContent>
         </Card>
 
-        {/* 常见问题 */}
+        {/* FAQ */}
         <Card>
           <CardContent className="p-6">
             <div className="mb-4 flex items-center gap-2">
@@ -329,7 +331,7 @@ export default function DiagnosticsPage() {
           </CardContent>
         </Card>
 
-        {/* 运行日志 */}
+        {/* Runtime log */}
         <Card>
           <CardContent className="p-6">
             <div className="mb-3 flex items-center justify-between">
@@ -369,7 +371,7 @@ export default function DiagnosticsPage() {
               )}
             </div>
 
-            {/* 底部操作栏 */}
+            {/* Bottom action bar */}
             <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
               <span className="text-xs text-muted-foreground/50">{t('diagnostics.recentLog')}</span>
               <div className="flex items-center gap-0.5">
@@ -400,7 +402,7 @@ export default function DiagnosticsPage() {
           </CardContent>
         </Card>
 
-        {/* 诊断报告（所有模式均可用） */}
+        {/* Diagnostic report (available in all modes) */}
         <DiagnosticsReportPanel embedded />
       </div>
     </div>
