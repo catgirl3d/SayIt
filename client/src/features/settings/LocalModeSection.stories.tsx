@@ -127,3 +127,32 @@ export const AdvancedEngineSettings: Story = {
     await expect(canvasElement).not.toHaveTextContent(/12th Gen Intel/)
   },
 }
+
+export const AdvancedEngineSettingsDiagnosticsError: Story = {
+  args: { speechLanguage: 'en' },
+  render: () => <LocalModeAdvancedSection />,
+  parameters: {
+    tauri: {
+      commands: {
+        gguf_asr_diagnostics: () => { throw new Error('diagnostics unavailable') },
+        get_models_dir: () => ({
+          current: 'D:/SayIt/models',
+          default_dir: 'C:/Users/Storybook/AppData/Local/SayIt/models',
+          is_custom: true,
+        }),
+      },
+      settings: {
+        'localAsr.modelId': primaryModelId,
+        'localAsr.accelerator': 'gpu',
+        'localAsr.unloadIdleMinutes': 30,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText('Check failed', { exact: true })).toBeVisible()
+    await expect(
+      await canvas.findByText("Couldn't read the compute device status right now. Leave this on Auto and try again later.", { exact: true }),
+    ).toBeVisible()
+  },
+}
