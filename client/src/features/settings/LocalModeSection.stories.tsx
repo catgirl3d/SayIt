@@ -73,6 +73,31 @@ export const CatalogUnavailable: Story = {
   },
 }
 
+export const DiagnosticsUnavailable: Story = {
+  args: { speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => availableModels,
+        list_downloaded_models: () => downloadedModels,
+        gguf_asr_diagnostics: () => { throw new Error('diagnostics unavailable') },
+      },
+      settings: {
+        'localAsr.modelId': primaryModelId,
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const label = await canvas.findByText('Current model', { exact: true })
+    const card = label.closest<HTMLElement>('div.rounded-lg')
+    if (!card) throw new Error('Current model card was not found')
+    await within(card).findByText('Nemotron 3.5 ASR', { exact: true })
+    await expect(canvas.queryByText('Hardware acceleration')).toBeNull()
+  },
+}
+
 export const AdvancedEngineSettings: Story = {
   args: { speechLanguage: 'en' },
   render: () => <LocalModeAdvancedSection />,
