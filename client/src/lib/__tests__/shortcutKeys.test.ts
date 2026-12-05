@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { t } from '@/i18n'
 import {
   canonicalizePTTShortcut,
   displayPTTShortcut,
@@ -98,6 +99,58 @@ describe('PTT 物理组合键', () => {
     expect(getAcceleratorShortcutValidationError('Control+Shift+Escape')).not.toBeNull()
     expect(getAcceleratorShortcutValidationError('Super+K')).not.toBeNull()
     expect(getAcceleratorShortcutValidationError('CommandOrControl+K')).toBeNull()
+  })
+
+  it('pins every reserved accelerator combination with an exact error', () => {
+    const cases: Array<[string, string | null]> = [
+      ['Control+Alt+Delete', t('shortcut.error.reservedCtrlAltDel')],
+      ['Ctrl+Alt+Delete', t('shortcut.error.reservedCtrlAltDel')],
+      ['Super+K', t('shortcut.error.reservedWindows')],
+      ['Win+K', t('shortcut.error.reservedWindows')],
+      ['Meta+K', t('shortcut.error.reservedWindows')],
+      ['Alt+F4', t('shortcut.error.reservedAlt')],
+      ['Alt+Tab', t('shortcut.error.reservedAlt')],
+      ['Alt+Escape', t('shortcut.error.reservedAlt')],
+      ['Alt+Space', t('shortcut.error.reservedAlt')],
+      ['Control+Escape', t('shortcut.error.reservedCtrlEsc')],
+      ['Control+Shift+Escape', t('shortcut.error.reservedCtrlEsc')],
+      ['Control+Alt+Escape', t('shortcut.error.reservedAlt')],
+      ['Meta+Alt+F4', t('shortcut.error.reservedWindows')],
+      ['Control+Meta', null],
+      ['Control+Alt+K', null],
+      ['Alt+F5', null],
+      ['Control+Delete', null],
+      ['CommandOrControl+Shift+K', null],
+    ]
+
+    for (const [accelerator, expected] of cases) {
+      expect(getAcceleratorShortcutValidationError(accelerator), accelerator).toBe(expected)
+    }
+  })
+
+  it('pins every reserved PTT combination with an exact error', () => {
+    const cases: Array<[string, string | null]> = [
+      ['ControlLeft+AltLeft+Delete', t('shortcut.error.reservedCtrlAltDel')],
+      ['ControlRight+AltRight+Delete', t('shortcut.error.reservedCtrlAltDel')],
+      ['MetaLeft+KeyK', t('shortcut.error.reservedWindows')],
+      ['MetaRight+KeyK', t('shortcut.error.reservedWindows')],
+      ['AltLeft+F4', t('shortcut.error.reservedAlt')],
+      ['AltRight+Tab', t('shortcut.error.reservedAlt')],
+      ['AltLeft+Escape', t('shortcut.error.reservedAlt')],
+      ['AltRight+Space', t('shortcut.error.reservedAlt')],
+      ['ControlLeft+Escape', t('shortcut.error.reservedCtrlEsc')],
+      ['ControlRight+Escape', t('shortcut.error.reservedCtrlEsc')],
+      ['ControlLeft+AltLeft+Escape', t('shortcut.error.reservedAlt')],
+      ['MetaLeft+AltLeft+F4', t('shortcut.error.reservedWindows')],
+      ['ControlLeft+MetaLeft', null],
+      ['ControlLeft+AltLeft+KeyK', null],
+      ['AltLeft+F5', null],
+      ['ControlLeft+Delete', null],
+    ]
+
+    for (const [shortcut, expected] of cases) {
+      expect(getPTTShortcutValidationError(shortcut), shortcut).toBe(expected)
+    }
   })
 
   it('可与免提 accelerator 做语义冲突比较', () => {

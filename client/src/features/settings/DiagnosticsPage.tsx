@@ -18,6 +18,7 @@ import { testAsrConnection } from '@/services/diagnostics'
 import DiagnosticsReportPanel from './DiagnosticsReportPanel'
 import { t } from '@/i18n'
 import { useLocale } from '@/i18n/useT'
+import { formatClockTime } from '@/lib/timeFormat'
 
 type HealthStatus = 'ok' | 'error' | 'unknown' | 'disabled'
 
@@ -250,11 +251,6 @@ export default function DiagnosticsPage() {
     try { await invoke('open_log_folder') } catch { /* ignore */ }
   }
 
-  function formatTime(ts: number) {
-    const d = new Date(ts)
-    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}:${d.getSeconds().toString().padStart(2, '0')}`
-  }
-
   const filterTabs: { value: LogFilter; label: string; count: number }[] = [
     { value: 'errors', label: t('diagnostics.errors'), count: events.filter((e) => e.level === 'error').length },
     { value: 'warnings', label: t('diagnostics.warnings'), count: events.filter((e) => e.level === 'error' || e.level === 'warn').length },
@@ -361,7 +357,7 @@ export default function DiagnosticsPage() {
                 filteredEvents().map((event, i) => (
                   <div key={`${event.time}-${i}`} className={`rounded border px-3 py-1.5 text-xs ${levelBg(event.level)}`}>
                     <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-muted-foreground/60">{formatTime(event.time)}</span>
+                      <span className="shrink-0 text-muted-foreground/60">{formatClockTime(event.time)}</span>
                       <span className={`shrink-0 font-medium uppercase ${levelColor(event.level)}`}>{event.level}</span>
                       <span className="shrink-0 text-muted-foreground">[{event.source}]</span>
                       <span className="min-w-0 flex-1 truncate">{event.message}</span>

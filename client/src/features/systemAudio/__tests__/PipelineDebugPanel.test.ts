@@ -82,6 +82,17 @@ describe('pipeline debug panel', () => {
     expect(lines[4].split('\t')[1]).toBe('local · ASR-only')
   })
 
+  it('formats each run time as a zero-padded local clock', () => {
+    const startedAt = new Date(2026, 0, 2, 3, 4, 5).getTime()
+    const lines = buildPipelineTsv(
+      [],
+      [createRun({ id: 10, status: 'ok', startedAt })],
+      'ASR-only',
+    ).split('\n')
+
+    expect(lines[3].split('\t')[0]).toBe('03:04:05')
+  })
+
   it('exports live recognition as distinct from finished-clip ASR', () => {
     const liveRun = Object.assign(createRun({ id: 7, status: 'ok' }), { recognitionKind: 'live' as const })
     const lines = buildPipelineTsv([], [liveRun], 'ASR-only').split('\n')

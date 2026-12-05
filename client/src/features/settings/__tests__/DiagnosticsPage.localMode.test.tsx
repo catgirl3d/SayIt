@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RuntimeEvent } from '@/services/debugLog'
 
 const mocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
   getWorkMode: vi.fn(),
   invoke: vi.fn(),
+  getRuntimeEvents: vi.fn((): RuntimeEvent[] => []),
 }))
 
 vi.mock('@/services/transcription', () => ({
@@ -18,7 +20,7 @@ vi.mock('@/services/store', () => ({
   getSetting: (...args: unknown[]) => mocks.getSetting(...args),
 }))
 vi.mock('@/services/debugLog', () => ({
-  getRuntimeEvents: () => [],
+  getRuntimeEvents: () => mocks.getRuntimeEvents(),
 }))
 vi.mock('@/features/settings/DiagnosticsReportPanel', () => ({ default: () => null }))
 
@@ -89,9 +91,22 @@ beforeEach(() => {
   mocks.getSetting.mockReset()
   mocks.getWorkMode.mockReset().mockReturnValue('local')
   mocks.invoke.mockReset()
+  mocks.getRuntimeEvents.mockReset().mockReturnValue([])
 })
 
 describe('DiagnosticsPage local mode', () => {
+  it('shows the runtime event time as a zero-padded local clock', async () => {
+    const time = new Date(2026, 0, 2, 3, 4, 5).getTime()
+    mocks.getRuntimeEvents.mockReturnValue([
+      { time, level: 'error', source: 'recorder', message: 'Recording failed' },
+    ])
+
+    await renderLocalDiagnostics(DIAGNOSTICS)
+
+    expect(await screen.findByText('03:04:05')).toBeTruthy()
+    expect(screen.getByText('Recording failed')).toBeTruthy()
+  })
+
   it('reports a failed gguf_asr_diagnostics call as a local engine error', async () => {
     const failure = 'gguf diagnostics failed'
     await renderLocalDiagnostics(failure)

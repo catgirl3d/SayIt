@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { Loader2, Mic, Square } from 'lucide-react'
 import { useT } from '@/i18n/useT'
+import { formatElapsed } from '@/lib/timeFormat'
 import { cn } from '@/lib/utils'
 
 type StudioState = 'idle' | 'connecting' | 'recording' | 'processing'
@@ -12,13 +13,6 @@ interface RecordingOrbProps {
   bars: number[]
   onStart: () => void
   onStop: () => void
-}
-
-function formatElapsed(value: number) {
-  const safe = Number.isFinite(value) ? Math.max(0, value) : 0
-  const minutes = Math.floor(safe / 60)
-  const seconds = Math.floor(safe % 60)
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
 /** 生成有机 blob 路径（类似图片中的不规则圆形） */

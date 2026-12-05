@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
 import { AudioProgressBar } from './AudioProgressBar'
 import type { RecordingPlayback } from './useRecordingPlayback'
 
@@ -48,6 +49,11 @@ function PlaybackCanvas({ initialTime, initialRate }: { initialTime: number; ini
 export const InProgress: Story = {
   args: { playback: defaultPlayback },
   render: () => <PlaybackCanvas initialTime={42} initialRate={1.5} />,
+  play: async ({ canvasElement }) => {
+    const timing = within(canvasElement).getByText('00:42 / 03:00')
+    await expect(timing).toHaveTextContent('00:42')
+    await expect(timing).toHaveTextContent('03:00')
+  },
 }
 
 export const Completed: Story = {
