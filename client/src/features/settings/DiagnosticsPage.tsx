@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Card, CardContent } from '@/components/ui/card'
 import { getSetting } from '@/services/store'
+import { loadGgufDiagnostics } from '@/services/localDiagnostics'
 import { loadRuntimeAiConfig } from '@/services/aiRuntimeConfig'
 import { getRuntimeEvents, type RuntimeEvent } from '@/services/debugLog'
 import { getWorkMode } from '@/services/transcription'
@@ -67,22 +68,6 @@ export async function checkCloudAsrHealth(profile: AsrProfile | null): Promise<H
   } catch (err) {
     return { id: 'asr', label: t('diagnostics.health.asr'), status: 'error', detail: `${displayName} — ${String(err)}` }
   }
-}
-
-// 本地 GGUF 引擎的诊断信息（Rust 命令 gguf_asr_diagnostics）
-interface GgufDevice {
-  kind: string
-  name: string
-  memory_mb: number
-}
-
-interface GgufDiagnostics {
-  devices: GgufDevice[]
-  current_backend: string | null
-  /** 正在加载中的模型 id。非 null 时 current_backend 一定是 null。 */
-  loading_model: string | null
-  native_version: string
-  process_memory_mb: number
 }
 
 function StatusIcon({ status }: { status: HealthStatus }) {
@@ -167,9 +152,9 @@ export default function DiagnosticsPage() {
     } else if (workMode === 'local') {
       const modelId = await getSetting<string>('localAsr.modelId')
       items.push({ id: 'asr', label: t('diagnostics.health.asr'), status: modelId ? 'ok' : 'error', detail: modelId || t('diagnostics.noModel') })
-      // 本地引擎实况：实际绑定的后端（确认 GPU 用上了没）+ 进程内存（模型常驻的真实占用）
+      // Live local engine state: the backend actually bound (to confirm the GPU is in use) and the process memory (the real footprint of the resident model).
       try {
-        const d = await invoke<GgufDiagnostics>('gguf_asr_diagnostics')
+        const d = await loadGgufDiagnostics()
         items.push({
           id: 'localEngine',
           label: t('diagnostics.health.localEngine'),

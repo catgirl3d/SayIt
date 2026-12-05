@@ -28,6 +28,7 @@ import { Select } from '@/components/ui/select'
 import { Modal } from '@/components/ui/modal'
 import { getSetting, setSetting } from '@/services/store'
 import { getSelectedLocalModelId } from '@/services/localModelStatus'
+import { loadGgufDiagnostics, type GgufDevice } from '@/services/localDiagnostics'
 import { refreshModeStatus } from '@/stores/modeStatus'
 import { reconnectProvider } from '@/services/recorder'
 import { describeDownloadError } from '@/lib/errorMessages'
@@ -46,6 +47,19 @@ const MODELS_DIR_CHANGED_EVENT = 'sayit:models-dir-changed'
 
 function formatList(items: string[]): string {
   return items.join(t('common.listSeparator'))
+}
+
+/**
+ * Names the GPUs among the local engine's devices for the hardware hints in local mode: CPU entries are
+ * skipped, `(R)` / `(TM)` marks are dropped from names, and VRAM is appended when the engine reports it.
+ * Empty when there is no GPU.
+ */
+function formatGpuSummary(devices: GgufDevice[]): string {
+  return formatList(
+    devices
+      .filter((d) => d.kind !== 'cpu')
+      .map((d) => `${d.name.replace(/\((R|TM)\)/gi, '')}${d.memory_mb > 0 ? t('local.vram', { gb: (d.memory_mb / 1024).toFixed(0) }) : ''}`),
+  )
 }
 
 interface ModelFile {
@@ -102,22 +116,6 @@ interface ModelsDirInfo {
   current: string
   default_dir: string
   is_custom: boolean
-}
-
-// 本地 GGUF 引擎的诊断信息（Rust 命令 gguf_asr_diagnostics）
-interface GgufDevice {
-  kind: string
-  name: string
-  memory_mb: number
-}
-
-interface GgufDiagnostics {
-  devices: GgufDevice[]
-  current_backend: string | null
-  /** 正在加载中的模型 id。非 null 时 current_backend 一定是 null。 */
-  loading_model: string | null
-  native_version: string
-  process_memory_mb: number
 }
 
 function formatSize(bytes: number): string {
@@ -492,21 +490,11 @@ export default function LocalModeSection({ speechLanguage }: Props) {
       setListError(String(err))
     }
 
-    // GPU 摘要：只为在模型列表顶部给一句硬件背景，失败就当没有（不影响选模型）
+    // GPU summary: one line of hardware context above the model list. A failure just hides it; choosing a model does not depend on it.
     try {
-      const diag = await invoke<GgufDiagnostics>('gguf_asr_diagnostics')
-      const gpus = diag.devices.filter((d) => d.kind !== 'cpu')
+      const diag = await loadGgufDiagnostics()
       if (!isActive()) return
-      setGpuSummary(
-        gpus.length > 0
-          ? formatList(
-              gpus.map(
-                (d) =>
-                  `${d.name.replace(/\((R|TM)\)/gi, '')}${d.memory_mb > 0 ? t('local.vram', { gb: (d.memory_mb / 1024).toFixed(0) }) : ''}`,
-              ),
-            )
-          : '',
-      )
+      setGpuSummary(formatGpuSummary(diag.devices))
     } catch {
       if (!isActive()) return
       setGpuSummary(null)
@@ -1128,10 +1116,10 @@ export function LocalModeAdvancedSection() {
   // 切换计算后端会就地重载当前模型（几秒），期间禁掉按钮防连点
   const [rebinding, setRebinding] = useState(false)
 
-  /** 拉一次引擎实况。挂载时与换后端后都要用，别把这几个 setState 抄两份。 */
+  /** Fetches the engine's live state once. Used on mount and after a backend switch, so these setState calls live in one place. */
   async function refreshDiagnostics() {
     try {
-      const diag = await invoke<GgufDiagnostics>('gguf_asr_diagnostics')
+      const diag = await loadGgufDiagnostics()
       setDevices(diag.devices)
       setCurrentBackend(diag.current_backend)
       setLoadingModel(diag.loading_model)
@@ -1151,12 +1139,7 @@ export function LocalModeAdvancedSection() {
 
   const gpuDevices = devices.filter((d) => d.kind !== 'cpu')
   const hasGpu = gpuDevices.length > 0
-  const gpuSummary = formatList(
-    gpuDevices.map(
-      (d) =>
-        `${d.name.replace(/\((R|TM)\)/gi, '')}${d.memory_mb > 0 ? t('local.vram', { gb: (d.memory_mb / 1024).toFixed(0) }) : ''}`,
-    ),
-  )
+  const gpuSummary = formatGpuSummary(devices)
 
   /** 切换计算后端。引擎按 (模型, 后端) 缓存，换后端要重载模型——
    *  就地重新预加载当前模型，让切换立刻生效而不是等下次口述。
