@@ -321,31 +321,40 @@ function normalizedAcceleratorParts(accelerator: string): string[] {
     .map((part) => aliases[part] || part)
 }
 
-/**
- * 通用 accelerator 的 Windows 保留组合校验。
- *
- * PTT 使用物理 code，有自己的完整校验；免提与预设切换使用 Tauri accelerator，
- * 也必须在试注册前挡住系统安全界面、窗口切换等无法可靠覆盖的组合。
- */
-export function getAcceleratorShortcutValidationError(accelerator: string): string | null {
-  const parts = normalizedAcceleratorParts(accelerator)
-  const has = (key: string) => parts.includes(key)
-  const mainKeys = parts.filter((part) => !['Control', 'Meta', 'Alt', 'Shift'].includes(part))
-  const mainKey = mainKeys[0]
-
-  if (has('Control') && has('Alt') && mainKey === 'Delete') {
+function getReservedCombinationError(
+  hasFamily: (family: 'Control' | 'Alt' | 'Meta') => boolean,
+  mainKey: string | undefined,
+): string | null {
+  if (hasFamily('Control') && hasFamily('Alt') && mainKey === 'Delete') {
     return t('shortcut.error.reservedCtrlAltDel')
   }
-  if (has('Meta') && mainKey) {
+  // Win combinations with a main key are reserved by the Windows Shell; modifier-only combinations such as Ctrl + Win remain usable.
+  if (hasFamily('Meta') && mainKey) {
     return t('shortcut.error.reservedWindows')
   }
-  if (has('Alt') && ['F4', 'Tab', 'Escape', 'Space'].includes(mainKey)) {
+  if (hasFamily('Alt') && mainKey !== undefined && ['F4', 'Tab', 'Escape', 'Space'].includes(mainKey)) {
     return t('shortcut.error.reservedAlt')
   }
-  if (has('Control') && mainKey === 'Escape') {
+  if (hasFamily('Control') && mainKey === 'Escape') {
     return t('shortcut.error.reservedCtrlEsc')
   }
   return null
+}
+
+/**
+ * Windows reserved-combination validation for general accelerators.
+ *
+ * PTT uses physical codes and has its own full validation; hands-free and preset switching use
+ * Tauri accelerators and must also be blocked before trial registration from combinations such as
+ * system security screens and window switching that we cannot reliably override.
+ */
+export function getAcceleratorShortcutValidationError(accelerator: string): string | null {
+  const parts = normalizedAcceleratorParts(accelerator)
+  const has = (family: 'Control' | 'Alt' | 'Meta') => parts.includes(family)
+  const mainKeys = parts.filter((part) => !['Control', 'Meta', 'Alt', 'Shift'].includes(part))
+  const mainKey: string | undefined = mainKeys[0]
+
+  return getReservedCombinationError(has, mainKey)
 }
 
 export interface PTTValidationOptions {
@@ -361,7 +370,7 @@ export interface PTTValidationOptions {
   allowLegacyReservedKeys?: boolean
 }
 
-/** 返回本地化的错误提示；null 表示可保存。 */
+/** Returns a localized error message; null means the setting can be saved. */
 export function getPTTShortcutValidationError(
   setting: string,
   options: PTTValidationOptions = {},
@@ -410,23 +419,10 @@ export function getPTTShortcutValidationError(
     return t('shortcut.error.needTwoModifiers')
   }
 
-  const hasFamily = (prefix: string) => modifiers.some((code) => code.startsWith(prefix))
-  const mainKey = mainKeys[0]
-  if (hasFamily('Control') && hasFamily('Alt') && mainKey === 'Delete') {
-    return t('shortcut.error.reservedCtrlAltDel')
-  }
-  // 带主键的 Win 组合由 Windows Shell 保留；Ctrl + Win 这类纯修饰键组合仍可用。
-  if (hasFamily('Meta') && mainKey) {
-    return t('shortcut.error.reservedWindows')
-  }
-  if (hasFamily('Alt') && ['F4', 'Tab', 'Escape', 'Space'].includes(mainKey)) {
-    return t('shortcut.error.reservedAlt')
-  }
-  if (hasFamily('Control') && mainKey === 'Escape') {
-    return t('shortcut.error.reservedCtrlEsc')
-  }
+  const hasFamily = (family: 'Control' | 'Alt' | 'Meta') => modifiers.some((code) => code.startsWith(family))
+  const mainKey: string | undefined = mainKeys[0]
 
-  return null
+  return getReservedCombinationError(hasFamily, mainKey)
 }
 
 export function isValidPTTShortcut(
