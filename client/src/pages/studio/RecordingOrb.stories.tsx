@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
 import RecordingOrb from './RecordingOrb'
 
 const meta = {
@@ -41,6 +42,9 @@ export const Recording: Story = {
     elapsed: 83,
     errorText: '',
     bars: [5, 12, 24, 16, 32, 18, 8, 26, 38, 22, 14, 30, 10, 20, 34, 17, 7, 25, 40, 18, 11, 28, 16, 33],
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByText('01:23')).toBeVisible()
   },
 }
 
