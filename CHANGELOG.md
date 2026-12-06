@@ -9,6 +9,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Added
 #### Desktop Client
 - The About page now lets you browse the release notes of earlier versions, including offline.
+- A new "Faster recording start" option in Audio settings keeps the microphone switched on in Windows after your first dictation, so later recordings start about 0.1 s sooner. It is off by default; SayIt receives no sound until you press the hotkey, and Windows does not show the microphone as in use. Bluetooth headsets are left alone, so their sound quality does not change.
 
 #### Computer subtitles
 - Computer subtitles can use their own recognition and translation services instead of the current Voice engine and active AI service. Both choices stay locked for the session and apply from the next start.

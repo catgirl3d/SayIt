@@ -252,6 +252,8 @@ export class RecorderOrchestrator {
   private noiseSuppression = true
   /** 是否在录音期间静音系统输出（防外放被麦克风回采）。默认关闭。 */
   private cachedMuteSystemAudio = false
+  /** Keep the last capture endpoint initialized between dictations so recording starts sooner. */
+  private cachedMicKeepReady = false
   /** 插入文本后是否自动还原剪贴板为插入前内容。默认开启。 */
   private cachedProtectClipboard = true
   private cachedSuppressLateFinalInsertion = false
@@ -840,6 +842,7 @@ export class RecorderOrchestrator {
       getSetting<boolean>('streamingDisplayEnabled'),
       getSetting<boolean>('injectHotwordsToPrompt'),
       getSetting<boolean>('micNoiseSuppression'),
+      getSetting<boolean>('micKeepReady'),
     ])
     const [runtimeSettingsResult, userStatsResult] = await Promise.allSettled([
       runtimeSettingsPromise,
@@ -865,11 +868,19 @@ export class RecorderOrchestrator {
       streamingDisplay,
       injectHotwords,
       noiseSuppression,
+      micKeepReady,
     ] = runtimeSettingsResult.value
 
     this.noiseSuppression = Boolean(noiseSuppression)
     this.cachedMicId = String(micId || '')
     this.cachedMuteSystemAudio = Boolean(muteSystemAudio)
+    const nextMicKeepReady = Boolean(micKeepReady)
+    if (this.cachedMicKeepReady && !nextMicKeepReady) {
+      void bridge.releaseMicEndpoint().catch((error) => {
+        addRuntimeEvent('warn', 'audio', 'Failed to release the kept microphone endpoint', { error: String(error) })
+      })
+    }
+    this.cachedMicKeepReady = nextMicKeepReady
     this.cachedProtectClipboard = Boolean(protectClipboard)
     this.cachedInjectHotwords = Boolean(injectHotwords)
     this.cachedPresets = presets
@@ -2199,6 +2210,11 @@ export class RecorderOrchestrator {
       this.activeCapture = {
         label: activeMic.label,
         isVirtual: classifyActiveMic(activeMic.label, captureResult.endpoints),
+      }
+      if (this.cachedMicKeepReady && activeMic.label) {
+        void bridge.holdMicEndpoint(activeMic.label).catch((error) => {
+          addRuntimeEvent('warn', 'audio', 'Failed to hold the microphone endpoint ready', { error: String(error) })
+        })
       }
 
       // Both WebSocket and mic are ready — send start command

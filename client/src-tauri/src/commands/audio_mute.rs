@@ -154,9 +154,10 @@ pub fn restore_system_output() -> Result<bool, String> {
 // 麦克风静音状态查询
 // ─────────────────────────────────────────────────────────────────────────
 
-/// 浏览器会给默认设备名加上 Default/Communications 前缀；Windows 端点友好名没有。
-/// 这里只做名字规范化以定位本次实际打开的端点，不参与静音与否的判断。
-fn normalize_mic_label(label: &str) -> String {
+/// Browsers prefix default device names with Default/Communications; Windows endpoint
+/// friendly names do not. Normalize the name only to locate the endpoint this run opened;
+/// the result does not take part in the muted/not-muted decision.
+pub(crate) fn normalize_mic_label(label: &str) -> String {
     let trimmed = label.trim();
     let lower = trimmed.to_lowercase();
     let without_route_prefix = ["default", "communications", "默认值", "默认", "通信"]
@@ -179,7 +180,7 @@ fn normalize_mic_label(label: &str) -> String {
 }
 
 #[cfg(windows)]
-unsafe fn get_device_friendly_name(
+pub(crate) unsafe fn get_device_friendly_name(
     device: &windows::Win32::Media::Audio::IMMDevice,
 ) -> Result<String, String> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -192,7 +193,7 @@ unsafe fn get_device_friendly_name(
 }
 
 #[cfg(windows)]
-unsafe fn get_device_enumerator_name(
+pub(crate) unsafe fn get_device_enumerator_name(
     device: &windows::Win32::Media::Audio::IMMDevice,
 ) -> Result<String, String> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_EnumeratorName;
@@ -242,7 +243,7 @@ fn is_root_enumerator(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-unsafe fn get_device_id(
+pub(crate) unsafe fn get_device_id(
     device: &windows::Win32::Media::Audio::IMMDevice,
 ) -> Result<String, String> {
     use windows::Win32::System::Com::CoTaskMemFree;

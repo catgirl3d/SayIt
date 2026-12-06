@@ -1,6 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, within } from 'storybook/test'
+import { expect, userEvent, waitFor, within } from 'storybook/test'
+import { getTauriJournal } from '@/storybook/tauriMock'
 import AudioSettingsPage from './AudioSettingsPage'
+
+function storeSetCalled(key: string, value: unknown): boolean {
+  return getTauriJournal().calls.some(({ command, args }) => {
+    if (command !== 'store_set' || typeof args !== 'object' || args === null || !('key' in args)) return false
+    return args.key === key && args.value === value
+  })
+}
 
 const virtualDefaultEndpoints = [
   {
@@ -32,6 +40,7 @@ const meta = {
         micBoost: 'auto',
         muteSystemAudioWhileRecording: true,
         readySoundEnabled: false,
+        micKeepReady: false,
       },
     },
   },
@@ -94,6 +103,7 @@ export const VirtualDefaultAuto: Story = {
         micBoost: 'auto',
         muteSystemAudioWhileRecording: false,
         readySoundEnabled: true,
+        micKeepReady: false,
       },
     },
   },
@@ -101,5 +111,33 @@ export const VirtualDefaultAuto: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByText(/Windows default is the virtual endpoint/i)).toBeVisible()
     await expect(canvas.getByText(/using USB Studio Microphone for dictation/i)).toBeVisible()
+  },
+}
+
+export const MicKeepReadyEnabled: Story = {
+  parameters: {
+    tauri: {
+      commands: {
+        list_capture_endpoints: () => virtualDefaultEndpoints,
+      },
+      settings: {
+        selectedMic: 'studio-mic',
+        micBoost: 'auto',
+        muteSystemAudioWhileRecording: false,
+        readySoundEnabled: true,
+        micKeepReady: true,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const toggle = await canvas.findByRole('switch', { name: 'Faster recording start' })
+    await waitFor(() => expect(toggle).toBeVisible())
+    await expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(toggle)
+
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
+    expect(storeSetCalled('micKeepReady', false)).toBe(true)
   },
 }
