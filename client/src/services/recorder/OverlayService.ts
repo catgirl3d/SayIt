@@ -44,6 +44,15 @@ const MIC_SOURCE_HINT_DURATION_MS = 3000
 const READY_SOUND_IDLE_SUSPEND_MS = 5000
 
 /**
+ * Delay before the ready-tone audio context is created after startup.
+ *
+ * Prewarming is deferred so it does not compete with the first paint of the main window, timed
+ * like the overlay WebView warm-up in main.rs (also 1.5 s). A press before the timer fires still
+ * creates the context on demand, as before.
+ */
+const READY_SOUND_PREWARM_DELAY_MS = 1500
+
+/**
  * How long the page keeps the overlay on screen after `hide()` flags the exit animation.
  *
  * Must cover the longest CSS exit in index.css: a notice folds for 240 ms and its circle pops at
@@ -124,10 +133,13 @@ export class OverlayService {
    * The ready-tone context is kept between recordings, but only suspended: a running idle
    * context keeps rendering its audio graph (measured in Chromium 141: about 18.6 ms of CPU
    * per second against 8.5 ms suspended and 7.5 ms with no context at all, roughly 1% of a core
-   * for as long as the app runs). Waking it takes a median of about 35 ms (rarely a few hundred),
-   * and a brand-new context costs the same, so it is woken early, when the recording attempt
-   * begins (`prepareReadySound`), and the tone is not delayed by it: capture start takes hundreds
-   * of milliseconds anyway.
+   * for as long as the app runs). Waking it takes a median of about 35 ms (rarely a few hundred).
+   *
+   * The first context in the WebView process is expensive to create: its constructor is
+   * synchronous and measured 61-562 ms in Chromium 141, and the application log shows the first
+   * PTT press after launch waiting 687 and 867 ms for it before the overlay appeared. It is
+   * therefore created during idle time after startup (`scheduleReadySoundPrewarm`) and kept
+   * suspended, so the first press wakes an existing context like every later one.
    */
   private readySoundCtx: AudioContext | null = null
   /**
@@ -143,6 +155,27 @@ export class OverlayService {
   /** Tones requested or still sounding; the context is suspended only after the last one ends. */
   private readySoundPending = 0
   private readySoundIdleId: ReturnType<typeof setTimeout> | null = null
+  private readySoundPrewarmId: ReturnType<typeof setTimeout> | null = null
+
+  /**
+   * Create the ready-tone context during idle time after startup.
+   *
+   * The first AudioContext in the WebView process is constructed synchronously and can take
+   * hundreds of milliseconds, which otherwise delays the first PTT press after launch. Any
+   * already armed timer is replaced, so repeated settings refreshes leave exactly one pending
+   * warm-up. The enabled flag is checked when the timer fires, not when it is scheduled.
+   */
+  scheduleReadySoundPrewarm() {
+    this.clearReadySoundPrewarmTimer()
+    this.readySoundPrewarmId = setTimeout(() => {
+      this.readySoundPrewarmId = null
+      if (!this.readySoundEnabled) return
+      if (this.readySoundCtx && this.readySoundCtx.state !== 'closed') return
+      const ctx = this.ensureReadySoundCtx()
+      if (!ctx) return
+      this.enqueueReadySoundStep(() => this.suspendReadySoundCtx(ctx))
+    }, READY_SOUND_PREWARM_DELAY_MS)
+  }
 
   /**
    * Wake the ready-tone context at the start of a recording attempt, so that it is already
@@ -226,6 +259,13 @@ export class OverlayService {
     if (this.readySoundIdleId) {
       clearTimeout(this.readySoundIdleId)
       this.readySoundIdleId = null
+    }
+  }
+
+  private clearReadySoundPrewarmTimer() {
+    if (this.readySoundPrewarmId) {
+      clearTimeout(this.readySoundPrewarmId)
+      this.readySoundPrewarmId = null
     }
   }
 
@@ -747,6 +787,7 @@ export class OverlayService {
   }
 
   dispose() {
+    this.clearReadySoundPrewarmTimer()
     this.stopListeningTicker()
     this.resetStreamingText()
     // Teardown must not wait for an exit animation.

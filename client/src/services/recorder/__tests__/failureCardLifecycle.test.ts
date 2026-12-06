@@ -319,6 +319,15 @@ describe('recorder failure cards', () => {
     expect(DEFAULTS.suppressLateFinalInsertion).toBe(false)
   })
 
+  it('schedules the ready-sound prewarm after a runtime settings refresh', async () => {
+    const prewarm = vi.spyOn(OverlayService.prototype, 'scheduleReadySoundPrewarm')
+    const recorder = new RecorderOrchestrator()
+
+    await recorder.refreshRuntimeSettings()
+
+    expect(prewarm).toHaveBeenCalledTimes(1)
+  })
+
   it('presents a localized provider failure before archival finishes and uses only the canonical safe cause', async () => {
     setLocale('uk')
     const archive = deferred<void>()

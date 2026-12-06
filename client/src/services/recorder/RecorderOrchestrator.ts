@@ -881,6 +881,7 @@ export class RecorderOrchestrator {
     this.cachedAppPromptRules = appPromptRules
     this.cachedStreamingDisplay = Boolean(streamingDisplay)
     await this.overlayService.refreshSettings()
+    this.overlayService.scheduleReadySoundPrewarm()
 
     // Hotwords and server language are independent, so load them in parallel rather than sequentially to reduce total latency.
     // This path runs on every AI cleanup toggle change and similar refreshes.

@@ -16,6 +16,7 @@ import { setLocale } from '@/i18n'
 import { OverlayService } from '../OverlayService'
 
 const IDLE_SUSPEND_MS = 5000
+const PREWARM_DELAY_MS = 1500
 
 // Captured before fake timers are installed: used to give Node a real turn so that an
 // unhandled rejection raised by a test is reported before the test ends.
@@ -656,6 +657,175 @@ describe('overlay ready sound', () => {
     await flush()
 
     expect(harness.log).toEqual(['create', 'resume'])
+  })
+
+  it('R14: the prewarm creates the context after the delay, suspends it once and plays no tone', async () => {
+    const overlay = await createOverlay()
+
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS - 1)
+    await flush()
+    expect(harness.contexts).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(1)
+    const ctx = harness.contexts[0]
+    expect(ctx.oscillators).toHaveLength(0)
+    expect(harness.log).toEqual(['create', 'suspend', 'suspend:settled'])
+    expect(ctx.state).toBe('suspended')
+    expect(count('suspend')).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(IDLE_SUSPEND_MS)
+    await flush()
+    expect(count('create')).toBe(1)
+    expect(count('suspend')).toBe(1)
+  })
+
+  it('R14: a context created in the suspended state is left alone by the prewarm', async () => {
+    harness.initialState = 'suspended'
+    const overlay = await createOverlay()
+
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(1)
+    expect(harness.log).toEqual(['create'])
+    expect(count('resume')).toBe(0)
+    expect(count('suspend')).toBe(0)
+    expect(harness.contexts[0].state).toBe('suspended')
+  })
+
+  it('R14: the prewarm creates nothing when the sound is off when the timer fires', async () => {
+    const overlay = await createOverlay({ readySound: false })
+
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(0)
+    expect(harness.log).toEqual([])
+  })
+
+  it('R14: turning the sound off after scheduling also leaves the prewarm without a context', async () => {
+    const overlay = await createOverlay()
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS / 2)
+
+    settings.readySoundEnabled = false
+    await overlay.refreshSettings()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(0)
+    expect(harness.log).toEqual([])
+  })
+
+  it('R14: an existing open context is reused and a closed one is replaced', async () => {
+    const overlay = await createOverlay()
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+    expect(harness.contexts).toHaveLength(1)
+    const first = harness.contexts[0]
+    expect(first.state).toBe('suspended')
+
+    first.state = 'running'
+    harness.log.length = 0
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+    expect(harness.contexts).toHaveLength(1)
+    expect(harness.log).toEqual([])
+
+    first.state = 'closed'
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+    expect(harness.contexts).toHaveLength(2)
+    expect(harness.contexts[1].state).toBe('suspended')
+    expect(harness.log).toEqual(['create', 'suspend', 'suspend:settled'])
+  })
+
+  it('R14: a second schedule replaces the first timer, so only the second deadline creates a context', async () => {
+    const overlay = await createOverlay()
+
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(1000)
+    overlay.scheduleReadySoundPrewarm()
+
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS - 1)
+    await flush()
+    expect(harness.contexts).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    expect(harness.contexts).toHaveLength(1)
+    expect(count('create')).toBe(1)
+  })
+
+  it('R14: dispose cancels a pending prewarm', async () => {
+    const overlay = await createOverlay()
+    overlay.scheduleReadySoundPrewarm()
+
+    overlay.dispose()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(0)
+    expect(harness.log).toEqual([])
+  })
+
+  it('R14: after the prewarm, showWaiting and startListeningTicker wait for its suspend, then reuse the same context and play the tone', async () => {
+    harness.holds.add('suspend')
+    const overlay = await createOverlay()
+    overlay.scheduleReadySoundPrewarm()
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+    expect(harness.contexts).toHaveLength(1)
+    const ctx = harness.contexts[0]
+    expect(harness.log).toEqual(['create', 'suspend'])
+    harness.log.length = 0
+
+    overlay.showWaiting()
+    await playTone(overlay)
+    expect(harness.log).toEqual([])
+    expect(ctx.oscillators).toHaveLength(0)
+
+    harness.holds.delete('suspend')
+    takeHeld(ctx, 'suspend').settle()
+    await flush()
+
+    expect(harness.contexts).toHaveLength(1)
+    expect(ctx.oscillators).toHaveLength(1)
+    expect(harness.log).toEqual(['suspend:settled', 'resume', 'resume:settled', 'osc1.start'])
+  })
+
+  it('R14: a failing AudioContext constructor makes the prewarm a no-op without throwing', async () => {
+    harness.constructorError = new Error('audio unsupported')
+    const overlay = await createOverlay()
+    overlay.scheduleReadySoundPrewarm()
+
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(0)
+    expect(harness.log).toEqual([])
+  })
+
+  it('R14: an environment without AudioContext makes the prewarm a no-op without throwing', async () => {
+    vi.unstubAllGlobals()
+    const overlay = await createOverlay()
+    overlay.scheduleReadySoundPrewarm()
+
+    await vi.advanceTimersByTimeAsync(PREWARM_DELAY_MS)
+    await flush()
+
+    expect(harness.contexts).toHaveLength(0)
+    expect(harness.log).toEqual([])
   })
 
   it('keeps a separate context per OverlayService instance', async () => {
