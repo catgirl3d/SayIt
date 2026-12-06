@@ -121,9 +121,13 @@ export async function polishWithClientAi(
     return skipPolish(asrText, startOptions, 'below_min_duration', logSource)
   }
 
-  // A frozen selection-edit snapshot wins over the active profile for this run; the
-  // completeness check below applies to it exactly like to the runtime configuration.
-  const config = startOptions?.selectionAiConfig ?? await loadRuntimeAiConfig()
+  // A frozen run snapshot wins over the active profile: selection editing uses its own
+  // service, and computer subtitles freeze their chosen translation service for the
+  // whole session. The completeness check below applies to either snapshot exactly
+  // like to the runtime configuration.
+  const config = startOptions?.selectionAiConfig
+    ?? startOptions?.subtitleAiConfig
+    ?? await loadRuntimeAiConfig()
   if (!isCurrent()) return null
 
   // A blank model is normalized to the empty string the native layer reads as

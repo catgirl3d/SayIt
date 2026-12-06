@@ -5,6 +5,7 @@ import {
   ASR_AUTO_CREATED_KEY,
   ASR_PROFILES_KEY,
   loadActiveAsrProfile,
+  loadAsrProfileById,
   loadAsrProfiles,
   saveAsrProfileChecks,
   saveAsrProfiles,
@@ -210,6 +211,27 @@ describe('ASR profile persistence', () => {
     expect(secondLoad.activeId).toBe(active.id)
     expect(secondLoad.profiles.filter(({ provider }) => provider === 'qwen_omni_38_realtime')).toHaveLength(1)
     expect(secondLoad.profiles.filter(({ provider }) => provider.startsWith('qwen_omni'))).toHaveLength(3)
+  })
+
+  it('loads one saved profile by id as a detached snapshot', async () => {
+    const first = {
+      ...emptyAsrProfile('openai_transcribe'),
+      id: 'account-one',
+      apiKey: 'key-one',
+    } as AsrProfile
+    const second = {
+      ...emptyAsrProfile('deepgram'),
+      id: 'account-two',
+      apiKey: 'key-two',
+    } as AsrProfile
+    await saveAsrProfiles({ profiles: [first, second], activeId: first.id })
+
+    const loaded = await loadAsrProfileById(second.id)
+    expect(loaded).toMatchObject({ id: second.id, provider: 'deepgram', apiKey: 'key-two' })
+
+    loaded!.apiKey = 'mutated'
+    expect((await loadAsrProfileById(second.id))?.apiKey).toBe('key-two')
+    await expect(loadAsrProfileById('missing')).resolves.toBeNull()
   })
 
   it('loads the selected same-vendor profile with its own key and model', async () => {

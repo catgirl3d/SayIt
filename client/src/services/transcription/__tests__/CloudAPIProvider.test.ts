@@ -136,6 +136,93 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     expect(results.map((result) => result.asrModel)).toEqual(['gpt-transcribe', 'whisper-1'])
   })
 
+  it('uses a frozen session ASR profile instead of re-reading the active profile', async () => {
+    mocks.loadActiveAsrProfile.mockResolvedValue({
+      id: 'active-account',
+      provider: 'openai_transcribe',
+      apiKey: 'active-key',
+      appId: '',
+      model: 'whisper-1',
+      omniPrompt: '',
+    })
+    const frozenProfile = {
+      id: 'frozen-account',
+      provider: 'openai_transcribe',
+      apiKey: 'frozen-key',
+      appId: '',
+      console: 'new' as const,
+      otherKey: '',
+      workspaceId: '',
+      model: 'gpt-transcribe',
+      omniPrompt: '',
+    }
+    const provider = new CloudAPIProvider()
+    const results: Array<{ asrModel?: string }> = []
+    let resolveDone = () => {}
+    await provider.connect({
+      onFinal: (result) => results.push(result),
+      onDone: () => resolveDone(),
+    })
+
+    const done = new Promise<void>((resolve) => { resolveDone = resolve })
+    expect(provider.start({ runId: 1, asrProfile: frozenProfile, language: 'uk' })).toBe(true)
+    provider.sendAudio(new ArrayBuffer(16000))
+    expect(provider.stop()).toBe(true)
+    await done
+
+    const request = mocks.invoke.mock.calls
+      .find(([command]) => command === 'cloud_transcribe')?.[1] as {
+        request: { asr_config: Record<string, unknown> }
+      }
+    expect(request.request.asr_config).toEqual({
+      provider: 'openai_transcribe',
+      api_key: 'frozen-key',
+      app_id: '',
+      extra: { model: 'gpt-transcribe', language: 'uk' },
+    })
+    expect(results.map((result) => result.asrModel)).toEqual(['gpt-transcribe'])
+    expect(mocks.loadActiveAsrProfile).not.toHaveBeenCalled()
+  })
+
+  it('opens a live stream with a frozen session ASR profile', async () => {
+    mocks.loadActiveAsrProfile.mockResolvedValue({
+      id: 'active-account',
+      provider: 'openai_transcribe',
+      apiKey: 'active-key',
+      appId: '',
+      model: 'whisper-1',
+      omniPrompt: '',
+    })
+    const provider = new CloudAPIProvider()
+    const session = await provider.openLive({
+      runId: 1,
+      asrProfile: {
+        id: 'frozen-deepgram',
+        provider: 'deepgram',
+        apiKey: 'frozen-key',
+        appId: '',
+        console: 'new' as const,
+        otherKey: '',
+        workspaceId: '',
+        model: 'nova-3',
+        omniPrompt: '',
+      },
+    }, { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() })
+
+    expect(session).not.toBeNull()
+    const openArgs = mocks.invoke.mock.calls
+      .find(([command]) => command === 'deepgram_stream_open')?.[1] as {
+        config: Record<string, unknown>
+      }
+    expect(openArgs.config).toMatchObject({
+      provider: 'deepgram',
+      api_key: 'frozen-key',
+      extra: { model: 'nova-3' },
+    })
+    expect(mocks.loadActiveAsrProfile).not.toHaveBeenCalled()
+    await session?.close()
+  })
+
   it('keeps a dictionary-limit fallback successful and delivers its warning with the recognized text', async () => {
     mocks.loadActiveAsrProfile.mockResolvedValue({ id: 'dg', provider: 'deepgram', model: 'nova-3', apiKey: 'key', deepgramKeytermsEnabled: true })
     mocks.invoke.mockImplementation(async (command: string) => command === 'cloud_transcribe'

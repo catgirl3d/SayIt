@@ -146,6 +146,20 @@ export function loadAiProfiles(): Promise<AiProfileState> {
 }
 
 /**
+ * Load one detached copy of a saved service by id. Computer subtitles freeze the
+ * user's per-page translation choice into the session, so edits or deletion in
+ * AI providers cannot change a running session.
+ */
+export function loadAiProfileById(id: string): Promise<AiProfile | null> {
+  return enqueueProfileRead(async () => {
+    if (!id) return null
+    const state = await loadAiProfilesUnlocked()
+    const profile = state.profiles.find((item) => item.id === id)
+    return profile ? { ...profile } : null
+  })
+}
+
+/**
  * Commit the list, selection and runtime mirror together. No profile clears the runtime
  * keys so downstream code skips AI. Tuning is mirrored only when the selected provider
  * exposes it, preventing a provider switch from leaking fields the new endpoint rejects.

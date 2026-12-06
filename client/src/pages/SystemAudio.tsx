@@ -10,7 +10,21 @@ import { promptPresetDisplayName } from '@/i18n/displayNames'
 import { useLocale, useT } from '@/i18n/useT'
 import { getPromptPresets, getSetting, setSetting, TRANSLATION_PRESET_PREFIX, type PromptPreset } from '@/services/store'
 import { getWorkMode } from '@/services/transcription'
-import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
+import {
+  describeAsrMissing,
+  findAsrProvider,
+  resolveActiveAsrProfile,
+  type AsrProfile,
+} from '@/services/settings/asrProviderCatalog'
+import {
+  isProfileComplete,
+  profileSubtitle,
+  profileTitle,
+  resolveActiveProfile,
+  type AiProfile,
+} from '@/services/settings/aiProviderCatalog'
+import { loadAsrProfiles } from '@/services/settings/asrProfileStore'
+import { loadAiProfiles } from '@/services/settings/aiProfileStore'
 import { addRuntimeEvent } from '@/services/debugLog'
 import { isLiveRecognitionProvider } from '@/lib/asrModels'
 import { isSpeechInputLanguage, type SpeechInputLanguage } from '@/services/speechInputLanguage'
@@ -42,6 +56,27 @@ export function defaultSubtitleTargetLanguage(options: SelectOption[], locale: s
   return options.find((option) => option.value === locale)?.value ?? options[0]?.value ?? ''
 }
 
+/** Short recognition-service name for the per-page subtitle picker. */
+function asrProfileLabel(profile: AsrProfile): string {
+  return findAsrProvider(profile.provider)?.label ?? profile.provider
+}
+
+function asrProfileOption(profile: AsrProfile): SelectOption {
+  return {
+    value: profile.id,
+    label: asrProfileLabel(profile),
+    ...(profile.model ? { secondary: profile.model } : {}),
+  }
+}
+
+function aiProfileOption(profile: AiProfile): SelectOption {
+  return {
+    value: profile.id,
+    label: profileTitle(profile),
+    secondary: profileSubtitle(profile),
+  }
+}
+
 export function SystemAudioControls({ state, busy, onAction }: { state: SystemAudioState; busy: boolean; onAction: (action: SubtitleAction) => void }) {
   const t = useT()
   return (
@@ -56,6 +91,74 @@ export function SystemAudioControls({ state, busy, onAction }: { state: SystemAu
               returns the app to dictation, stays in the accessible name and the hover hint. */}
           <Button variant="outline" disabled={state === 'stopping'} onClick={() => onAction('stop')} aria-label={t('systemAudio.stop')} title={t('systemAudio.stop')}><Square className="mr-2 h-4 w-4" />{t('systemAudio.stopShort')}</Button>
         </>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Per-page recognition and translation service pickers. Both stay visible while a
+ * session runs, disabled, so the locked choice remains readable rather than vanishing
+ * into a status line.
+ */
+function ProviderPickers({
+  asrVisible,
+  aiVisible,
+  asrValue,
+  aiValue,
+  asrOptions,
+  aiOptions,
+  asrProblem,
+  aiProblem,
+  disabled,
+  onAsrChange,
+  onAiChange,
+}: {
+  asrVisible: boolean
+  aiVisible: boolean
+  asrValue: string
+  aiValue: string
+  asrOptions: SelectOption[]
+  aiOptions: SelectOption[]
+  asrProblem: string
+  aiProblem: string
+  disabled: boolean
+  onAsrChange: (value: string) => void
+  onAiChange: (value: string) => void
+}) {
+  const t = useT()
+  if (!asrVisible && !aiVisible) return null
+  return (
+    <div className="mt-4 flex flex-wrap items-start gap-3 border-t border-border pt-4">
+      {asrVisible && (
+        <div className="min-w-0 flex-[1_1_240px] space-y-2">
+          <label id="subtitle-asr-provider-label" className="text-sm font-medium">{t('systemAudio.asrProvider')}</label>
+          <Select
+            value={asrValue}
+            onChange={onAsrChange}
+            options={asrOptions}
+            labelledBy="subtitle-asr-provider-label"
+            disabled={disabled}
+            className="w-full"
+          />
+          <p className="text-xs text-muted-foreground">{t('systemAudio.asrProviderHint')}</p>
+          {asrProblem && <p role="alert" className="text-xs leading-5 text-destructive">{asrProblem}</p>}
+        </div>
+      )}
+      {aiVisible && (
+        <div className="min-w-0 flex-[1_1_240px] space-y-2">
+          <label id="subtitle-ai-provider-label" className="text-sm font-medium">{t('systemAudio.aiProvider')}</label>
+          <Select
+            value={aiValue}
+            onChange={onAiChange}
+            options={aiOptions}
+            labelledBy="subtitle-ai-provider-label"
+            disabled={disabled}
+            className="w-full"
+          />
+          <p className="text-xs text-muted-foreground">{t('systemAudio.aiProviderHint')}</p>
+          {aiProblem && <p role="alert" className="text-xs leading-5 text-destructive">{aiProblem}</p>}
+        </div>
       )}
     </div>
   )
@@ -96,25 +199,63 @@ export default function SystemAudio() {
   const [liveRecognitionEnabled, setLiveRecognitionEnabled] = useState(false)
   const [liveRecognitionReady, setLiveRecognitionReady] = useState(false)
   const [liveRecognitionError, setLiveRecognitionError] = useState('')
-  // Null until the active profile has been resolved, so a summary never states a provider-dependent
-  // switch as off while the provider that decides whether it applies is still unknown.
-  const [activeAsrProvider, setActiveAsrProvider] = useState<string | null>(null)
   const [captionsOpen, setCaptionsOpen] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  // Per-page provider choices. Empty means "follow the active service"; the session
+  // freezes the effective profile when it starts.
+  const [asrProfiles, setAsrProfiles] = useState<AsrProfile[]>([])
+  const [asrActiveId, setAsrActiveId] = useState('')
+  const [asrProfileId, setAsrProfileId] = useState('')
+  const [aiProfiles, setAiProfiles] = useState<AiProfile[]>([])
+  const [aiActiveId, setAiActiveId] = useState('')
+  const [aiProfileId, setAiProfileId] = useState('')
+  const [asrChoicesReady, setAsrChoicesReady] = useState(false)
+  const [aiChoicesReady, setAiChoicesReady] = useState(false)
+  const [providerLoadError, setProviderLoadError] = useState('')
   const locale = useLocale()
   // Derive option labels from the loaded presets on every locale change; they are not stored in state.
   const translationOptions = useMemo(() => buildTranslationOptions(presets), [presets, locale])
   const active = snapshot.state !== 'idle'
-  const error = snapshot.error || loadError || liveRecognitionError
+  const error = snapshot.error || loadError || providerLoadError || liveRecognitionError
   const mode = getWorkMode()
+  // Start must not race the saved per-page choices: an empty id during loading would
+  // silently send the session to the global profile instead of the saved override.
+  const providerChoicesReady = (mode !== 'cloud_api' || asrChoicesReady) && (asrOnlyTest || aiChoicesReady)
+  const providerChoicesLoading = (mode === 'cloud_api' && !asrChoicesReady)
+    || (!asrOnlyTest && !aiChoicesReady)
+  const activeAsrProfile = resolveActiveAsrProfile(asrProfiles, asrActiveId)
+  const selectedAsrProfile = asrProfileId
+    ? asrProfiles.find((profile) => profile.id === asrProfileId) ?? activeAsrProfile
+    : activeAsrProfile
+  const selectedAsrProvider = selectedAsrProfile?.provider ?? ''
+  const activeAiProfile = resolveActiveProfile(aiProfiles, aiActiveId)
+  const selectedAiProfile = aiProfileId
+    ? aiProfiles.find((profile) => profile.id === aiProfileId) ?? activeAiProfile
+    : activeAiProfile
   // Mirrors the runtime gate: live recognition is implemented only by CloudAPIProvider, and only
   // the Deepgram profile can open it; every other engine keeps batch recognition, so the page must
   // not offer the setting at all.
-  const liveRecognitionSupported = mode === 'cloud_api' && isLiveRecognitionProvider(activeAsrProvider ?? '')
+  const liveRecognitionSupported = mode === 'cloud_api' && isLiveRecognitionProvider(selectedAsrProvider)
   // The overlap experiment is a Deepgram request shape: the session only attaches the previous
   // fragment's tail when the provider accepts leading context, which no other engine does. Offering
   // the switch elsewhere would advertise a setting that changes nothing.
-  const deepgramOverlapSupported = mode === 'cloud_api' && activeAsrProvider === 'deepgram'
+  const deepgramOverlapSupported = mode === 'cloud_api' && selectedAsrProvider === 'deepgram'
+  const asrProfileMissing = mode === 'cloud_api' && selectedAsrProfile
+    ? describeAsrMissing(selectedAsrProfile)
+    : ''
+  // Only an explicit choice can be blocked here. Following the active AI service keeps the
+  // existing fallback: an incomplete profile produces untranslated captions and a notice
+  // instead of preventing the whole subtitle session from starting.
+  const aiProfileMissing = !asrOnlyTest && aiProfileId !== ''
+    && selectedAiProfile
+    && !isProfileComplete(selectedAiProfile)
+  // A running session keeps the snapshots it started with, so a profile edited elsewhere
+  // must not surface as a start-blocking error over the locked selectors.
+  const asrProfileProblem = !active && asrProfileMissing
+    ? t('systemAudio.asrProfileIncomplete', { reason: asrProfileMissing })
+    : ''
+  const aiProfileProblem = !active && aiProfileMissing ? t('systemAudio.aiProfileIncomplete') : ''
+  const providerProblem = asrProfileProblem || aiProfileProblem
   // One-line state shown on the captions row, kept in step with what will actually run: recognition-only
   // mode ignores translation and dual subtitles, and live recognition counts only where it is offered.
   // Empty until the saved values have loaded, so a row never advertises a default that the stored
@@ -129,7 +270,7 @@ export default function SystemAudio() {
   // One-line state of the diagnostics row, so a test mode that was left on stays visible with the
   // dialog closed. It names only what will actually run: the overlap experiment counts where it is
   // offered. Empty until the saved values and the provider that gates the experiment have loaded.
-  const diagnosticsSummary = ready && activeAsrProvider !== null
+  const diagnosticsSummary = ready && (mode !== 'cloud_api' || asrChoicesReady)
     ? [
       pipelineDebugEnabled ? t('systemAudio.debug.toggle') : '',
       asrOnlyTest ? t('systemAudio.summaryRecognitionTest') : '',
@@ -143,6 +284,90 @@ export default function SystemAudio() {
   if (deviceId && !devices.some((device) => device.id === deviceId)) {
     deviceOptions.push({ value: deviceId, label: t('systemAudio.savedNotListed') })
   }
+  const showAsrPicker = mode === 'cloud_api' && asrProfiles.length > 0
+  const showAiPicker = !asrOnlyTest && aiProfiles.length > 0
+  const asrProviderOptions: SelectOption[] = [
+    {
+      value: '',
+      label: activeAsrProfile
+        ? t('systemAudio.asrProviderFollowNamed', { name: asrProfileLabel(activeAsrProfile) })
+        : t('systemAudio.asrProviderFollow'),
+    },
+    ...asrProfiles.map(asrProfileOption),
+  ]
+  const aiProviderOptions: SelectOption[] = [
+    {
+      value: '',
+      label: activeAiProfile
+        ? t('systemAudio.aiProviderFollowNamed', { name: profileTitle(activeAiProfile) })
+        : t('systemAudio.aiProviderFollow'),
+      ...(activeAiProfile ? { secondary: profileSubtitle(activeAiProfile) } : {}),
+    },
+    ...aiProfiles.map(aiProfileOption),
+  ]
+  /**
+   * Load both saved per-page choices. Loaded choices must settle
+   * before Start is enabled, because an empty id means "follow global" and must never
+   * be used as a silent fallback while a saved override is still being read.
+   */
+  const loadProviderChoices = async (isCurrent: () => boolean = () => true) => {
+    setProviderLoadError('')
+    setAsrChoicesReady(false)
+    setAiChoicesReady(false)
+    const [asrResult, aiResult] = await Promise.allSettled([
+      Promise.all([loadAsrProfiles(), getSetting<string>('systemAudio.asrProfileId')]),
+      Promise.all([loadAiProfiles(), getSetting<string>('systemAudio.aiProfileId')]),
+    ])
+    if (!isCurrent()) return
+    let failed = false
+    if (asrResult.status === 'fulfilled') {
+      const [state, savedId] = asrResult.value
+      setAsrProfiles(state.profiles)
+      setAsrActiveId(state.activeId)
+      const nextId = state.profiles.some((profile) => profile.id === savedId) ? savedId : ''
+      setAsrProfileId(nextId)
+      if (savedId !== '' && nextId === '') void setSetting('systemAudio.asrProfileId', '')
+      setAsrChoicesReady(true)
+    } else {
+      failed = true
+      addRuntimeEvent('warn', 'system-audio', 'Failed to load recognition services for subtitle controls', { error: String(asrResult.reason) })
+    }
+    if (aiResult.status === 'fulfilled') {
+      const [state, savedId] = aiResult.value
+      setAiProfiles(state.profiles)
+      setAiActiveId(state.activeId)
+      const nextId = state.profiles.some((profile) => profile.id === savedId) ? savedId : ''
+      setAiProfileId(nextId)
+      if (savedId !== '' && nextId === '') void setSetting('systemAudio.aiProfileId', '')
+      setAiChoicesReady(true)
+    } else {
+      failed = true
+      addRuntimeEvent('warn', 'system-audio', 'Failed to load AI services for subtitle controls', { error: String(aiResult.reason) })
+    }
+    if (failed) setProviderLoadError(t('systemAudio.providersLoadFailed'))
+  }
+
+  const providerPickers = (
+    <ProviderPickers
+      asrVisible={showAsrPicker}
+      aiVisible={showAiPicker}
+      asrValue={asrProfileId}
+      aiValue={aiProfileId}
+      asrOptions={asrProviderOptions}
+      aiOptions={aiProviderOptions}
+      asrProblem={asrProfileProblem}
+      aiProblem={aiProfileProblem}
+      disabled={active || pending || providerChoicesLoading}
+      onAsrChange={(value) => {
+        setAsrProfileId(value)
+        void setSetting('systemAudio.asrProfileId', value)
+      }}
+      onAiChange={(value) => {
+        setAiProfileId(value)
+        void setSetting('systemAudio.aiProfileId', value)
+      }}
+    />
+  )
 
   useEffect(() => {
     let disposed = false
@@ -180,14 +405,9 @@ export default function SystemAudio() {
       setTargetLanguage(options.some((option) => option.value === language) ? language : defaultSubtitleTargetLanguage(options))
       setReady(true)
     }).catch(() => { if (!disposed) setLoadError(t('systemAudio.captureFailed')) })
-    // Resolved independently from the settings batch: a slow saved switch value must not delay
-    // knowing whether this engine supports live recognition.
-    void loadActiveAsrProfile().then((activeProfile) => {
-      if (!disposed) setActiveAsrProvider(activeProfile?.provider ?? '')
-    }).catch((error: unknown) => {
-      addRuntimeEvent('warn', 'system-audio', 'Failed to load the active ASR profile for live-recognition support', { error: String(error) })
-      if (!disposed) setActiveAsrProvider('')
-    })
+    // Provider choices load independently from the settings batch, but Start waits for them so
+    // a saved override is never replaced by a global one.
+    void loadProviderChoices(() => !disposed)
     // Navigation does not own the listening session; only its controls or app teardown stop it.
     return () => { disposed = true }
   }, [])
@@ -206,7 +426,13 @@ export default function SystemAudio() {
     setLoadError('')
     try {
       if (action === 'start') {
-        await systemAudioSession.start({ deviceId, targetLanguage, asrOnly: asrOnlyTest })
+        await systemAudioSession.start({
+          deviceId,
+          targetLanguage,
+          asrOnly: asrOnlyTest,
+          ...(mode === 'cloud_api' && asrProfileId ? { asrProfileId } : {}),
+          ...(!asrOnlyTest && aiProfileId ? { aiProfileId } : {}),
+        })
       } else {
         await systemAudioSession[action]()
       }
@@ -270,9 +496,11 @@ export default function SystemAudio() {
                   <span className="sr-only">{t('systemAudio.lockedDuringSession')}</span>
                 </span>
               </p>
+              {providerPickers}
             </div>
           ) : (
-            <div className="flex flex-wrap items-end gap-3 p-5">
+            <div className="p-5">
+              <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-0 flex-[1.5_1_240px] space-y-2">
                 <label id="subtitle-output-label" className="text-sm font-medium">{t('systemAudio.source')}</label>
                 <div className="flex gap-2">
@@ -320,12 +548,20 @@ export default function SystemAudio() {
                   className="w-full"
                 />
               </div>
-              <SystemAudioControls state={snapshot.state} busy={pending || (!ready && !active)} onAction={(action) => void handleAction(action)} />
+                <SystemAudioControls state={snapshot.state} busy={pending || (!ready && !active) || !providerChoicesReady || providerProblem !== ''} onAction={(action) => void handleAction(action)} />
+              </div>
+              {providerChoicesLoading && !providerLoadError && (
+                <p className="mt-3 text-xs text-muted-foreground">{t('systemAudio.providersLoading')}</p>
+              )}
+              {providerPickers}
             </div>
           )}
           {(error || snapshot.warning) && (
-            <div className="space-y-1 border-t border-border px-5 py-3">
+            <div className="space-y-2 border-t border-border px-5 py-3">
               {error && <p role="alert" className="text-sm leading-6 text-destructive">{error}</p>}
+              {providerLoadError && (
+                <Button variant="outline" size="sm" onClick={() => void loadProviderChoices()}>{t('common.retry')}</Button>
+              )}
               {snapshot.warning && <p role="status" className="text-sm leading-6 text-amber-600 dark:text-amber-300">{snapshot.warning}</p>}
             </div>
           )}

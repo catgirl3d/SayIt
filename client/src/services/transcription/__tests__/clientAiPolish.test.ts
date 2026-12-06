@@ -55,6 +55,44 @@ describe('client AI polish completion handling', () => {
     })
   })
 
+  it('uses a frozen subtitle translation service instead of the runtime AI settings', async () => {
+    boundaries.invoke.mockImplementation(async (command: string) => (
+      command === 'cloud_polish' ? { text: 'translated', elapsed_ms: 12 } : undefined
+    ))
+    boundaries.getSetting.mockClear()
+
+    const polished = await polishWithClientAi({
+      asrText: 'hello',
+      durationSec: 2,
+      startOptions: {
+        runId: 1,
+        subtitleAiConfig: {
+          provider: 'openai',
+          apiUrl: 'https://frozen.example/v1',
+          apiKey: 'sk-frozen',
+          model: 'frozen-model',
+          reasoningEffort: '',
+          serviceTier: '',
+        },
+      },
+      logSource: 'test',
+    })
+
+    expect(polished).toMatchObject({ llmText: 'translated', aiProvider: 'openai', aiModel: 'frozen-model' })
+    const call = boundaries.invoke.mock.calls.find(([command]) => command === 'cloud_polish')
+    expect(call?.[1]).toMatchObject({
+      request: {
+        ai_config: {
+          provider: 'openai',
+          api_url: 'https://frozen.example/v1',
+          api_key: 'sk-frozen',
+          model: 'frozen-model',
+        },
+      },
+    })
+    expect(boundaries.getSetting).not.toHaveBeenCalled()
+  })
+
   it('preserves the original selection byte-for-byte when cloud polish rejects', async () => {
     const polished = await polishWithClientAi({
       asrText: ASR_COMMAND,
