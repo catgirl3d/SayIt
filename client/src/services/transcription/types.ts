@@ -4,7 +4,10 @@
 import type { AiSkipCause } from './aiOutcome'
 import type { ActiveAppContext, TextContext } from '../../types/appContext'
 import type { ClientRuntimeInfo } from '../../types/appApi'
+import type { RuntimeAiConfig } from '../aiRuntimeConfig'
 import type { SelectionAiConfig } from './selectionAi'
+import type { ServerAiSource } from './serverAiSource'
+import type { AsrProfile } from '@/services/settings/asrProviderCatalog'
 
 export type WorkMode = 'server' | 'cloud_api' | 'local'
 
@@ -124,6 +127,25 @@ export interface StartOptions {
   textContext?: TextContext | null
   /** Frozen selection-edit credentials for this run only. Never persist or log this snapshot. */
   selectionAiConfig?: SelectionAiConfig | null
+  /**
+   * Computer-subtitles ASR profile frozen for the whole session. Absent means the
+   * provider resolves the active cloud profile per run, as dictation does.
+   * Never persist or log this snapshot.
+   */
+  asrProfile?: AsrProfile
+  /**
+   * Computer-subtitles translation service frozen for the whole session, so profile
+   * edits cannot change a running session. Never persist or log this snapshot.
+   */
+  subtitleAiConfig?: RuntimeAiConfig | null
+  /** Server-mode AI route frozen for the whole subtitle session. Never persist or log this value. */
+  serverAiSource?: ServerAiSource
+  /**
+   * True only when the subtitle session chose a translation service explicitly.
+   * That choice must run on this client even in Server mode with managed AI;
+   * a frozen snapshot of the active provider does not change the route.
+   */
+  subtitleAiChosen?: boolean
   source?: 'live' | 'history_reprocess'
   hotwords?: string[]
   language?: string

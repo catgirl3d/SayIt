@@ -43,9 +43,9 @@ export class ServerProvider implements TranscriptionProvider {
   private activeRunId = 0
   private activeStartOpts: Readonly<StartOptions> | undefined
   // Where the configured source runs the AI stage. Readiness reads only this: the websocket re-fires onReady after
-  // an automatic reconnect, and a per-run selection override must not decide the connection's llm state.
+  // an automatic reconnect, and per-run selection-edit or computer-subtitle overrides must not decide the connection's llm state.
   private sourceRoute: AiPolishRoute = 'server_managed'
-  // Captured in start() for the active run, including the selection-edit override.
+  // Captured in start() for the active run, including selection-edit and computer-subtitle overrides.
   private runRoute: AiPolishRoute = 'server_managed'
   private serverLlmAvailable: boolean | undefined
   private customAiReady = false
@@ -166,14 +166,14 @@ export class ServerProvider implements TranscriptionProvider {
   }
 
   start(opts: StartOptions): boolean {
-    // The source is whatever the settings page last chose (it can change without a mode switch). A
-    // selection-edit service is called by this client for this run only, so it changes the run route alone.
-    const source = getRuntimeServerAiSource()
+    // Subtitle sessions freeze their source at start; ordinary dictation keeps the runtime fallback.
+    // A selection-edit service or explicit computer-subtitle translation choice runs on this client for the run, so it changes the route independently.
+    const source = opts.serverAiSource ?? getRuntimeServerAiSource()
     this.sourceRoute = this.routeForSource(source)
     this.runRoute = resolveAiPolishRoute({
       workMode: 'server',
       serverAiSource: source,
-      selectionAiChosen: Boolean(opts.selectionAiConfig),
+      selectionAiChosen: Boolean(opts.selectionAiConfig || opts.subtitleAiChosen),
     })
     // Capture starts in parallel with connect(), so frames can arrive before start(); the websocket layer drops
     // those while no session is started. Drop them here too: they must not become the head of this run's audio, and
@@ -193,17 +193,21 @@ export class ServerProvider implements TranscriptionProvider {
         ...opts,
         // Custom AI runs on this machine: the server only does ASR, so it must not receive
         // the prompt, the editor text (top-level or the copy inside appContext), or the
-        // selection-edit credentials, which carry an API key.
+        // selection-edit or computer-subtitle credentials, which may carry an API key.
         disableAi: true,
+        serverAiSource: undefined,
         selectionAiConfig: undefined,
+        subtitleAiConfig: undefined,
+        subtitleAiChosen: undefined,
+        asrProfile: undefined,
         systemPrompt: undefined,
         textContext: undefined,
         appContext: opts.appContext
           ? { ...opts.appContext, textContext: undefined }
           : opts.appContext,
       }
-      // The run-local snapshot belongs to this client in every route; never put it on the wire.
-      : { ...opts, selectionAiConfig: undefined }
+      // Run-local snapshots belong to this client in every route; never put them on the wire.
+      : { ...opts, serverAiSource: undefined, selectionAiConfig: undefined, subtitleAiConfig: undefined, subtitleAiChosen: undefined, asrProfile: undefined }
     const started = ws.sendStart(wireOptions)
     if (!started) this.resetRun()
     return started

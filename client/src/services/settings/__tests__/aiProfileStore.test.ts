@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadAiProfiles, saveAiProfiles } from '@/services/settings/aiProfileStore'
+import { loadAiProfileById, loadAiProfiles, saveAiProfiles } from '@/services/settings/aiProfileStore'
 import * as bridge from '@/services/bridge'
 import type { AiProfile } from '@/services/settings/aiProviderCatalog'
 
@@ -43,6 +43,21 @@ function profile(provider: string, over: Partial<AiProfile> = {}): AiProfile {
     ...over,
   }
 }
+
+describe('profile lookup', () => {
+  it('loads one saved service by id as a detached snapshot', async () => {
+    const active = profile('openai', { id: 'p-active' })
+    const other = profile('openrouter', { id: 'p-other', apiKey: 'sk-other' })
+    await saveAiProfiles({ profiles: [active, other], activeId: active.id })
+
+    const loaded = await loadAiProfileById(other.id)
+    expect(loaded).toMatchObject({ id: other.id, provider: 'openrouter', apiKey: 'sk-other' })
+
+    loaded!.apiKey = 'mutated'
+    expect((await loadAiProfileById(other.id))?.apiKey).toBe('sk-other')
+    await expect(loadAiProfileById('missing')).resolves.toBeNull()
+  })
+})
 
 describe('runtime tuning mirror', () => {
   it('mirrors the active openai profile tuning into the flat runtime keys', async () => {

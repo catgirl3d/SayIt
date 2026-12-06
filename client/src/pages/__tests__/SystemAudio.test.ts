@@ -8,6 +8,8 @@ import { getWorkMode } from '@/services/transcription'
 import SystemAudio, { buildTranslationOptions, defaultSubtitleTargetLanguage, SystemAudioControls } from '../SystemAudio'
 import type { SelectOption } from '@/components/ui/select'
 import type { PromptPreset } from '@/services/store'
+import { emptyAsrProfile, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import type { AiProfile } from '@/services/settings/aiProviderCatalog'
 
 const pageMocks = vi.hoisted(() => ({
   switchProps: [] as Array<{ checked: boolean; disabled?: boolean; label?: string; labelledBy?: string; onChange: () => void }>,
@@ -18,7 +20,15 @@ const pageMocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
   getPromptPresets: vi.fn(),
   setSetting: vi.fn(),
-  loadActiveAsrProfile: vi.fn(),
+  loadAsrProfiles: vi.fn(),
+  loadAiProfiles: vi.fn(),
+  selectProps: [] as Array<{
+    labelledBy?: string
+    value: string
+    disabled?: boolean
+    options?: SelectOption[]
+    onChange: (value: string) => void
+  }>,
 }))
 
 vi.mock('@/services/transcription', async (importOriginal) => {
@@ -28,7 +38,20 @@ vi.mock('@/services/transcription', async (importOriginal) => {
 
 vi.mock('@/services/settings/asrProfileStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/settings/asrProfileStore')>()
-  return { ...actual, loadActiveAsrProfile: pageMocks.loadActiveAsrProfile }
+  return {
+    ...actual,
+    loadAsrProfiles: pageMocks.loadAsrProfiles,
+  }
+})
+
+vi.mock('@/services/settings/aiProfileStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/settings/aiProfileStore')>()
+  return { ...actual, loadAiProfiles: pageMocks.loadAiProfiles }
+})
+
+vi.mock('@/services/debugLog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/debugLog')>()
+  return { ...actual, addRuntimeEvent: vi.fn() }
 })
 
 vi.mock('react', async (importOriginal) => {
@@ -85,6 +108,18 @@ vi.mock('@/components/ui/switch', async (importOriginal) => {
   }
 })
 
+vi.mock('@/components/ui/select', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/select')>()
+  const React = await import('react')
+  return {
+    ...actual,
+    Select: (props: Parameters<typeof actual.Select>[0]) => {
+      pageMocks.selectProps.push(props)
+      return React.createElement(actual.Select, props)
+    },
+  }
+})
+
 vi.mock('@/components/ui/button', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/ui/button')>()
   const React = await import('react')
@@ -115,14 +150,13 @@ vi.mock('@/components/ui/modal', async () => {
 
 beforeEach(() => {
   vi.mocked(getWorkMode).mockReturnValue('cloud_api')
-  pageMocks.loadActiveAsrProfile.mockReset()
-  pageMocks.loadActiveAsrProfile.mockResolvedValue({
-    id: 'deepgram-account',
-    provider: 'deepgram',
-    model: 'nova-3',
-    apiKey: 'key',
+  pageMocks.loadAsrProfiles.mockReset().mockResolvedValue({
+    profiles: [{ ...emptyAsrProfile('deepgram'), id: 'deepgram-account', model: 'nova-3', apiKey: 'key' }],
+    activeId: 'deepgram-account',
   })
+  pageMocks.loadAiProfiles.mockReset().mockResolvedValue({ profiles: [], activeId: '' })
   pageMocks.buttonProps.length = 0
+  pageMocks.selectProps.length = 0
 })
 
 const CONFIGURE_CAPTIONS = 'Configure captions'
@@ -253,11 +287,9 @@ describe('live system-audio recognition setting', () => {
     pageMocks.getPromptPresets.mockResolvedValue([])
     pageMocks.setSetting.mockReset().mockResolvedValue(undefined)
     vi.mocked(listSystemAudioDevices).mockResolvedValue([])
-    pageMocks.loadActiveAsrProfile.mockResolvedValue({
-      id: 'doubao-account',
-      provider: 'doubao_v2',
-      model: 'Doubao-Seed-ASR-2.0',
-      apiKey: 'key',
+    pageMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [{ ...emptyAsrProfile('doubao_v2'), id: 'doubao-account', model: 'Doubao-Seed-ASR-2.0', apiKey: 'key' }],
+      activeId: 'doubao-account',
     })
 
     renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
@@ -273,15 +305,7 @@ describe('live system-audio recognition setting', () => {
     expect(markup).not.toContain('Live computer-audio recognition')
     expect(pageMocks.switchProps.some(({ label }) => label === 'Live computer-audio recognition')).toBe(false)
 
-    pageMocks.loadActiveAsrProfile.mockResolvedValue({
-      id: 'deepgram-account',
-      provider: 'deepgram',
-      model: 'nova-3',
-      apiKey: 'key',
-    })
     vi.mocked(getWorkMode).mockReturnValue('local')
-    pageMocks.effects[0]?.()
-    await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
     pageMocks.switchProps.length = 0
     pageMocks.stateCursor = 0
@@ -305,8 +329,7 @@ describe('live system-audio recognition setting', () => {
 
     renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
     pageMocks.effects[0]?.()
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     openSettingsDialog(CONFIGURE_CAPTIONS)
 
     expect(pageMocks.getSetting).toHaveBeenCalledWith('systemAudio.liveRecognitionEnabled')
@@ -335,8 +358,7 @@ describe('live system-audio recognition setting', () => {
 
     renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
     pageMocks.effects[0]?.()
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     openSettingsDialog(CONFIGURE_CAPTIONS)
 
     pageMocks.switchProps.length = 0
@@ -440,7 +462,7 @@ describe('live system-audio recognition setting', () => {
 
     renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
     pageMocks.effects[0]?.()
-    await Promise.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     openSettingsDialog(CONFIGURE_CAPTIONS)
     pageMocks.switchProps.length = 0
     pageMocks.stateCursor = 0
@@ -486,7 +508,7 @@ describe('live system-audio recognition setting', () => {
 
     renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
     pageMocks.effects[0]?.()
-    await Promise.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     openSettingsDialog(CONFIGURE_CAPTIONS)
     pageMocks.switchProps.length = 0
     pageMocks.stateCursor = 0
@@ -570,8 +592,7 @@ describe('live system-audio recognition setting', () => {
 
     renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
     pageMocks.effects[0]?.()
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     openSettingsDialog(CONFIGURE_CAPTIONS)
 
     pageMocks.switchProps.length = 0
@@ -642,6 +663,7 @@ describe('settings rows and dialogs', () => {
     pageMocks.getPromptPresets.mockResolvedValue(presets)
     pageMocks.setSetting.mockReset().mockResolvedValue(undefined)
     vi.mocked(listSystemAudioDevices).mockResolvedValue([])
+    pageMocks.selectProps.length = 0
     const beforeLoad = page()
     pageMocks.effects[0]?.()
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -649,8 +671,243 @@ describe('settings rows and dialogs', () => {
     // Keep the spy on the loaded render: the first pass still shows the pre-load defaults, and a
     // switch lookup must not match its stale props.
     pageMocks.switchProps.length = 0
+    pageMocks.selectProps.length = 0
     return { beforeLoad, loaded: page() }
   }
+
+  it('offers per-page recognition and translation services and persists the choice', async () => {
+    const otherAsr: AsrProfile = {
+      id: 'doubao-account',
+      provider: 'doubao_v2',
+      model: 'Doubao-Seed-ASR-2.0',
+      apiKey: 'doubao-key',
+      appId: '',
+      console: 'new',
+      otherKey: '',
+      workspaceId: '',
+      omniPrompt: '',
+    }
+    const firstAi: AiProfile = {
+      id: 'ai-openai',
+      provider: 'openai',
+      apiUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-openai',
+      model: 'gpt-4o-mini',
+    }
+    const secondAi: AiProfile = {
+      id: 'ai-openrouter',
+      provider: 'openrouter',
+      apiUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'sk-or',
+      model: 'openai/gpt-transcribe',
+    }
+    pageMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [
+        {
+          id: 'deepgram-account',
+          provider: 'deepgram',
+          model: 'nova-3',
+          apiKey: 'key',
+          appId: '',
+          console: 'new',
+          otherKey: '',
+          workspaceId: '',
+          omniPrompt: '',
+        },
+        otherAsr,
+      ],
+      activeId: 'deepgram-account',
+    })
+    pageMocks.loadAiProfiles.mockResolvedValue({ profiles: [firstAi, secondAi], activeId: firstAi.id })
+
+    const { loaded } = await renderRows()
+    expect(loaded).toContain('Recognition service')
+    expect(loaded).toContain('Translation service')
+
+    const asr = pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
+    const ai = pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label')
+    expect(asr?.options?.map((option) => option.value)).toEqual(['', 'deepgram-account', 'doubao-account'])
+    expect(ai?.options?.map((option) => option.value)).toEqual(['', 'ai-openai', 'ai-openrouter'])
+    expect(asr?.options?.[0]?.label).toContain('Deepgram')
+    expect(ai?.options?.[0]?.label).toContain('gpt-4o-mini')
+
+    asr?.onChange(otherAsr.id)
+    ai?.onChange(secondAi.id)
+
+    expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', otherAsr.id)
+    expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.aiProfileId', secondAi.id)
+
+    const start = vi.spyOn(systemAudioSession, 'start').mockResolvedValue()
+    try {
+      pageMocks.stateCursor = 0
+      pageMocks.buttonProps.length = 0
+      page()
+      const startButton = pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))
+      startButton?.onClick?.()
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({
+        asrProfileId: otherAsr.id,
+        aiProfileId: secondAi.id,
+      }))
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it('keeps Start disabled until the saved provider choices resolve', async () => {
+    let resolveAsr!: (value: { profiles: AsrProfile[]; activeId: string }) => void
+    const asrPending = new Promise<{ profiles: AsrProfile[]; activeId: string }>((resolve) => {
+      resolveAsr = resolve
+    })
+    pageMocks.loadAsrProfiles.mockReturnValueOnce(asrPending)
+    pageMocks.loadAiProfiles.mockResolvedValue({ profiles: [], activeId: '' })
+
+    const { loaded } = await renderRows()
+    const startBefore = pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))
+    expect(startBefore?.disabled).toBe(true)
+    expect(loaded).toContain('Loading recognition and translation services')
+
+    resolveAsr({ profiles: [], activeId: '' })
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    pageMocks.stateCursor = 0
+    pageMocks.buttonProps.length = 0
+    page()
+
+    expect(pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))?.disabled)
+      .toBe(false)
+  })
+
+  it('surfaces a provider-choice load failure and retries it before enabling Start', async () => {
+    pageMocks.loadAsrProfiles.mockRejectedValueOnce(new Error('asr load failed'))
+    pageMocks.loadAiProfiles.mockResolvedValue({ profiles: [], activeId: '' })
+
+    const { loaded } = await renderRows()
+    expect(loaded).toContain('Could not load the subtitle service choices')
+    const startBefore = pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))
+    expect(startBefore?.disabled).toBe(true)
+    const retry = pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Retry'))
+    expect(retry).toBeDefined()
+
+    pageMocks.loadAsrProfiles.mockResolvedValueOnce({ profiles: [], activeId: '' })
+    retry?.onClick?.()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    pageMocks.stateCursor = 0
+    pageMocks.buttonProps.length = 0
+    const markup = page()
+
+    expect(markup).not.toContain('Could not load the subtitle service choices')
+    expect(pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))?.disabled)
+      .toBe(false)
+  })
+
+  it('disables provider pickers while a retry reload is pending', async () => {
+    const aiProfile: AiProfile = {
+      id: 'ai-openai',
+      provider: 'openai',
+      apiUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-openai',
+      model: 'gpt-4o-mini',
+    }
+    pageMocks.loadAsrProfiles.mockRejectedValueOnce(new Error('asr load failed'))
+    pageMocks.loadAiProfiles.mockResolvedValue({ profiles: [aiProfile], activeId: aiProfile.id })
+
+    await renderRows()
+    const retry = pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Retry'))
+    expect(retry).toBeDefined()
+
+    let resolveAsr!: (value: { profiles: AsrProfile[]; activeId: string }) => void
+    pageMocks.loadAsrProfiles.mockReturnValueOnce(new Promise((resolve) => { resolveAsr = resolve }))
+    retry?.onClick?.()
+
+    pageMocks.selectProps.length = 0
+    pageMocks.stateCursor = 0
+    page()
+
+    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label'))
+      .toMatchObject({ disabled: true })
+
+    resolveAsr({ profiles: [], activeId: '' })
+  })
+
+  it('resets and persists saved provider IDs that are absent from the loaded profiles', async () => {
+    const aiProfile: AiProfile = {
+      id: 'ai-openai',
+      provider: 'openai',
+      apiUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-openai',
+      model: 'gpt-4o-mini',
+    }
+    pageMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [{ ...emptyAsrProfile('deepgram'), id: 'deepgram-account', model: 'nova-3', apiKey: 'key' }],
+      activeId: 'deepgram-account',
+    })
+    pageMocks.loadAiProfiles.mockResolvedValue({ profiles: [aiProfile], activeId: aiProfile.id })
+
+    await renderRows({
+      'systemAudio.asrProfileId': 'deleted-asr',
+      'systemAudio.aiProfileId': 'deleted-ai',
+    })
+
+    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')?.value).toBe('')
+    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label')?.value).toBe('')
+    expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', '')
+    expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.aiProfileId', '')
+  })
+
+  it('gates live recognition by the page-selected profile, not the global active one', async () => {
+    const deepgram = {
+      ...emptyAsrProfile('deepgram'),
+      id: 'deepgram-account',
+      apiKey: 'deepgram-key',
+    }
+    const doubao = {
+      ...emptyAsrProfile('doubao_v2'),
+      id: 'doubao-account',
+      apiKey: 'doubao-key',
+    }
+    pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram, doubao], activeId: deepgram.id })
+
+    await renderRows({
+      'systemAudio.asrProfileId': doubao.id,
+      'systemAudio.liveRecognitionEnabled': true,
+    })
+    openSettingsDialog(CONFIGURE_CAPTIONS)
+    pageMocks.switchProps.length = 0
+    pageMocks.stateCursor = 0
+    const markup = page()
+
+    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')?.value)
+      .toBe(doubao.id)
+    expect(markup).not.toContain('Live computer-audio recognition')
+    expect(pageMocks.switchProps.some(({ label }) => label === 'Live computer-audio recognition')).toBe(false)
+  })
+
+  it('keeps the page provider pickers visible but locked during a session', async () => {
+    pageMocks.loadAiProfiles.mockResolvedValue({
+      profiles: [{
+        id: 'ai-openai',
+        provider: 'openai',
+        apiUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-openai',
+        model: 'gpt-4o-mini',
+      }],
+      activeId: 'ai-openai',
+    })
+    await renderRows()
+    const current = systemAudioSession.getSnapshot()
+    const getSnapshot = vi.spyOn(systemAudioSession, 'getSnapshot').mockReturnValue({ ...current, state: 'listening' })
+    try {
+      pageMocks.stateCursor = 0
+      pageMocks.selectProps.length = 0
+      page()
+
+      expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label'))
+        .toMatchObject({ disabled: true })
+      expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label'))
+        .toMatchObject({ disabled: true })
+    } finally {
+      getSnapshot.mockRestore()
+    }
+  })
 
   it('keeps every dialog closed and the row summaries empty until the saved values have loaded', async () => {
     const { beforeLoad, loaded } = await renderRows()
@@ -686,11 +943,9 @@ describe('settings rows and dialogs', () => {
 
   it('reports recognition-only mode and leaves out live recognition the profile cannot offer', async () => {
     vi.mocked(getSystemAudioDualSubtitles).mockResolvedValueOnce(true)
-    pageMocks.loadActiveAsrProfile.mockResolvedValue({
-      id: 'doubao-account',
-      provider: 'doubao_v2',
-      model: 'Doubao-Seed-ASR-2.0',
-      apiKey: 'key',
+    pageMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [{ ...emptyAsrProfile('doubao_v2'), id: 'doubao-account', model: 'Doubao-Seed-ASR-2.0', apiKey: 'key' }],
+      activeId: 'doubao-account',
     })
     const { loaded } = await renderRows({
       'systemAudio.asrOnlyTest': true,
@@ -876,11 +1131,9 @@ describe('settings rows and dialogs', () => {
     })
 
     it('is hidden for an engine that cannot accept leading context', async () => {
-      pageMocks.loadActiveAsrProfile.mockResolvedValue({
-        id: 'doubao-account',
-        provider: 'doubao_v2',
-        model: 'Doubao-Seed-ASR-2.0',
-        apiKey: 'key',
+      pageMocks.loadAsrProfiles.mockResolvedValue({
+        profiles: [{ ...emptyAsrProfile('doubao_v2'), id: 'doubao-account', model: 'Doubao-Seed-ASR-2.0', apiKey: 'key' }],
+        activeId: 'doubao-account',
       })
 
       const { opened } = await renderWithDiagnosticsOpen()
@@ -903,11 +1156,9 @@ describe('settings rows and dialogs', () => {
     })
 
     it('does not name a saved value in the summary when its switch cannot be shown', async () => {
-      pageMocks.loadActiveAsrProfile.mockResolvedValue({
-        id: 'doubao-account',
-        provider: 'doubao_v2',
-        model: 'Doubao-Seed-ASR-2.0',
-        apiKey: 'key',
+      pageMocks.loadAsrProfiles.mockResolvedValue({
+        profiles: [{ ...emptyAsrProfile('doubao_v2'), id: 'doubao-account', model: 'Doubao-Seed-ASR-2.0', apiKey: 'key' }],
+        activeId: 'doubao-account',
       })
 
       const { loaded } = await renderRows({ [SETTING]: true })

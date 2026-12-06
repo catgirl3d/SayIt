@@ -60,10 +60,15 @@ import {
   updateSubtitleOverlay,
 } from './recorder'
 import { getProvider } from './transcription'
+import { describeAsrMissing, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
+import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
+import { loadAiProfileById } from '@/services/settings/aiProfileStore'
+import { loadRuntimeAiConfig, type RuntimeAiConfig } from './aiRuntimeConfig'
 import { resolveAiPolishRoute } from './transcription/aiPolicy'
 import { polishWithClientAi } from './transcription/clientAiPolish'
 import { logAiOutcome, outcomeToResultFields, resolveAiOutcome } from './transcription/aiOutcome'
-import { getRuntimeServerAiSource } from './transcription/serverAiSource'
+import { getRuntimeServerAiSource, readStoredServerAiSource } from './transcription/serverAiSource'
 import { loadActiveHotwords } from './hotwords/settings'
 import type { SubtitleOverlayPayload } from './recorder/types'
 import type { TextContext } from '@/types/appContext'
@@ -107,10 +112,30 @@ interface SystemAudioCaptureTimingError {
   message: string
 }
 
+export interface SystemAudioStartOptions {
+  deviceId: string
+  targetLanguage: SubtitleTargetLanguage
+  asrOnly?: boolean
+  /**
+   * Saved recognition service for this page's sessions. Empty or absent follows the
+   * active Voice engine profile, exactly as before this option existed.
+   */
+  asrProfileId?: string
+  /**
+   * Saved translation service for this page's sessions. Empty or absent follows the
+   * active AI provider.
+   */
+  aiProfileId?: string
+}
+
 interface SessionDependencies {
   acquire: () => Promise<void>
   release: () => Promise<void>
   getProvider: () => TranscriptionProvider
+  loadAsrProfile?: (id: string) => Promise<AsrProfile | null>
+  loadActiveAsrProfile?: () => Promise<AsrProfile | null>
+  loadAiProfile?: (id: string) => Promise<AiProfile | null>
+  loadRuntimeAiConfig?: () => Promise<RuntimeAiConfig>
   assertLocalAdmission?: () => void
   overlay: {
     present: (payload: SubtitleOverlayPayload) => Promise<number>
@@ -241,8 +266,15 @@ export class SystemAudioSession {
   private leased = false
   private provider: TranscriptionProvider | null = null
   private localModelId = ''
-  private options: { deviceId: string; targetLanguage: SubtitleTargetLanguage; asrOnly: boolean } | null = null
+  private options: (SystemAudioStartOptions & { asrOnly: boolean }) | null = null
   private startOptions: Omit<StartOptions, 'runId'> | null = null
+  /**
+   * Session-frozen provider configuration. `undefined` means "not resolved yet";
+   * `null` means "follow the active profile for this session". The first start
+   * resolves it, and pause/resume or live recovery reuse the same snapshot.
+   */
+  private asrProfileSnapshot: AsrProfile | null | undefined
+  private aiConfigSnapshot: RuntimeAiConfig | null | undefined
   private starting: Promise<void> | null = null
   private stopping: Promise<void> | null = null
   private liveCleanup: Promise<void> | null = null
@@ -535,9 +567,58 @@ export class SystemAudioSession {
     }, CAPTION_HOLD_MS)
   }
 
-  async start(options: { deviceId: string; targetLanguage: SubtitleTargetLanguage; asrOnly?: boolean }): Promise<void> {
+  /**
+   * Resolve the page's recognition service once for this session. An empty id
+   * freezes the currently active Voice engine profile; both paths reuse the same
+   * snapshot through pause/resume and live recovery.
+   */
+  private async resolveAsrProfileSnapshot(): Promise<AsrProfile | null> {
+    const id = this.options?.asrProfileId?.trim() ?? ''
+    if (!id) {
+      const loadActive = this.dependencies.loadActiveAsrProfile
+      return loadActive ? await loadActive() : null
+    }
+    const load = this.dependencies.loadAsrProfile ?? loadAsrProfileById
+    const profile = await load(id)
+    if (!profile) throw new Error(t('systemAudio.asrProfileNotFound'))
+    const missing = describeAsrMissing(profile)
+    if (missing) throw new Error(t('systemAudio.asrProfileIncomplete', { reason: missing }))
+    return { ...profile }
+  }
+
+  /**
+   * Resolve the page's translation service once for this session. An explicit
+   * choice also changes the route to client translation; an empty id freezes the
+   * active runtime AI configuration but leaves the mode's route policy intact.
+   */
+  private async resolveAiConfigSnapshot(): Promise<RuntimeAiConfig | null> {
+    const id = this.options?.aiProfileId?.trim() ?? ''
+    if (!id) {
+      const loadRuntime = this.dependencies.loadRuntimeAiConfig ?? (() => null)
+      const config = await loadRuntime()
+      return config
+    }
+    const load = this.dependencies.loadAiProfile ?? loadAiProfileById
+    const profile = await load(id)
+    if (!profile) throw new Error(t('systemAudio.aiProfileNotFound'))
+    if (!isProfileComplete(profile)) throw new Error(t('systemAudio.aiProfileIncomplete'))
+    const { provider, apiUrl, apiKey, model, reasoningEffort, serviceTier } = profile
+    return {
+      provider,
+      apiUrl,
+      apiKey,
+      model,
+      reasoningEffort: reasoningEffort ?? '',
+      serviceTier: serviceTier ?? '',
+    }
+  }
+
+  async start(options: SystemAudioStartOptions): Promise<void> {
     if (this.snapshot.state !== 'idle') return
     this.options = { ...options, asrOnly: options.asrOnly ?? false }
+    // A new session must not inherit snapshots from the previous one.
+    this.asrProfileSnapshot = undefined
+    this.aiConfigSnapshot = undefined
     // A user start opens the optional transcript journal; pause, resume, and recovery keep it.
     this.freshStart = true
     await this.begin()
@@ -570,6 +651,31 @@ export class SystemAudioSession {
       if (generation !== this.generation) return
       const asrOnly = this.options!.asrOnly
       if (!reuseSnapshot) {
+        const provider = this.dependencies.getProvider()
+        const chosen = Boolean(this.options?.aiProfileId?.trim())
+        const serverAiSource = provider.mode === 'server' && !asrOnly && !chosen
+          ? this.startOptions?.serverAiSource ?? await readStoredServerAiSource()
+          : undefined
+        // A cloud profile only describes cloud recognition; Local and Server modes keep
+        // their own engine and must not fail because the cloud profile list is unavailable.
+        if (this.asrProfileSnapshot === undefined) {
+          this.asrProfileSnapshot = provider.mode === 'cloud_api'
+            ? await this.resolveAsrProfileSnapshot()
+            : null
+        }
+        const shouldLoadAi = !asrOnly && (
+          provider.mode !== 'server'
+          || chosen
+          || resolveAiPolishRoute({
+            workMode: 'server',
+            serverAiSource: serverAiSource ?? 'managed',
+            selectionAiChosen: false,
+          }) === 'client'
+        )
+        if (shouldLoadAi && this.aiConfigSnapshot === undefined) {
+          this.aiConfigSnapshot = await this.resolveAiConfigSnapshot()
+        }
+        if (generation !== this.generation) return
         const [presets, language, hotwords, maxSegmentSeconds, dual, liveRecognitionEnabled, deepgramLeadingContext, transcriptEnabled, transcriptDir] = await Promise.all([
           asrOnly ? Promise.resolve([]) : getPromptPresets(),
           getSystemAudioSourceLanguage(),
@@ -598,14 +704,23 @@ export class SystemAudioSession {
             this.journalSequence = 0
           }
         }
+        // Both provider snapshots belong to this session. Empty profile choices keep
+        // active-profile behavior, while Server mode still freezes its route input.
+        const frozenProviders = {
+          ...(this.asrProfileSnapshot ? { asrProfile: this.asrProfileSnapshot } : {}),
+          ...(serverAiSource !== undefined ? { serverAiSource } : {}),
+          ...(!asrOnly && this.aiConfigSnapshot
+            ? { subtitleAiConfig: this.aiConfigSnapshot, subtitleAiChosen: chosen }
+            : {}),
+        }
         if (asrOnly) {
-          this.startOptions = { systemPrompt: '', language, hotwords: [...hotwords], disableAi: true, aiMinDurationSec: 0, requireTranslation: false, disableStreaming: true, aiOutcomeLog: false }
+          this.startOptions = { systemPrompt: '', language, hotwords: [...hotwords], disableAi: true, aiMinDurationSec: 0, requireTranslation: false, disableStreaming: true, aiOutcomeLog: false, ...frozenProviders }
         } else {
           const targetLanguage = this.options!.targetLanguage
           if (!presets.some((preset) => preset.id === `${TRANSLATION_PRESET_PREFIX}${targetLanguage}`)) throw new Error(t('systemAudio.notReady'))
-          this.startOptions = { systemPrompt: buildSubtitlePrompt(subtitleLanguageName(targetLanguage)), language, hotwords: [...hotwords], disableAi: false, aiMinDurationSec: 0, requireTranslation: true, disableStreaming: true, aiOutcomeLog: false }
+          this.startOptions = { systemPrompt: buildSubtitlePrompt(subtitleLanguageName(targetLanguage)), language, hotwords: [...hotwords], disableAi: false, aiMinDurationSec: 0, requireTranslation: true, disableStreaming: true, aiOutcomeLog: false, ...frozenProviders }
         }
-        this.provider = this.dependencies.getProvider()
+        this.provider = provider
         this.localModelId = this.provider.mode === 'local' ? await getSetting<string>('localAsr.modelId') : ''
         this.liveRequested = liveRecognitionEnabled === true && typeof this.provider.openLive === 'function'
         this.liveSelected = false
@@ -623,7 +738,9 @@ export class SystemAudioSession {
       await provider.connect({
         onReady: (ready) => {
           if (generation !== this.generation) return
-          if (!ready.asr || (!asrOnly && provider.mode === 'server' && !ready.llm)) this.fail(t('systemAudio.notReady'))
+          if (!ready.asr || (!asrOnly && provider.mode === 'server' && !ready.llm && !this.usesClientTranslation())) {
+            this.fail(t('systemAudio.notReady'))
+          }
         },
         onASR: (result) => {
           if (generation !== this.generation || !this.activeJob || !this.activeCut) return
@@ -1286,10 +1403,13 @@ export class SystemAudioSession {
   private usesClientTranslation(): boolean {
     const provider = this.provider
     if (!provider) return false
+    // Only an explicitly chosen translation service changes the route; a frozen
+    // snapshot of the active provider leaves managed Server-mode AI managed.
+    if (this.startOptions?.subtitleAiChosen) return true
     if (provider.mode !== 'server') return true
     return resolveAiPolishRoute({
       workMode: 'server',
-      serverAiSource: getRuntimeServerAiSource(),
+      serverAiSource: this.startOptions?.serverAiSource ?? getRuntimeServerAiSource(),
       selectionAiChosen: false,
     }) === 'client'
   }
@@ -1622,6 +1742,10 @@ export class SystemAudioSession {
       this.liveSessionId = null
       this.liveAccumulator = null
       this.liveDiscontinuityWarning = ''
+      // The session is over: drop the frozen credentials with it.
+      this.asrProfileSnapshot = undefined
+      this.aiConfigSnapshot = undefined
+      this.startOptions = null
       this.publish({ state: 'idle', ...NO_CAPTION, liveRecognition: false, error: '', warning: '' })
     } catch (error) {
       this.publish({ state: 'error', error: `${t('systemAudio.cleanupFailed')}: ${String(error)}`, warning: this.currentWarning() })
@@ -1634,6 +1758,10 @@ export const systemAudioSession = new SystemAudioSession({
   acquire: acquireSystemAudio,
   release: releaseSystemAudio,
   getProvider,
+  loadAsrProfile: loadAsrProfileById,
+  loadActiveAsrProfile,
+  loadAiProfile: loadAiProfileById,
+  loadRuntimeAiConfig,
   assertLocalAdmission: assertLocalSystemAudioAdmission,
   overlay: {
     present: presentSubtitleOverlay,

@@ -248,6 +248,20 @@ export function loadActiveAsrProfile(): Promise<AsrProfile | null> {
   })
 }
 
+/**
+ * Load one detached copy of a saved profile by id. Computer subtitles freeze the
+ * user's per-page choice into the session, so edits or deletion in Voice engine
+ * cannot change a running session.
+ */
+export function loadAsrProfileById(id: string): Promise<AsrProfile | null> {
+  return enqueueProfileRead(async () => {
+    if (!id) return null
+    const state = await loadAsrProfilesUnlocked()
+    const profile = state.profiles.find((item) => item.id === id)
+    return profile ? { ...profile } : null
+  })
+}
+
 async function saveAsrProfilesUnlocked(state: AsrProfileState): Promise<AsrProfileState> {
   const active = resolveActiveAsrProfile(state.profiles, state.activeId)
   try {

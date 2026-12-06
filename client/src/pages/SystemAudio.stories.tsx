@@ -24,6 +24,38 @@ const asrProfile = {
   deepgramKeytermsEnabled: false,
 }
 
+const secondAsrProfile = {
+  ...asrProfile,
+  id: 'storybook-doubao',
+  provider: 'doubao_v2',
+  model: 'Doubao-Seed-ASR-2.0',
+  apiKey: 'storybook-doubao-key',
+}
+
+const incompleteAsrProfile = {
+  ...asrProfile,
+  id: 'storybook-incomplete-deepgram',
+  apiKey: '',
+}
+
+const aiProfile = {
+  id: 'storybook-openai',
+  provider: 'openai',
+  apiUrl: 'https://api.openai.com/v1',
+  apiKey: 'storybook-openai-key',
+  model: 'gpt-4o-mini',
+  check: { ok: true, at: 1_700_000_000_000, latencyMs: 180 },
+}
+
+const secondAiProfile = {
+  id: 'storybook-openrouter',
+  provider: 'openrouter',
+  apiUrl: 'https://openrouter.ai/api/v1',
+  apiKey: 'storybook-openrouter-key',
+  model: 'anthropic/claude-3.5-sonnet',
+  check: { ok: true, at: 1_700_000_000_000, latencyMs: 210 },
+}
+
 const settings = {
   'systemAudio.deviceId': 'storybook-output',
   'systemAudio.sourceLanguage': 'en',
@@ -40,6 +72,9 @@ const settings = {
   'ai.builtinPromptLanguage': 'en',
   'cloudAsr.profiles': [asrProfile],
   'cloudAsr.activeProfileId': 'storybook-deepgram',
+  'cloudAi.profiles': [aiProfile],
+  'cloudAi.activeProfileId': aiProfile.id,
+  'cloudAi.profilesMigrated': true,
   'cloudAsr.autoCreatedProviders': [],
   'cloudAsr.omniSystemPrompt': '',
   'cloudAsr.doubao.console': 'new',
@@ -154,6 +189,55 @@ export const IdleConfigured: Story = {
       commands: commands(),
       settings,
     },
+  },
+}
+
+export const ProviderPickers: Story = {
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: commands(),
+      settings: {
+        ...settings,
+        'cloudAsr.profiles': [asrProfile, secondAsrProfile],
+        'cloudAsr.activeProfileId': asrProfile.id,
+        'cloudAi.profiles': [aiProfile, secondAiProfile],
+        'cloudAi.activeProfileId': aiProfile.id,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const body = bodyOf(canvasElement)
+    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    await userEvent.click(asr)
+    await userEvent.click(await body.findByRole('button', { name: /Doubao ASR/ }))
+    await waitFor(() => expect(asr).toHaveTextContent(/Doubao ASR/))
+
+    const ai = await canvas.findByRole('button', { name: /^translation service$/i })
+    await userEvent.click(ai)
+    await userEvent.click(await body.findByRole('button', { name: /claude-3\.5-sonnet/i }))
+    await waitFor(() => expect(ai).toHaveTextContent(/claude-3\.5-sonnet/i))
+  },
+}
+
+export const IncompleteSavedRecognitionProfile: Story = {
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: commands(),
+      settings: {
+        ...settings,
+        'systemAudio.asrProfileId': incompleteAsrProfile.id,
+        'cloudAsr.profiles': [asrProfile, incompleteAsrProfile],
+        'cloudAsr.activeProfileId': asrProfile.id,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText('This recognition service is incomplete: no API key yet.')).toBeVisible()
+    await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
   },
 }
 

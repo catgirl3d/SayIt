@@ -103,6 +103,9 @@ export const DEFAULTS: Record<string, unknown> = {
   'systemAudio.deepgramLeadingContext': false, // Experimental: Deepgram batch pieces also carry the last second of the previous piece
   'systemAudio.transcriptEnabled': false,
   'systemAudio.transcriptDir': '', // Empty = the default Documents/SayIt/Subtitles folder, resolved by the backend
+  // Empty = follow the active Voice engine profile / AI service, as before these per-page choices existed.
+  'systemAudio.asrProfileId': '',
+  'systemAudio.aiProfileId': '',
   // systemAudio.targetLanguage intentionally has no static default: it follows the interface locale (see SystemAudio.tsx).
 
   // ── Text insertion ──

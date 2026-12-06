@@ -225,7 +225,11 @@ export class CloudAPIProvider implements TranscriptionProvider {
     if (this.activeRunId !== 0) this.cancel()
 
     const runOpts = this.snapshotStartOptions(opts)
-    const profileSnapshot = loadActiveAsrProfile()
+    // A computer-subtitles session freezes its ASR profile; every other caller keeps
+    // resolving the active profile per run, exactly as before.
+    const profileSnapshot = runOpts.asrProfile
+      ? Promise.resolve({ ...runOpts.asrProfile })
+      : loadActiveAsrProfile()
     this.pcmBuffers = []
     this.sessionActive = true
     this.activeRunId = runOpts.runId
@@ -478,7 +482,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.liveOwner = owner
 
     try {
-      const loadedProfile = await loadActiveAsrProfile()
+      const loadedProfile = startOptions.asrProfile ?? await loadActiveAsrProfile()
       if (!this.isLiveOwnerCurrent(owner)) return null
       if (!loadedProfile || !isLiveRecognitionProvider(loadedProfile.provider)) {
         await this.closeLiveOwner(owner)

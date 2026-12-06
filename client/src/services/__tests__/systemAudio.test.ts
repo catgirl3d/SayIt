@@ -26,6 +26,7 @@ import { SystemAudioSession } from '../systemAudio'
 import { LocalProvider } from '../transcription/LocalProvider'
 import { CloudAPIProvider } from '../transcription/CloudAPIProvider'
 import { ServerProvider } from '../transcription/ServerProvider'
+import { setRuntimeServerAiSource } from '../transcription/serverAiSource'
 import { addRuntimeEvent } from '../debugLog'
 import { DEEPGRAM_KEYTERM_LIMIT } from '../transcription/types'
 import { setBackendBaseUrl } from '../runtimeConfig'
@@ -308,6 +309,7 @@ beforeEach(async () => {
   // A configured local-mode user has an explicit model selection; this must match the
   // downloaded-model list below so readiness never depends on the catalog default.
   native.settings.set('localAsr.modelId', 'sensevoice-small-gguf')
+  setRuntimeServerAiSource('managed')
   native.listeners.clear()
   sourceCaptureEndUnixUs = Date.now() * 1_000
   sourceClockOffsetUs = 0
@@ -350,6 +352,256 @@ afterEach(async () => {
 })
 
 describe('system audio subtitle session', () => {
+  const frozenAsrProfile = {
+    id: 'frozen-asr',
+    provider: 'openai_transcribe',
+    apiKey: 'frozen-asr-key',
+    appId: '',
+    console: 'new' as const,
+    otherKey: '',
+    workspaceId: '',
+    model: 'gpt-transcribe',
+    omniPrompt: '',
+  }
+  const frozenAiProfile = {
+    id: 'frozen-ai',
+    provider: 'openai',
+    apiUrl: 'https://api.openai.com/v1',
+    apiKey: 'frozen-ai-key',
+    model: 'gpt-4o-mini',
+  }
+
+  it('freezes chosen provider snapshots for the session and reuses them after resume', async () => {
+    const loadAsrProfile = vi.fn(async () => frozenAsrProfile)
+    const loadAiProfile = vi.fn(async () => frozenAiProfile)
+    const provider: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+    const start = vi.spyOn(provider, 'start')
+    session = new SystemAudioSession({
+      getProvider: () => provider,
+      acquire: async () => { leased = true },
+      release: async () => { leased = false },
+      loadAsrProfile,
+      loadAiProfile,
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru', asrProfileId: frozenAsrProfile.id, aiProfileId: frozenAiProfile.id })
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(start.mock.calls[0]?.[0]).toMatchObject({
+      asrProfile: frozenAsrProfile,
+      subtitleAiConfig: {
+        provider: frozenAiProfile.provider,
+        apiUrl: frozenAiProfile.apiUrl,
+        apiKey: frozenAiProfile.apiKey,
+        model: frozenAiProfile.model,
+      },
+      subtitleAiChosen: true,
+    })
+    expect(loadAsrProfile).toHaveBeenCalledTimes(1)
+    expect(loadAiProfile).toHaveBeenCalledTimes(1)
+
+    await session.pause()
+    await session.resume()
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(loadAsrProfile).toHaveBeenCalledTimes(1)
+    expect(loadAiProfile).toHaveBeenCalledTimes(1)
+    expect(start.mock.calls[start.mock.calls.length - 1]?.[0]).toMatchObject({
+      asrProfile: frozenAsrProfile,
+      subtitleAiConfig: expect.objectContaining({ apiKey: frozenAiProfile.apiKey }),
+      subtitleAiChosen: true,
+    })
+  })
+
+  it('freezes the active services when the page follows them', async () => {
+    const runtimeAi = {
+      provider: 'ollama',
+      apiUrl: 'http://127.0.0.1:11434',
+      apiKey: '',
+      model: 'translator',
+      reasoningEffort: '',
+      serviceTier: '',
+    }
+    const loadActiveAsrProfile = vi.fn(async () => frozenAsrProfile)
+    const loadRuntimeAiConfig = vi.fn(async () => runtimeAi)
+    const provider: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+    const start = vi.spyOn(provider, 'start')
+    session = new SystemAudioSession({
+      getProvider: () => provider,
+      acquire: async () => { leased = true },
+      release: async () => { leased = false },
+      loadActiveAsrProfile,
+      loadRuntimeAiConfig,
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru' })
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(start.mock.calls[0]?.[0]).toMatchObject({
+      asrProfile: frozenAsrProfile,
+      subtitleAiConfig: runtimeAi,
+      subtitleAiChosen: false,
+    })
+    expect(loadActiveAsrProfile).toHaveBeenCalledTimes(1)
+    expect(loadRuntimeAiConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not load client AI for a managed Server follow and reuses its frozen source after resume', async () => {
+    native.settings.set('server.aiSource', 'managed')
+    const loadRuntimeAiConfig = vi.fn(async () => {
+      throw new Error('managed Server follow must not load client AI')
+    })
+    const provider: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'server' }
+    const start = vi.spyOn(provider, 'start')
+    setRuntimeServerAiSource('managed')
+    session = new SystemAudioSession({
+      getProvider: () => provider,
+      acquire: async () => { leased = true },
+      release: async () => { leased = false },
+      loadRuntimeAiConfig,
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru' })
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(loadRuntimeAiConfig).not.toHaveBeenCalled()
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ serverAiSource: 'managed' })
+    expect(start.mock.calls[0]?.[0]).not.toHaveProperty('subtitleAiConfig')
+    expect(start.mock.calls[0]?.[0]).not.toHaveProperty('subtitleAiChosen')
+
+    setRuntimeServerAiSource('custom')
+    await session.pause()
+    await session.resume()
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(start.mock.calls.length).toBeGreaterThan(1)
+    expect(loadRuntimeAiConfig).not.toHaveBeenCalled()
+    expect(start.mock.calls[start.mock.calls.length - 1]?.[0]).toMatchObject({ serverAiSource: 'managed' })
+    expect(start.mock.calls[start.mock.calls.length - 1]?.[0]).not.toHaveProperty('subtitleAiConfig')
+    expect(start.mock.calls[start.mock.calls.length - 1]?.[0]).not.toHaveProperty('subtitleAiChosen')
+  })
+
+  it('freezes a client-route Server follow and reuses its config after resume', async () => {
+    native.settings.set('server.aiSource', 'custom')
+    const runtimeAi = {
+      provider: 'ollama',
+      apiUrl: 'http://127.0.0.1:11434',
+      apiKey: '',
+      model: 'translator',
+      reasoningEffort: '',
+      serviceTier: '',
+    }
+    const loadRuntimeAiConfig = vi.fn(async () => runtimeAi)
+    const provider: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'server' }
+    const start = vi.spyOn(provider, 'start')
+    setRuntimeServerAiSource('custom')
+    session = new SystemAudioSession({
+      getProvider: () => provider,
+      acquire: async () => { leased = true },
+      release: async () => { leased = false },
+      loadRuntimeAiConfig,
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru' })
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(loadRuntimeAiConfig).toHaveBeenCalledTimes(1)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({
+      serverAiSource: 'custom',
+      subtitleAiConfig: runtimeAi,
+      subtitleAiChosen: false,
+    })
+
+    setRuntimeServerAiSource('managed')
+    await session.pause()
+    await session.resume()
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(loadRuntimeAiConfig).toHaveBeenCalledTimes(1)
+    expect(start.mock.calls[start.mock.calls.length - 1]?.[0]).toMatchObject({
+      serverAiSource: 'custom',
+      subtitleAiConfig: runtimeAi,
+      subtitleAiChosen: false,
+    })
+  })
+
+  it('uses the persisted custom Server AI source on a cold start before provider connect', async () => {
+    native.settings.set('server.aiSource', 'custom')
+    setRuntimeServerAiSource('managed')
+    const runtimeAi = {
+      provider: 'ollama',
+      apiUrl: 'http://127.0.0.1:11434',
+      apiKey: '',
+      model: 'translator',
+      reasoningEffort: '',
+      serviceTier: '',
+    }
+    const loadRuntimeAiConfig = vi.fn(async () => runtimeAi)
+    const provider: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'server' }
+    const start = vi.spyOn(provider, 'start')
+    session = new SystemAudioSession({
+      getProvider: () => provider,
+      acquire: async () => { leased = true },
+      release: async () => { leased = false },
+      loadRuntimeAiConfig,
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru' })
+    frames(20, 0.9)
+    frames(15, 0)
+    await settle()
+
+    expect(loadRuntimeAiConfig).toHaveBeenCalledTimes(1)
+    expect(start.mock.calls[0]?.[0]?.serverAiSource).toBe('custom')
+    expect(start.mock.calls[0]?.[0]?.serverAiSource).not.toBe('managed')
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ subtitleAiConfig: runtimeAi, subtitleAiChosen: false })
+  })
+
+  it('passes the frozen recognition profile to the live stream', async () => {
+    native.settings.set('systemAudio.liveRecognitionEnabled', true)
+    const harness = createLiveProviderHarness()
+    const loadAsrProfile = vi.fn(async () => frozenAsrProfile)
+    const loadAiProfile = vi.fn(async () => frozenAiProfile)
+    session = new SystemAudioSession({
+      getProvider: () => harness.provider,
+      acquire: async () => { leased = true },
+      release: async () => { leased = false },
+      loadAsrProfile,
+      loadAiProfile,
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru', asrProfileId: frozenAsrProfile.id, aiProfileId: frozenAiProfile.id })
+
+    expect(harness.provider.openLive).toHaveBeenCalledWith(
+      expect.objectContaining({
+        asrProfile: frozenAsrProfile,
+        subtitleAiConfig: expect.objectContaining({ apiKey: frozenAiProfile.apiKey }),
+        subtitleAiChosen: true,
+      }),
+      expect.anything(),
+    )
+  })
+
   it('runs recognition-only without a translation preset and publishes raw ASR before the run finishes', async () => {
     const trace = enablePipelineDebug()
     const presetLookup = vi.spyOn(await import('../store'), 'getPromptPresets').mockResolvedValue([])
@@ -2455,6 +2707,7 @@ describe('system audio subtitle session', () => {
 
   it('splits translation into the client lane for a custom-AI server', async () => {
     native.settings.set('server.aiSource', 'custom')
+    setRuntimeServerAiSource('custom')
     const messages: Array<Record<string, unknown>> = []
     const sockets: ServerSocket[] = []
     class ServerSocket {

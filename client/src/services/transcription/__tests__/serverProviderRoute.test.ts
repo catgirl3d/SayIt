@@ -127,6 +127,20 @@ describe('ServerProvider AI route snapshots', () => {
     expect(callbacks.onDone).toHaveBeenCalledTimes(1)
   })
 
+  it('uses the frozen server AI source instead of the current runtime source', async () => {
+    mocks.runtimeSource = 'managed'
+    const provider = new ServerProvider()
+    await provider.connect({})
+
+    expect(provider.start({ ...startOptions, serverAiSource: 'custom' })).toBe(true)
+
+    expect(mocks.sendStart).toHaveBeenCalledWith(expect.objectContaining({
+      disableAi: true,
+      serverAiSource: undefined,
+    }))
+    expect(provider.runAiExpected()).toBe(true)
+  })
+
   it('reads the runtime source live when deciding text-context support', () => {
     const provider = new ServerProvider()
     mocks.runtimeSource = 'custom'
@@ -194,6 +208,84 @@ describe('ServerProvider AI route snapshots', () => {
 
     expect(provider.start(startOptions)).toBe(true)
     expect(provider.runAiExpected()).toBe(true)
+  })
+
+  it('routes an explicit subtitle translation service through the client and keeps its key off the wire', async () => {
+    const provider = new ServerProvider()
+    await provider.connect({})
+
+    expect(provider.start({
+      ...startOptions,
+      serverAiSource: 'managed',
+      subtitleAiChosen: true,
+      subtitleAiConfig: {
+        provider: 'openai',
+        apiUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-subtitle',
+        model: 'gpt-4o-mini',
+        reasoningEffort: '',
+        serviceTier: '',
+      },
+      asrProfile: {
+        id: 'asr-subtitle',
+        provider: 'deepgram',
+        model: 'nova-3',
+        apiKey: 'sk-asr',
+        appId: '',
+        console: 'new',
+        otherKey: '',
+        workspaceId: '',
+        omniPrompt: '',
+      },
+    })).toBe(true)
+
+    expect(mocks.sendStart).toHaveBeenCalledWith(expect.objectContaining({
+      disableAi: true,
+      serverAiSource: undefined,
+      asrProfile: undefined,
+      subtitleAiConfig: undefined,
+      subtitleAiChosen: undefined,
+    }))
+    expect(provider.runAiExpected()).toBe(true)
+  })
+
+  it('strips frozen subtitle credentials from the managed server wire branch', async () => {
+    mocks.runtimeSource = 'custom'
+    const provider = new ServerProvider()
+    await provider.connect({})
+
+    expect(provider.start({
+      ...startOptions,
+      serverAiSource: 'managed',
+      subtitleAiChosen: false,
+      subtitleAiConfig: {
+        provider: 'openai',
+        apiUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-subtitle',
+        model: 'gpt-4o-mini',
+        reasoningEffort: '',
+        serviceTier: '',
+      },
+      asrProfile: {
+        id: 'asr-managed',
+        provider: 'deepgram',
+        model: 'nova-3',
+        apiKey: 'sk-asr',
+        appId: '',
+        console: 'new',
+        otherKey: '',
+        workspaceId: '',
+        omniPrompt: '',
+      },
+    })).toBe(true)
+
+    expect(mocks.sendStart).toHaveBeenCalledWith(expect.objectContaining({
+      serverAiSource: undefined,
+      asrProfile: undefined,
+      subtitleAiConfig: undefined,
+      subtitleAiChosen: undefined,
+    }))
+    expect(mocks.sendStart.mock.calls[0]?.[0]).not.toHaveProperty('disableAi')
   })
 
   it('expects AI for a selection-edit client route even when the server reports llm=false', async () => {
