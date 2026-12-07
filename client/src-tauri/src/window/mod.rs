@@ -9,7 +9,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use crate::context::{MonitorBounds, capture_foreground_monitor};
 use crate::logging::write_log_line;
 
-const OVERLAY_DEFAULT_BASE_WIDTH: f64 = 360.0;
+/// Prewarm width only: matches OVERLAY_WINDOW_WIDTH in client/src/services/recorder/OverlayService.ts.
+/// The frontend sends baseWidth with every payload, so this sizes the window only before the first one.
+const OVERLAY_DEFAULT_BASE_WIDTH: f64 = 600.0;
 /// The overlay is transparent and bottom-anchored, so resizing it while it is visible makes
 /// WebView2 present one frame of the old picture at the new origin and the content jumps up
 /// or sideways. One height that fits every dictation state (bubble, mic hint and pill) keeps

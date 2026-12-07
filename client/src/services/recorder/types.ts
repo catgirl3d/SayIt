@@ -33,13 +33,13 @@ export type OverlayWidthPreset = (typeof OVERLAY_WIDTH_PRESET_VALUES)[number]
 
 export interface OverlayWidthConfig {
   barCount: number
-  windowWidth: number
+  pillWidth: number
 }
 
 export const OVERLAY_WIDTH_PRESETS: Record<OverlayWidthPreset, OverlayWidthConfig> = {
-  short: { barCount: 12, windowWidth: 200 },
-  medium: { barCount: 18, windowWidth: 280 },
-  long: { barCount: 24, windowWidth: 360 },
+  short: { barCount: 12, pillWidth: 192 },
+  medium: { barCount: 18, pillWidth: 272 },
+  long: { barCount: 24, pillWidth: 352 },
 }
 
 export function isOverlayWidthPreset(value: unknown): value is OverlayWidthPreset {
@@ -66,8 +66,8 @@ export interface OverlayCommonPayload {
   /** Fixed width of the transparent overlay window; the visible pill is narrower. */
   baseWidth?: number
   /**
-   * Visible width cap for the recording pill: the preset window width minus the window's 8px
-   * side margin. Applied only while recording (waiting or listening); notices use the frame.
+   * Visible width cap for the recording pill: the preset pill width. Applied only while
+   * recording (waiting or listening); notices use the frame.
    */
   recordingWidth?: number
   barCount?: number
