@@ -382,6 +382,22 @@ mod tests {
     }
 
     #[test]
+    fn usb_hardware_id_in_the_browser_label_is_ignored_when_matching() {
+        let devices = endpoints(&[
+            ("id-hda", "Microphone (High Definition Audio Device)"),
+            ("id-hyperx", "Microphone (HyperX Cloud III)"),
+        ]);
+
+        assert_eq!(
+            select_endpoint(
+                &devices,
+                "Default - Microphone (HyperX Cloud III) (03f0:089d)"
+            ),
+            Some("id-hyperx".to_string())
+        );
+    }
+
+    #[test]
     fn no_matching_name_returns_none() {
         let devices = endpoints(&[("id-usb", "USB Studio Microphone")]);
 
@@ -393,6 +409,16 @@ mod tests {
         let devices = endpoints(&[("id-one", "USB Microphone"), ("id-two", "USB Microphone")]);
 
         assert_eq!(select_endpoint(&devices, "USB Microphone"), None);
+    }
+
+    #[test]
+    fn duplicate_names_stay_unresolved_with_a_usb_hardware_id() {
+        let devices = endpoints(&[("id-one", "USB Microphone"), ("id-two", "USB Microphone")]);
+
+        assert_eq!(
+            select_endpoint(&devices, "USB Microphone (1234:abcd)"),
+            None
+        );
     }
 
     #[test]

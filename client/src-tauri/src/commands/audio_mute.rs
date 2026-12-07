@@ -154,9 +154,36 @@ pub fn restore_system_output() -> Result<bool, String> {
 // 麦克风静音状态查询
 // ─────────────────────────────────────────────────────────────────────────
 
-/// Browsers prefix default device names with Default/Communications; Windows endpoint
-/// friendly names do not. Normalize the name only to locate the endpoint this run opened;
-/// the result does not take part in the muted/not-muted decision.
+/// Chromium appends the USB hardware ID, e.g. ` (03f0:089d)`, to the labels of USB
+/// microphones; Windows endpoint friendly names do not carry it. Only an exact
+/// `(vvvv:pppp)` tail (four hex digits, a colon, four hex digits) is removed, so a
+/// regular parenthesized device name stays intact.
+fn strip_usb_hardware_id(name: &str) -> &str {
+    let name = name.trim_end();
+    let Some(open) = name.rfind('(') else {
+        return name;
+    };
+    let Some(inner) = name[open + 1..].strip_suffix(')') else {
+        return name;
+    };
+    let id = inner.as_bytes();
+    let is_vendor_product_id = id.len() == 9
+        && id[4] == b':'
+        && id[..4]
+            .iter()
+            .chain(&id[5..])
+            .all(|byte| byte.is_ascii_hexdigit());
+    if is_vendor_product_id {
+        name[..open].trim_end()
+    } else {
+        name
+    }
+}
+
+/// Browsers prefix default device names with Default/Communications and append the USB
+/// hardware ID to USB microphones; Windows endpoint friendly names carry neither. Normalize
+/// the name only to locate the endpoint this run opened; the result does not take part in
+/// the muted/not-muted decision.
 pub(crate) fn normalize_mic_label(label: &str) -> String {
     let trimmed = label.trim();
     let lower = trimmed.to_lowercase();
@@ -172,7 +199,7 @@ pub(crate) fn normalize_mic_label(label: &str) -> String {
         })
         .unwrap_or(trimmed);
 
-    without_route_prefix
+    strip_usb_hardware_id(without_route_prefix)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -508,6 +535,31 @@ mod tests {
     #[test]
     fn ordinary_device_name_is_preserved_for_matching() {
         assert_eq!(normalize_mic_label("  Studio   Mic  "), "studio mic");
+        assert_eq!(
+            normalize_mic_label("Microphone (High Definition Audio Device)"),
+            "microphone (high definition audio device)"
+        );
+    }
+
+    #[test]
+    fn usb_hardware_id_suffix_does_not_change_endpoint_identity() {
+        assert_eq!(
+            normalize_mic_label("Default - Microphone (HyperX Cloud III) (03f0:089d)"),
+            normalize_mic_label("Microphone (HyperX Cloud III)")
+        );
+        assert_eq!(
+            normalize_mic_label("Microphone (HyperX Cloud III) (03F0:089D)"),
+            "microphone (hyperx cloud iii)"
+        );
+    }
+
+    #[test]
+    fn tail_that_is_not_a_usb_hardware_id_is_kept() {
+        assert_eq!(normalize_mic_label("USB Mic (ab:12)"), "usb mic (ab:12)");
+        assert_eq!(
+            normalize_mic_label("USB Mic (03f0:089z)"),
+            "usb mic (03f0:089z)"
+        );
     }
 
     #[cfg(windows)]
