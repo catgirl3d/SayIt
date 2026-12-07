@@ -30,9 +30,6 @@ client/src-tauri/transcribe-libs/
 client/src-tauri/resources/ffmpeg/*
 !client/src-tauri/resources/ffmpeg/README.md
 
-# ── Kiro IDE ──
-.kiro/
-
 # ── Node ──
 node_modules/
 
@@ -55,7 +52,6 @@ __pycache__/
 Thumbs.db
 
 # ── IDE ──
-.vscode/
 .idea/
 
 # ── Tauri dev artifacts ──

@@ -1,0 +1,93 @@
+{
+  "actionButtons": {
+    "commands": [
+      {
+        "name": "DEV (TAURI)",
+        "color": "#b3e5fc",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Tauri Dev"]
+      },
+      {
+        "name": "DEV (WEB)",
+        "color": "#e0f7fa",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Frontend Dev"]
+      },
+      {
+        "name": "BUILD",
+        "color": "#fff59d",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Frontend Build"]
+      },
+      {
+        "name": "BUILD EXE",
+        "color": "#ffe082",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Tauri Build"]
+      },
+      {
+        "name": "NO-BUNDLE EXE",
+        "color": "#ffecb3",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Tauri Build (No Bundle)"]
+      },
+      {
+        "name": "TEST (FE)",
+        "color": "#c8e6c9",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Frontend Test"]
+      },
+      {
+        "name": "TEST (RUST)",
+        "color": "#b2ebd9",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Rust Test"]
+      },
+      {
+        "name": "LINT",
+        "color": "#e1bee7",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Frontend Lint"]
+      },
+      {
+        "name": "STORYBOOK",
+        "color": "#d1c4e9",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Storybook Dev"]
+      },
+      {
+        "name": "DIFF",
+        "color": "white",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Generate Staged Diff"]
+      },
+      {
+        "name": "FORCE PUSH",
+        "color": "#ffab91",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["Git: Force Push with Lease"]
+      },
+      {
+        "name": "SOFT RESET",
+        "color": "#cfd8dc",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["Git: Custom Soft Reset"]
+      }
+    ],
+    "defaultColor": "white",
+    "reloadButton": "↻",
+    "loadNpmCommands": false
+  }
+}

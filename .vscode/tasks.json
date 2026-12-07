@@ -1,0 +1,275 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "SayIt: Tauri Dev",
+      "type": "shell",
+      "command": "npm run tauri dev",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Dev",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Build",
+      "type": "shell",
+      "command": "npm run build",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Tauri Build",
+      "type": "shell",
+      "command": "npm run tauri build -- --bundles nsis --target x86_64-pc-windows-msvc",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Tauri Build (No Bundle)",
+      "type": "shell",
+      "command": "npm run tauri build -- --no-bundle --target x86_64-pc-windows-msvc",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Preview",
+      "type": "shell",
+      "command": "npm run preview",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Test",
+      "type": "shell",
+      "command": "npm test",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Test Watch",
+      "type": "shell",
+      "command": "npm run test:watch",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Lint",
+      "type": "shell",
+      "command": "npm run lint",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Frontend Format",
+      "type": "shell",
+      "command": "npm run format",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Storybook Dev",
+      "type": "shell",
+      "command": "npm run storybook",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Storybook Build",
+      "type": "shell",
+      "command": "npm run storybook:build",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Storybook Typecheck",
+      "type": "shell",
+      "command": "npm run storybook:typecheck",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Check i18n",
+      "type": "shell",
+      "command": "npm run i18n:check",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Test Release Scripts",
+      "type": "shell",
+      "command": "npm run test:scripts",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Check Release Versions",
+      "type": "shell",
+      "command": "npm run check:release-versions",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Fetch FFmpeg Sidecar",
+      "type": "shell",
+      "command": "npm run ffmpeg:fetch",
+      "options": {
+        "cwd": "${workspaceFolder}/client"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Rust Test",
+      "type": "shell",
+      "command": "cargo test --locked",
+      "options": {
+        "cwd": "${workspaceFolder}/client/src-tauri"
+      },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Rust Format",
+      "type": "shell",
+      "command": "cargo fmt --all",
+      "options": {
+        "cwd": "${workspaceFolder}/client/src-tauri"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Rust Format Check",
+      "type": "shell",
+      "command": "cargo fmt --all --check",
+      "options": {
+        "cwd": "${workspaceFolder}/client/src-tauri"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Rust Clippy",
+      "type": "shell",
+      "command": "cargo clippy --locked --all-targets -- -D warnings",
+      "options": {
+        "cwd": "${workspaceFolder}/client/src-tauri"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Server Docker Up",
+      "type": "shell",
+      "command": "docker compose up -d --build",
+      "options": {
+        "cwd": "${workspaceFolder}/server"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Server Docker Down",
+      "type": "shell",
+      "command": "docker compose down",
+      "options": {
+        "cwd": "${workspaceFolder}/server"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Server Docker Logs",
+      "type": "shell",
+      "command": "docker compose logs -f",
+      "options": {
+        "cwd": "${workspaceFolder}/server"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Server Tests",
+      "type": "shell",
+      "command": "pytest tests",
+      "options": {
+        "cwd": "${workspaceFolder}/server/backend"
+      },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Server Lint (Ruff)",
+      "type": "shell",
+      "command": "ruff check .",
+      "options": {
+        "cwd": "${workspaceFolder}/server"
+      },
+      "group": "none",
+      "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Generate Staged Diff",
+      "type": "shell",
+      "command": "git diff --staged > staged_diff_output.txt",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "none",
+      "problemMatcher": []
+    }
+  ]
+}
