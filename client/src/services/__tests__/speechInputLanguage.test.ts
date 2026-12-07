@@ -6,13 +6,19 @@ vi.mock('@/services/bridge', () => ({
   storeSet: vi.fn(async (key: string, value: unknown) => { bridgeState.values.set(key, value) }),
 }))
 
-import { initSpeechInputLanguageMigration, normalizeSpeechInputLanguage } from '../speechInputLanguage'
+import {
+  applySpeechLanguageToPrompt,
+  getSpeechLanguageEnglishName,
+  initSpeechInputLanguageMigration,
+  normalizeSpeechInputLanguage,
+  SPEECH_INPUT_LANGUAGES,
+} from '../speechInputLanguage'
 
 describe('speech input language', () => {
   beforeEach(() => bridgeState.values.clear())
-  it('normalizes only the supported five values', () => {
-    for (const value of ['auto', 'ru', 'uk', 'en', 'zh']) expect(normalizeSpeechInputLanguage(value)).toBe(value)
-    for (const value of ['ja', 'ko', 'RU', '', undefined, null, {}, 1]) expect(normalizeSpeechInputLanguage(value)).toBe('auto')
+  it('normalizes only the supported six values', () => {
+    for (const value of ['auto', 'ru', 'uk', 'en', 'de', 'zh']) expect(normalizeSpeechInputLanguage(value)).toBe(value)
+    for (const value of ['ja', 'ko', 'RU', 'DE', '', undefined, null, {}, 1]) expect(normalizeSpeechInputLanguage(value)).toBe('auto')
   })
   it('migrates local and server legacy values and remains idempotent', async () => {
     bridgeState.values.set('workMode', 'local')
@@ -44,5 +50,18 @@ describe('speech input language', () => {
     bridgeState.values.set('server.language', 'uk')
     await initSpeechInputLanguageMigration()
     expect(bridgeState.values.get('speechInput.language')).toBe('en')
+  })
+
+  it('tells built-in cleanup presets that the dictation is German', () => {
+    const prompt = applySpeechLanguageToPrompt({ builtin: true, id: 'faithful' }, 'de')
+    expect(prompt).toContain('primarily in German')
+    expect(applySpeechLanguageToPrompt({ builtin: true, id: 'translate_en' }, 'de')).toBeNull()
+  })
+
+  it('has an English name for every explicit speech language', () => {
+    for (const language of SPEECH_INPUT_LANGUAGES) {
+      if (language === 'auto') continue
+      expect(getSpeechLanguageEnglishName(language), language).toBeTruthy()
+    }
   })
 })

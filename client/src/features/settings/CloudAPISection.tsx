@@ -32,6 +32,7 @@ import { cn } from '@/lib/utils'
 import { refreshModeStatus } from '@/stores/modeStatus'
 import { setEngineDraftDirty } from '@/stores/engineDraft'
 import { getCloudAsrSupportedLanguages } from '@/lib/asrModels'
+import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { describeProviderError } from '@/lib/errorMessages'
 import { doubaoKeyLabel } from '@/lib/cloudAsrCreds'
@@ -978,7 +979,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
         )}
         {activeProvider && supportedLanguages && speechLanguage !== 'auto' && !supportedLanguages.includes(speechLanguage) && (
           <p className="mt-3 text-xs text-muted-foreground">
-            {t('asr.lang.supportedOnly', { langs: supportedLanguages.map((lang) => t(`local.lang.${lang}` as 'local.lang.en')).join(t('common.listSeparator')) })}
+            {t('asr.lang.supportedOnly', { langs: supportedLanguages.map((lang) => t(LANGUAGE_LABELS[lang])).join(t('common.listSeparator')) })}
           </p>
         )}
         {activeProvider && !supportedLanguages && (

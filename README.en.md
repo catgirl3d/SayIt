@@ -19,7 +19,7 @@ Open-source voice typing for Windows. Press a shortcut and speak—SayIt transcr
 
 </div>
 
-**English, Ukrainian, Russian, and Chinese dictation:** built-in AI processing prompts are available in English and Ukrainian. Choose their instruction language separately in AI settings; on a fresh setup it starts out matching the UI language and changes only when you change it. Set the ASR recognition language independently and use a model that supports the language you speak.
+**English, Ukrainian, Russian, German, and Chinese dictation:** built-in AI processing prompts are available in English and Ukrainian. Choose their instruction language separately in AI settings; on a fresh setup it starts out matching the UI language and changes only when you change it. Set the ASR recognition language independently and use a model that supports the language you speak.
 
 ## Why SayIt?
 

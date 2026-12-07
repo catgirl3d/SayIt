@@ -3733,6 +3733,18 @@ mod tests {
         .await;
     }
 
+    /// German live check with the language pinned to `de`.
+    #[tokio::test]
+    #[ignore]
+    async fn deepgram_live_transcription_of_the_bundled_german_sample() {
+        run_live(
+            "test_de.wav",
+            serde_json::json!({ "language": "de" }),
+            "erkennung",
+        )
+        .await;
+    }
+
     /// Shared real-service helper: reads the key, posts the bundled clip through the
     /// real service, and asserts a keyword. `extra` becomes the provider config
     /// language payload; an empty object leaves the default multilingual mode.

@@ -40,9 +40,10 @@ pub(crate) struct Loaded {
     /// 要不要在 RunOptions 里请求 —— 对不支持的族请求会让库每次都打一条 WARN。
     supports_itn: bool,
     supports_pnc: bool,
-    /// 模型自报的语种码。加载时抄一份，因为**各族的码粒度不一样**，界面上的
-    /// `localAsr.language`（只有 auto/zh/en/ja/ko）不能直接透传，得按这份清单
-    /// 解析成模型真正认识的那个串。详见 `resolve_language`。
+    /// Language codes the loaded model reports, copied once at load time. Families
+    /// disagree on granularity, so the app's `speechInput.language` value cannot be
+    /// passed through unchanged: it is resolved against this list into the string the
+    /// model actually accepts. See `resolve_language`.
     languages: Vec<String>,
     session: Session,
 }
@@ -524,20 +525,24 @@ fn warmup(entry: &mut Loaded) -> u128 {
     t0.elapsed().as_millis()
 }
 
-/// 把界面上的语种设置解析成**当前模型真正接受的那个串**。
+/// Resolves the UI speech language into the exact string the loaded model accepts.
 ///
-/// 为什么不能直接透传：各族自报的语种码粒度不一样。SenseVoice / Fun-ASR /
-/// Qwen3-ASR 报的是裸码（`zh` / `en` / `ja`），而 parakeet 族的 nemotron-3.5 报的
-/// 是带地区的 locale（`en-US` / `en-GB` / `zh-CN` / `ja-JP` …）并且**只认带地区的
-/// 形式** —— 把 `en` 传给它会直接 `unsupported language (status 10)`，整次转写失败。
-/// 而 `localAsr.language` 的取值只有 `auto|zh|en|ja|ko`，永远给不出 `en-US`。
+/// Why it cannot be passed through: families report language codes at different
+/// granularity. SenseVoice / Fun-ASR / Qwen3-ASR report bare codes (`zh` / `en` /
+/// `ja`), while the parakeet family's nemotron-3.5 reports regional locales
+/// (`en-US` / `en-GB` / `zh-CN` / `ja-JP` …) and accepts **only the regional form** —
+/// passing `en` makes it fail with `unsupported language (status 10)` and the whole
+/// transcription errors out. The UI value is `speechInput.language` (`auto` / `ru` /
+/// `uk` / `en` / `de` / `zh`), which never supplies `en-US`.
 ///
-/// 三级降解：精确命中 → 同语言的第一个 locale → 放弃。
+/// Three-level fallback: exact match → the first locale for the same language → give up.
 ///
-/// 最后一级刻意回落到 `None`（自动检测）而不是把原串硬塞过去：模型压根没广告
-/// 这个语种时（比如给纯英文的 parakeet 选中文），让它自己判最多是结果不理想，
-/// 硬塞则是稳定报错。这一条也顺手修掉了老行为里的一个坑 —— Fun-ASR 只支持
-/// zh/en/ja，之前选「韩语」会把 `ko` 塞给它。
+/// The last level deliberately falls back to `None` (auto-detect) instead of forcing
+/// the original string through: when the model never advertises the language (for
+/// example Chinese on the English-only parakeet), letting the model detect is at worst
+/// an imperfect result, while forcing the string is a stable error. This also fixed an
+/// old pitfall: Fun-ASR supports only zh/en/ja, so choosing Korean used to push `ko`
+/// into it.
 fn resolve_language(requested: &str, supported: &[String]) -> Option<String> {
     if matches!(requested, "" | "auto") {
         return None;
@@ -1092,12 +1097,14 @@ mod tests {
         unload();
     }
 
-    /// Nemotron 3.5：本目录里第一个只认**带地区 locale** 的模型。
+    /// Nemotron 3.5: the first model in this catalog that accepts only **regional
+    /// locales**.
     ///
-    /// 这条测试的重点不是转写质量，而是 `language="en"` 不会炸 —— 界面上的
-    /// `localAsr.language` 只有 auto/zh/en/ja/ko，不经 `resolve_language` 映射成
-    /// `en-US` 就会得到 `unsupported language (status 10)`，用户选「英语」后
-    /// 每次口述都失败。断言"有输出"就足以证明映射生效了。
+    /// The point of this test is not transcription quality but that `language="en"`
+    /// does not fail: the UI supplies a bare code from `speechInput.language`, and
+    /// without `resolve_language` mapping it to `en-US` the engine returns
+    /// `unsupported language (status 10)`, so every dictation after choosing English
+    /// would fail. Asserting output is enough to prove the mapping works.
     #[test]
     fn nemotron_gguf_accepts_a_bare_language_code() {
         let id = "nemotron-asr-streaming-0.6b-gguf";
@@ -1228,6 +1235,7 @@ mod tests {
         assert_eq!(resolve_language("en", &langs).as_deref(), Some("en-US"));
         assert_eq!(resolve_language("zh", &langs).as_deref(), Some("zh-CN"));
         assert_eq!(resolve_language("ja", &langs).as_deref(), Some("ja-JP"));
+        assert_eq!(resolve_language("de", &langs).as_deref(), Some("de-DE"));
         assert_eq!(resolve_language("ko", &langs).as_deref(), Some("ko-KR"));
         // 大小写不该影响匹配
         assert_eq!(resolve_language("EN", &langs).as_deref(), Some("en-US"));

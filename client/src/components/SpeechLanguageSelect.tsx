@@ -16,6 +16,7 @@ export const LANGUAGE_LABELS: Record<SpeechInputLanguage, TranslationKey> = {
   ru: 'local.lang.ru',
   uk: 'local.lang.uk',
   en: 'local.lang.en',
+  de: 'local.lang.de',
   zh: 'local.lang.zh',
 }
 

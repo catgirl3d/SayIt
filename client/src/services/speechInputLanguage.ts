@@ -1,9 +1,9 @@
 import * as bridge from './bridge'
 import { getSetting, setSetting } from './store'
 
-export type SpeechInputLanguage = 'auto' | 'ru' | 'uk' | 'en' | 'zh'
+export const SPEECH_INPUT_LANGUAGES = ['auto', 'ru', 'uk', 'en', 'de', 'zh'] as const
 
-export const SPEECH_INPUT_LANGUAGES = ['auto', 'ru', 'uk', 'en', 'zh'] as const
+export type SpeechInputLanguage = (typeof SPEECH_INPUT_LANGUAGES)[number]
 
 export function isSpeechInputLanguage(value: unknown): value is SpeechInputLanguage {
   return typeof value === 'string' && (SPEECH_INPUT_LANGUAGES as readonly string[]).includes(value)
@@ -37,14 +37,18 @@ export async function initSpeechInputLanguageMigration(): Promise<void> {
   await bridge.storeSet('speechInput.language', normalizeSpeechInputLanguage(legacyLanguage))
 }
 
-export function getSpeechLanguageEnglishName(lang: SpeechInputLanguage): 'Russian' | 'Ukrainian' | 'English' | 'Chinese' | null {
-  switch (lang) {
-    case 'ru': return 'Russian'
-    case 'uk': return 'Ukrainian'
-    case 'en': return 'English'
-    case 'zh': return 'Chinese'
-    default: return null
-  }
+const SPEECH_LANGUAGE_ENGLISH_NAMES = {
+  ru: 'Russian',
+  uk: 'Ukrainian',
+  en: 'English',
+  de: 'German',
+  zh: 'Chinese',
+} as const satisfies Record<Exclude<SpeechInputLanguage, 'auto'>, string>
+
+export function getSpeechLanguageEnglishName(
+  lang: SpeechInputLanguage,
+): (typeof SPEECH_LANGUAGE_ENGLISH_NAMES)[keyof typeof SPEECH_LANGUAGE_ENGLISH_NAMES] | null {
+  return lang === 'auto' ? null : SPEECH_LANGUAGE_ENGLISH_NAMES[lang]
 }
 
 export function applySpeechLanguageToPrompt(

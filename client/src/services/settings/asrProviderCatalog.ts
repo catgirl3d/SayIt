@@ -227,8 +227,8 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     availability: 'mainland_china',
     get blurb() { return t('asrProvider.mimoBlurb') },
   },
-  // Deepgram: the first global provider with real live captions. All four SayIt
-  // languages (ru/uk/en/zh) are documented for Nova-3; mixed Russian-English
+  // Deepgram: the first global provider with real live captions. All five SayIt
+  // languages (ru/uk/en/de/zh) are documented for Nova-3; mixed Russian-English
   // speech uses its multilingual mode. Interim text is per-segment, so the
   // overlay shows committed segments plus the current one.
   {

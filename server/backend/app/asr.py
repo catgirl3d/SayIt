@@ -41,7 +41,13 @@ class ASREngine:
         self._engine_type = config.asr.engine  # "qwen3", "firered", or "gigaam"
         self._firered_backend = None
         self._gigaam_backend = None
-        self._lang_map = {"中文": "Chinese", "英文": "English", "日文": "Japanese", "ru": "Russian"}
+        self._lang_map = {
+            "中文": "Chinese",
+            "英文": "English",
+            "日文": "Japanese",
+            "ru": "Russian",
+            "de": "German",
+        }
         self._language = self._lang_map.get(config.asr.language, config.asr.language)
 
         if self._engine_type == "firered":
@@ -124,7 +130,15 @@ class ASREngine:
         low = language.strip().lower()
         if low in ("auto", ""):
             return None  # Qwen3-ASR auto-detect
-        lang_map = {"zh": "Chinese", "en": "English", "ru": "Russian", "uk": "Ukrainian", "中文": "Chinese", "英文": "English"}
+        lang_map = {
+            "zh": "Chinese",
+            "en": "English",
+            "ru": "Russian",
+            "uk": "Ukrainian",
+            "de": "German",
+            "中文": "Chinese",
+            "英文": "English",
+        }
         return lang_map.get(low, language)
 
     def get_hotwords(self) -> list[str]:

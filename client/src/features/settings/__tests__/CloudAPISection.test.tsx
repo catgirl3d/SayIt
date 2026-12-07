@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import CloudAPISection from '../CloudAPISection'
+import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import { emptyAsrProfile, findAsrProvider, gradeAsrLatency } from '@/services/settings/asrProviderCatalog'
 import { CHECK_FRESH_MS, formatLatency } from '@/services/settings/aiProviderCatalog'
 
@@ -58,6 +59,15 @@ describe('CloudAPISection persistence failures', () => {
     testAudioMocks.prepareTestPcm.mockReset()
     storeMocks.getSetting.mockImplementation(async (_key: string, fallback: unknown) => fallback)
     profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+  })
+
+  it('warns that MiMo supports only Chinese and English when German is selected', async () => {
+    render(<CloudAPISection speechLanguage="de" />)
+
+    const supportedOnly = t('asr.lang.supportedOnly', {
+      langs: [t(LANGUAGE_LABELS.zh), t(LANGUAGE_LABELS.en)].join(t('common.listSeparator')),
+    })
+    expect(await screen.findByText(supportedOnly)).toBeTruthy()
   })
 
   it('keeps the card and reports the failure when deletion cannot be saved', async () => {

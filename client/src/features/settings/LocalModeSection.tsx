@@ -36,6 +36,7 @@ import { modelSupportsSpeechLanguage, resolveBadgeLanguage } from '@/lib/asrMode
 import { getLocale, t } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
+import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import { localModelDisplayDescription, localModelDisplayName } from '@/i18n/displayNames'
 import { ModelLanguageBadge } from './ModelLanguageBadge'
 import { type ModelFilterTab, filterCatalogModels } from './modelFilter'
@@ -781,7 +782,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
               // Compatibility badge: selected speech language, or the interface
               // language when 'auto'. Informational only; it does not affect recognition.
               const langSupport = modelSupportsSpeechLanguage(model.languages, badgeLanguage)
-              const speechLangName = langSupport !== null ? t(`local.lang.${badgeLanguage}` as 'local.lang.ru') : ''
+              const speechLangName = langSupport !== null ? t(LANGUAGE_LABELS[badgeLanguage]) : ''
 
               return (
                 <div
