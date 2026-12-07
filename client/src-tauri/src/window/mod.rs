@@ -10,21 +10,14 @@ use crate::context::{MonitorBounds, capture_foreground_monitor};
 use crate::logging::write_log_line;
 
 const OVERLAY_DEFAULT_BASE_WIDTH: f64 = 360.0;
-const OVERLAY_BASE_HEIGHT: f64 = 56.0;
-const OVERLAY_FALLBACK_WIDTH: f64 = 520.0;
-const OVERLAY_FALLBACK_HEIGHT: f64 = 224.0;
-const OVERLAY_FAILURE_WIDTH: f64 = 480.0;
-const OVERLAY_FAILURE_HEIGHT: f64 = 176.0;
+/// The overlay is transparent and bottom-anchored, so resizing it while it is visible makes
+/// WebView2 present one frame of the old picture at the new origin and the content jumps up
+/// or sideways. One height that fits every dictation state (bubble, mic hint and pill) keeps
+/// the window at a single size for the whole show.
+const OVERLAY_BASE_HEIGHT: f64 = 244.0;
 const OVERLAY_SUBTITLE_WIDTH: f64 = 720.0;
 const OVERLAY_SUBTITLE_HEIGHT: f64 = 260.0;
 const OVERLAY_LIVE_SUBTITLE_HEIGHT: f64 = 400.0;
-// 流式实时显示：录音气泡 + 波形条堆叠，需要更宽更高的窗口
-const OVERLAY_STREAMING_WIDTH: f64 = 480.0;
-const OVERLAY_STREAMING_HEIGHT: f64 = 200.0;
-// 输入源状态条显示在胶囊上方；窗口仍锚定底部，因此只向上扩展。
-const OVERLAY_MIC_HINT_WIDTH: f64 = 480.0;
-const OVERLAY_MIC_HINT_HEIGHT: f64 = 104.0;
-const OVERLAY_STREAMING_MIC_HINT_HEIGHT: f64 = 244.0;
 const OVERLAY_SCREEN_MARGIN: f64 = 8.0;
 const ACK_FIRST_TIMEOUT_MS: u64 = 1_200;
 const ACK_SECOND_TIMEOUT_MS: u64 = 700;
@@ -45,38 +38,17 @@ fn now_ms() -> i64 {
 #[derive(Debug, Clone, PartialEq)]
 enum OverlayLayout {
     Base,
-    BaseWithMicHint,
-    Fallback,
-    Failure,
     Subtitles,
     LiveSubtitles,
-    /// 流式实时显示：气泡 + 波形，窗口更大且非交互
-    Streaming,
-    StreamingWithMicHint,
 }
 
 impl OverlayLayout {
-    /// Whether this layout receives pointer input; only card layouts are interactive.
-    fn is_interactive(&self) -> bool {
-        matches!(self, OverlayLayout::Fallback | OverlayLayout::Failure)
-    }
-
     /// The logical dimensions (width, height) expected by this layout.
     fn dimensions(&self, base_width: f64) -> (f64, f64) {
         match self {
             OverlayLayout::Base => (base_width, OVERLAY_BASE_HEIGHT),
-            OverlayLayout::BaseWithMicHint => (
-                base_width.max(OVERLAY_MIC_HINT_WIDTH),
-                OVERLAY_MIC_HINT_HEIGHT,
-            ),
-            OverlayLayout::Fallback => (OVERLAY_FALLBACK_WIDTH, OVERLAY_FALLBACK_HEIGHT),
-            OverlayLayout::Failure => (OVERLAY_FAILURE_WIDTH, OVERLAY_FAILURE_HEIGHT),
             OverlayLayout::Subtitles => (OVERLAY_SUBTITLE_WIDTH, OVERLAY_SUBTITLE_HEIGHT),
             OverlayLayout::LiveSubtitles => (OVERLAY_SUBTITLE_WIDTH, OVERLAY_LIVE_SUBTITLE_HEIGHT),
-            OverlayLayout::Streaming => (OVERLAY_STREAMING_WIDTH, OVERLAY_STREAMING_HEIGHT),
-            OverlayLayout::StreamingWithMicHint => {
-                (OVERLAY_STREAMING_WIDTH, OVERLAY_STREAMING_MIC_HINT_HEIGHT)
-            }
         }
     }
 }
@@ -233,6 +205,7 @@ impl WindowState {
             .as_ref()
             .and_then(|payload| payload.get("state"))
             .and_then(Value::as_str);
+        let was_interactive = current_state.is_some_and(state_is_interactive);
         let is_failure_update = data.get("state").and_then(Value::as_str) == Some("failure");
         let same_failure_card = is_failure_update
             && current_state == Some("failure")
@@ -252,12 +225,16 @@ impl WindowState {
 
         if let Some(overlay) = app.get_webview_window("overlay") {
             let layout = self.overlay_layout.lock().unwrap().clone();
-            // 仅在布局真正变化时才重设原生窗口几何，避免每帧 set_position/set_size 抖动。
+            // Touch the native window only when the layout or the interactivity changed, so
+            // per-frame updates do not repeat set_position/set_size/set_ignore_cursor_events.
             let changed = self.last_applied_layout.lock().unwrap().as_ref() != Some(&layout);
+            let interactive = self.overlay_is_interactive();
             if changed {
                 self.apply_native_layout(app, &overlay, &layout);
-                set_overlay_interactivity(&overlay, layout.is_interactive());
-                if layout.is_interactive() {
+            }
+            if changed || interactive != was_interactive {
+                set_overlay_interactivity(&overlay, interactive);
+                if interactive {
                     let _ = overlay.show();
                 }
             }
@@ -476,70 +453,17 @@ impl WindowState {
         }
 
         let state = data.get("state").and_then(Value::as_str);
-        // streaming 标志在录音开始时即为真（气泡从一开始就在，避免中途弹出+缩放）；
-        // 兼容旧逻辑：有 streamingText 也算。
-        let streaming_on = data
-            .get("streaming")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || data
-                .get("streamingText")
-                .and_then(Value::as_str)
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-        let mic_hint_on = data
-            .get("micSourceLabel")
-            .and_then(Value::as_str)
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        let candidate_layout = if state == Some("fallback") {
-            OverlayLayout::Fallback
-        } else if state == Some("failure") {
-            OverlayLayout::Failure
-        } else if state == Some("subtitles")
+        let layout = if state == Some("subtitles")
             && data.get("subtitleLiveRecognition").and_then(Value::as_bool) == Some(true)
         {
             OverlayLayout::LiveSubtitles
         } else if state == Some("subtitles") {
             OverlayLayout::Subtitles
-        } else if state == Some("listening") && streaming_on && mic_hint_on {
-            OverlayLayout::StreamingWithMicHint
-        } else if state == Some("listening") && streaming_on {
-            // 录音中开启了实时显示 → 放大窗口容纳气泡（整段录音保持该尺寸，中途不再缩放）
-            OverlayLayout::Streaming
-        } else if matches!(state, Some("listening") | Some("thinking")) && mic_hint_on {
-            OverlayLayout::BaseWithMicHint
         } else {
             OverlayLayout::Base
         };
 
-        let mut current_layout = self.overlay_layout.lock().unwrap();
-        let stable_visible_phase = matches!(
-            state,
-            Some("listening") | Some("thinking") | Some("toast") | Some("error")
-        );
-        let keep_expanded_bounds = stable_visible_phase
-            && matches!(
-                (&*current_layout, &candidate_layout),
-                (OverlayLayout::BaseWithMicHint, OverlayLayout::Base)
-                    | (
-                        OverlayLayout::StreamingWithMicHint,
-                        OverlayLayout::Streaming
-                    )
-                    | (
-                        OverlayLayout::StreamingWithMicHint,
-                        OverlayLayout::BaseWithMicHint
-                    )
-                    | (OverlayLayout::StreamingWithMicHint, OverlayLayout::Base)
-            );
-
-        // 提示文字 3 秒后会隐藏，无语音/错误也会把内容换成短 toast，但只要悬浮窗
-        // 仍可见就不能顺带收缩原生窗口：窗口按底边锚定，收缩需要重新定位，WebView2
-        // 会把两次几何更新之间的中间帧显示成下跳。保留透明上方空间，直到 hide 或
-        // 下一次 waiting 明确开始新一轮显示时再恢复基础尺寸。
-        if !keep_expanded_bounds {
-            *current_layout = candidate_layout;
-        }
+        *self.overlay_layout.lock().unwrap() = layout;
     }
 
     fn latest_state_name(&self) -> String {
@@ -551,6 +475,12 @@ impl WindowState {
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string()
+    }
+
+    /// Whether the overlay takes pointer input. Only the failure and fallback cards are
+    /// clickable; every other state stays click-through.
+    fn overlay_is_interactive(&self) -> bool {
+        state_is_interactive(&self.latest_state_name())
     }
 
     fn payload_for_emit(&self, probe: bool) -> Option<Value> {
@@ -609,7 +539,7 @@ impl WindowState {
         // set_always_on_top(true) 在状态未变时可能是 no-op，这里再用原生 SetWindowPos 强制
         // 把窗口顶到 topmost 带最上层，确保即使下方已有别的置顶窗口也能压过它。
         reassert_overlay_topmost(app);
-        set_overlay_interactivity(&overlay, layout.is_interactive());
+        set_overlay_interactivity(&overlay, self.overlay_is_interactive());
 
         let snapshot = overlay_window_snapshot(app);
         if position_error.is_some() || show_error.is_some() || top_error.is_some() {
@@ -761,7 +691,7 @@ impl WindowState {
         match builder.build() {
             Ok(overlay) => {
                 let position_error = self.apply_native_layout(app, &overlay, &layout);
-                set_overlay_interactivity(&overlay, layout.is_interactive());
+                set_overlay_interactivity(&overlay, self.overlay_is_interactive());
                 let show_error = if show_immediately {
                     overlay.show().err().map(|error| format!("{:?}", error))
                 } else {
@@ -1040,6 +970,10 @@ fn overlay_window_snapshot(app: &AppHandle) -> Value {
     Value::Object(snapshot)
 }
 
+fn state_is_interactive(state: &str) -> bool {
+    matches!(state, "failure" | "fallback")
+}
+
 fn set_overlay_interactivity(overlay: &tauri::WebviewWindow, interactive: bool) {
     let _ = overlay.set_ignore_cursor_events(!interactive);
 }
@@ -1107,35 +1041,55 @@ mod tests {
     }
 
     #[test]
-    fn failure_layout_is_interactive_and_replaces_mic_streaming_layout() {
+    fn every_dictation_state_keeps_one_window_size() {
         let state = WindowState::new();
-        state.apply_payload_layout(&json!({
-            "state": "listening",
-            "streaming": true,
-            "micSourceLabel": "USB microphone",
-            "baseWidth": 360.0
-        }));
-        let streaming_layout = state.overlay_layout.lock().unwrap().clone();
-        assert_eq!(streaming_layout, OverlayLayout::StreamingWithMicHint);
-        assert_eq!(streaming_layout.dimensions(360.0), (480.0, 244.0));
-        assert!(!streaming_layout.is_interactive());
+        let steps = [
+            json!({ "state": "waiting", "baseWidth": 600.0 }),
+            json!({ "state": "listening", "baseWidth": 600.0 }),
+            json!({ "state": "listening", "streaming": true, "baseWidth": 600.0 }),
+            json!({
+                "state": "listening",
+                "streaming": true,
+                "micSourceLabel": "USB microphone",
+                "baseWidth": 600.0
+            }),
+            json!({
+                "state": "listening",
+                "streamingText": "Heard so far",
+                "baseWidth": 600.0
+            }),
+            json!({ "state": "thinking", "baseWidth": 600.0 }),
+            json!({ "state": "toast", "baseWidth": 600.0 }),
+            json!({ "state": "error", "baseWidth": 600.0 }),
+            json!({ "state": "failure", "baseWidth": 600.0 }),
+            json!({ "state": "fallback", "baseWidth": 600.0 }),
+        ];
 
-        state.apply_payload_layout(&json!({
-            "state": "failure",
-            "failureTitle": "Recognition failed",
-            "failureDetail": "Check the provider settings and retry.",
-            "failureRecovery": "history",
-            "cardToken": 21
-        }));
-        let failure_layout = state.overlay_layout.lock().unwrap().clone();
-        assert_eq!(failure_layout.dimensions(360.0), (480.0, 176.0));
-        assert!(failure_layout.is_interactive());
+        for step in steps {
+            state.apply_payload_layout(&step);
+            let layout = state.overlay_layout.lock().unwrap().clone();
+            let base_width = *state.overlay_base_width.lock().unwrap();
+            assert_eq!(layout, OverlayLayout::Base);
+            assert_eq!(layout.dimensions(base_width), (600.0, 244.0));
+        }
+    }
 
-        state.apply_payload_layout(&json!({ "state": "fallback" }));
-        let fallback_layout = state.overlay_layout.lock().unwrap().clone();
-        assert_eq!(fallback_layout, OverlayLayout::Fallback);
-        assert_eq!(fallback_layout.dimensions(360.0), (520.0, 224.0));
-        assert!(fallback_layout.is_interactive());
+    #[test]
+    fn only_failure_and_fallback_cards_take_pointer_input() {
+        let state = WindowState::new();
+        for (payload, interactive) in [
+            (json!({ "state": "failure" }), true),
+            (json!({ "state": "fallback" }), true),
+            (json!({ "state": "waiting" }), false),
+            (json!({ "state": "listening" }), false),
+            (json!({ "state": "thinking" }), false),
+            (json!({ "state": "toast" }), false),
+            (json!({ "state": "error" }), false),
+            (json!({ "state": "subtitles" }), false),
+        ] {
+            *state.latest_overlay_payload.lock().unwrap() = Some(payload);
+            assert_eq!(state.overlay_is_interactive(), interactive);
+        }
     }
 
     #[test]
@@ -1180,14 +1134,14 @@ mod tests {
     #[test]
     fn subtitle_layout_fits_translated_lines_without_intercepting_player_clicks() {
         let state = WindowState::new();
-        state.apply_payload_layout(
-            &json!({ "state": "subtitles", "subtitleText": "Translated speech" }),
-        );
+        let payload = json!({ "state": "subtitles", "subtitleText": "Translated speech" });
+        state.apply_payload_layout(&payload);
+        *state.latest_overlay_payload.lock().unwrap() = Some(payload);
         let layout = state.overlay_layout.lock().unwrap().clone();
         let (width, height) = layout.dimensions(360.0);
         assert!(width >= 640.0);
         assert!(height >= 180.0);
-        assert!(!layout.is_interactive());
+        assert!(!state.overlay_is_interactive());
     }
 
     #[test]
@@ -1243,7 +1197,7 @@ mod tests {
             "subtitleLiveText": "Live subtitle geometry is only for subtitle payloads"
         }));
         let non_subtitle_layout = state.overlay_layout.lock().unwrap().clone();
-        assert_eq!(non_subtitle_layout.dimensions(360.0), (360.0, 56.0));
+        assert_eq!(non_subtitle_layout.dimensions(360.0), (360.0, 244.0));
     }
 }
 
