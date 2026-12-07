@@ -68,8 +68,8 @@ export const OVERLAY_EXIT_HIDE_DELAY_MS = 400
  * The window is a fixed frame; the visible pill inside it is what changes width. One width for
  * the whole show keeps the pill centred and prevents the window from jumping sideways when a
  * notice replaces processing or when a new recording starts while a notice is shown. Recording
- * keeps its own narrower cap (`recordingWidth` in the common payload, the preset width minus the
- * window's 8px side margin); notices use the frame up to 592px. The native overlay clamps
+ * keeps its own narrower cap (`recordingWidth` in the common payload, the preset pill width);
+ * notices use the frame up to 592px. The native overlay clamps
  * `baseWidth` at 600px without layout changes, and the pill itself hugs its content, so shorter
  * notices remain compact inside the fixed frame.
  */
@@ -291,7 +291,7 @@ export class OverlayService {
       showDuration: this.showDuration,
       animationsEnabled: this.animationsEnabled,
       baseWidth: OVERLAY_WINDOW_WIDTH,
-      recordingWidth: cfg.windowWidth - 8,
+      recordingWidth: cfg.pillWidth,
       barCount: cfg.barCount,
       // Sent on every call: the overlay window may be created for the first time after a
       // locale switch, so there is no "send once" moment.

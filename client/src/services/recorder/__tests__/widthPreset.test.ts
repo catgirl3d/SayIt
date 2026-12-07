@@ -7,7 +7,7 @@ describe('isOverlayWidthPreset', () => {
       expect(isOverlayWidthPreset(preset)).toBe(true)
       expect(OVERLAY_WIDTH_PRESETS[preset]).toMatchObject({
         barCount: expect.any(Number),
-        windowWidth: expect.any(Number),
+        pillWidth: expect.any(Number),
       })
     }
   })

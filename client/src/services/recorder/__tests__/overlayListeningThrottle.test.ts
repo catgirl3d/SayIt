@@ -242,7 +242,7 @@ describe('overlay listening payload settings', () => {
     const common = overlay.getCommonPayload()
     expect(common.barCount).toBe(OVERLAY_WIDTH_PRESETS.short.barCount)
     expect(common.baseWidth).toBe(OVERLAY_WINDOW_WIDTH)
-    expect(common.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS.short.windowWidth - 8)
+    expect(common.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS.short.pillWidth)
   })
 
   it('uses the shared default width before settings are refreshed', () => {
@@ -251,7 +251,7 @@ describe('overlay listening payload settings', () => {
     const preset = OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')]
 
     expect(common.barCount).toBe(preset.barCount)
-    expect(common.recordingWidth).toBe(preset.windowWidth - 8)
+    expect(common.recordingWidth).toBe(preset.pillWidth)
   })
 
   it('uses every declared width preset and falls back to the shared default for an unknown saved width', async () => {
@@ -262,7 +262,7 @@ describe('overlay listening payload settings', () => {
       const common = overlay.getCommonPayload()
       expect(common.barCount).toBe(OVERLAY_WIDTH_PRESETS[preset].barCount)
       expect(common.baseWidth).toBe(OVERLAY_WINDOW_WIDTH)
-      expect(common.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS[preset].windowWidth - 8)
+      expect(common.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS[preset].pillWidth)
     }
 
     savedSettings = { overlayWidth: 'tiny' }
@@ -271,6 +271,6 @@ describe('overlay listening payload settings', () => {
     const fallbackCommon = fallback.getCommonPayload()
     expect(fallbackCommon.barCount).toBe(OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')].barCount)
     expect(fallbackCommon.baseWidth).toBe(OVERLAY_WINDOW_WIDTH)
-    expect(fallbackCommon.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')].windowWidth - 8)
+    expect(fallbackCommon.recordingWidth).toBe(OVERLAY_WIDTH_PRESETS[getDefault<OverlayWidthPreset>('overlayWidth')].pillWidth)
   })
 })
