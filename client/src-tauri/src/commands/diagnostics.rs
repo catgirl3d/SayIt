@@ -291,7 +291,7 @@ fn normalize_enum(value: &str, allowed: &[&'static str]) -> &'static str {
 
 fn normalize_language(value: &str) -> &'static str {
     [
-        "auto", "en", "zh-CN", "ja", "ko", "ru", "uk", "de", "fr", "es", "pt", "it",
+        "auto", "en", "zh", "zh-CN", "ja", "ko", "ru", "uk", "de", "fr", "es", "pt", "it",
     ]
     .iter()
     .copied()
@@ -711,6 +711,16 @@ mod tests {
             normalize_enum("https://api.example", &["local", "server"]),
             "unknown"
         );
+    }
+
+    /// The client sends `speechInput.language` verbatim, so every selectable code must
+    /// survive normalization; a missing code would be reported as `unknown` in the
+    /// diagnostics bundle.
+    #[test]
+    fn every_client_speech_language_code_normalizes_to_itself() {
+        for language in ["auto", "ru", "uk", "en", "de", "zh"] {
+            assert_eq!(normalize_language(language), language);
+        }
     }
 
     #[test]
