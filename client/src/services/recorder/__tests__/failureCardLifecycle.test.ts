@@ -2483,3 +2483,38 @@ describe('History writes', () => {
     })
   })
 })
+
+describe('microphone keep-ready', () => {
+  it('holds the active endpoint after a successful start when the setting is enabled', async () => {
+    configureRealPromptFixture()
+    harness.settings.set('micKeepReady', true)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    await startRealRecording(recorder)
+
+    expect(harness.invoke).toHaveBeenCalledWith('mic_keeper_hold', { label: 'Microphone' })
+  })
+
+  it('does not hold the endpoint when the setting is disabled', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    await startRealRecording(recorder)
+
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'mic_keeper_hold')).toBe(false)
+  })
+
+  it('releases the held endpoint when a refresh turns the setting off', async () => {
+    harness.settings.set('micKeepReady', true)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    harness.invoke.mockClear()
+
+    harness.settings.set('micKeepReady', false)
+    await recorder.refreshRuntimeSettings()
+
+    expect(harness.invoke).toHaveBeenCalledWith('mic_keeper_release')
+  })
+})

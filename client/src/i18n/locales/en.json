@@ -399,6 +399,8 @@
   "settings.prefs.title": "Preferences",
   "settings.prefs.readySound": "Ready chime",
   "settings.prefs.readySoundDesc": "Plays a short tone once recording is ready after you press the hotkey",
+  "settings.prefs.micKeepReady": "Faster recording start",
+  "settings.prefs.micKeepReadyDesc": "After your first dictation, keeps the microphone switched on in Windows so later recordings start about 0.1 s sooner. SayIt receives no sound until you press the hotkey, and Windows does not show the microphone as in use. Not used with Bluetooth headsets",
   "settings.prefs.muteSystemAudio": "Mute system audio while recording",
   "settings.prefs.muteSystemAudioDesc": "Temporarily mutes playback so your speakers aren't picked up by the mic",
   "settings.prefs.protectClipboard": "Restore the clipboard after inserting",

@@ -21,6 +21,7 @@ export default function AudioSettingsPage() {
   const [micError, setMicError] = useState('')
   const [muteSystemAudio, setMuteSystemAudio] = useState(false)
   const [readySoundEnabled, setReadySoundEnabled] = useState(true)
+  const [micKeepReady, setMicKeepReady] = useState(false)
   const [ready, setReady] = useState(false)
   const [animate, setAnimate] = useState(false)
 
@@ -58,14 +59,16 @@ export default function AudioSettingsPage() {
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      const [mute, readySound, boost] = await Promise.all([
+      const [mute, readySound, boost, keepReady] = await Promise.all([
         getSettingOrDefault<boolean>('muteSystemAudioWhileRecording'),
         getSettingOrDefault<boolean>('readySoundEnabled'),
         getSettingOrDefault<unknown>('micBoost'),
+        getSettingOrDefault<boolean>('micKeepReady'),
       ])
       if (cancelled) return
       setMuteSystemAudio(Boolean(mute))
       setReadySoundEnabled(Boolean(readySound))
+      setMicKeepReady(Boolean(keepReady))
       setMicBoost(resolveMicBoost(boost).setting)
       setReady(true)
       requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -101,6 +104,13 @@ export default function AudioSettingsPage() {
     const next = !readySoundEnabled
     setReadySoundEnabled(next)
     await setSetting('readySoundEnabled', next)
+    await refreshRecorderSettings()
+  }
+
+  const toggleMicKeepReady = async () => {
+    const next = !micKeepReady
+    setMicKeepReady(next)
+    await setSetting('micKeepReady', next)
     await refreshRecorderSettings()
   }
 
@@ -264,6 +274,13 @@ export default function AudioSettingsPage() {
                 <p className="text-xs text-muted-foreground">{t('settings.prefs.readySoundDesc')}</p>
               </div>
               <Switch labelledBy="ready-sound-label" checked={readySoundEnabled} onChange={() => void toggleReadySound()} noAnimation={!animate} hidden={!ready} />
+            </div>
+            <div className="flex items-center justify-between border-t border-border pt-4">
+              <div>
+                <p id="mic-keep-ready-label" className="text-sm font-medium">{t('settings.prefs.micKeepReady')}</p>
+                <p className="text-xs text-muted-foreground">{t('settings.prefs.micKeepReadyDesc')}</p>
+              </div>
+              <Switch labelledBy="mic-keep-ready-label" checked={micKeepReady} onChange={() => void toggleMicKeepReady()} noAnimation={!animate} hidden={!ready} />
             </div>
             <div className="flex items-center justify-between border-t border-border pt-4">
               <div>

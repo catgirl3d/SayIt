@@ -4,6 +4,7 @@ pub mod backup;
 pub mod diagnostics;
 pub mod export;
 pub mod file_transcription;
+pub mod mic_keeper;
 pub mod paste;
 pub mod shortcuts;
 pub mod storage;

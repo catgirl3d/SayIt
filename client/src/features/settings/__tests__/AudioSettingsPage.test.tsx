@@ -132,4 +132,16 @@ describe('AudioSettingsPage microphone test', () => {
     ]))
     view.unmount()
   })
+
+  it('saves the faster recording start preference and refreshes the recorder', async () => {
+    render(<AudioSettingsPage />)
+    const toggle = await screen.findByRole('switch', { name: 'Faster recording start' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(mocks.setSetting).toHaveBeenCalledWith('micKeepReady', true))
+    expect(mocks.refreshRecorderSettings).toHaveBeenCalledTimes(1)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
 })

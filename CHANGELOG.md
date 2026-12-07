@@ -9,6 +9,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Added
 #### Desktop Client
 - The About page now lets you browse the release notes of earlier versions, including offline.
+- A new "Faster recording start" option in Audio settings keeps the microphone switched on in Windows after your first dictation, so later recordings start about 0.1 s sooner. It is off by default; SayIt receives no sound until you press the hotkey, and Windows does not show the microphone as in use. Bluetooth headsets are left alone, so their sound quality does not change.
 
 #### Computer subtitles
 - Computer subtitles can use their own recognition and translation services instead of the current Voice engine and active AI service. Both choices stay locked for the session and apply from the next start.
@@ -24,6 +25,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Desktop Client
 - In the model picker, the sort bar now appears only when the loaded provider reports output token prices. For providers without prices the list stays in name order instead of offering price buttons that changed nothing.
 - The "Interface animations" switch now also turns off the fade-in of the overlay and the import-complete notice.
+- When a specific USB microphone is selected, or SayIt picks one instead of a virtual default input, and it is muted in Windows, the overlay now shows "Microphone is muted". The browser adds a hardware ID to such device names, so SayIt could not find the device and skipped the check.
 
 #### AI Providers
 - Custom AI cleanup and live subtitle translation now reject a response that the provider reports was cut off by the output token limit, instead of inserting or settling partial text. Reasoning tokens can consume the same output budget on providers that count them against it, so a truncated cleanup no longer replaces the raw recognition text: the truncation is reported and the original text is kept. Streamed live translation relies on the provider reporting the stop reason.

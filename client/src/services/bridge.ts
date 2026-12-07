@@ -188,6 +188,16 @@ export function restoreSystemOutput() {
   return invoke<boolean>('restore_system_output')
 }
 
+/** Ask the backend to keep the named capture endpoint initialized for the next dictation. */
+export function holdMicEndpoint(label: string) {
+  return invoke('mic_keeper_hold', { label })
+}
+
+/** Ask the backend to drop the initialized capture endpoint. */
+export function releaseMicEndpoint() {
+  return invoke('mic_keeper_release')
+}
+
 export function appendDebugLog(payload: unknown) {
   invoke('append_debug_log', { payload })
 }

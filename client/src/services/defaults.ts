@@ -246,6 +246,10 @@ export const DEFAULTS: Record<string, unknown> = {
   // ── Chimes ──
   readySoundEnabled: true, // Recording-ready chime. Options: true | false
 
+  // Keep the capture endpoint of the last dictation initialized in Windows so the next
+  // recording starts about 0.1 s sooner. Off by default; no audio is read while idle.
+  micKeepReady: false,
+
   // ── App settings ──
   // autoCheckUpdate controls ONLY the automatic metadata check (a small manifest GET
   // at startup and every six hours). Downloading and installing always require the
