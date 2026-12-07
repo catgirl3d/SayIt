@@ -15,6 +15,7 @@ import {
 import { isLegacyTrialServerUrl } from '@/services/legacyServer'
 import { reconnectProvider } from '@/services/recorder'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
+import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import { setEngineDraftDirty } from '@/stores/engineDraft'
 import { describeServerError } from '@/lib/errorMessages'
 import { useT } from '@/i18n/useT'
@@ -76,7 +77,7 @@ export default function ServerSection({ speechLanguage }: { speechLanguage: Spee
     const modelDetail = payload.asr_model ? ` · ASR: ${payload.asr_model}` : ''
     const languageDetail = payload.asr_engine === 'qwen3'
       ? t('server.lang.applied', {
-        lang: speechLanguage === 'auto' ? t('common.auto') : t(`local.lang.${speechLanguage}` as 'local.lang.en'),
+        lang: speechLanguage === 'auto' ? t('common.auto') : t(LANGUAGE_LABELS[speechLanguage]),
       })
       : payload.asr_engine === 'gigaam' || payload.asr_engine === 'firered'
         ? t('server.lang.ignored')

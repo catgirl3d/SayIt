@@ -137,7 +137,7 @@ export function isLiveRecognitionProvider(provider: string): boolean {
 export function resolveCloudAsrLanguageRequest(provider: string, language: SpeechInputLanguage): string | undefined {
   if (provider === 'groq_whisper') return language === 'auto' ? undefined : language
   if (provider === 'mimo') return language === 'zh' || language === 'en' ? language : undefined
-  // Nova-3 recognizes every SayIt language explicitly (ru, uk, en, zh); only
+  // Nova-3 recognizes every SayIt language explicitly (ru, uk, en, de, zh); only
   // "auto" falls through to its multilingual code-switching mode.
   if (provider === 'deepgram') return language === 'auto' ? undefined : language
   if (provider === 'qwen_realtime') return language === 'auto' ? undefined : language
@@ -145,9 +145,9 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
 }
 
 export function getCloudAsrSupportedLanguages(provider: string): SpeechInputLanguage[] | null {
-  if (provider === 'groq_whisper') return ['ru', 'uk', 'en', 'zh']
+  if (provider === 'groq_whisper') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'mimo') return ['zh', 'en']
-  if (provider === 'deepgram') return ['ru', 'uk', 'en', 'zh']
+  if (provider === 'deepgram') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
 }
 

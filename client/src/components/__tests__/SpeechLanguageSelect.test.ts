@@ -14,6 +14,7 @@ describe('speech language select', () => {
     { value: 'ru', labelKey: 'local.lang.ru' },
     { value: 'uk', labelKey: 'local.lang.uk' },
     { value: 'en', labelKey: 'local.lang.en' },
+    { value: 'de', labelKey: 'local.lang.de' },
     { value: 'zh', labelKey: 'local.lang.zh' },
   ] as const)('maps $value to its translation key', ({ value, labelKey }) => {
     const markup = renderToStaticMarkup(createElement(SpeechLanguageSelect, { value, onChange: () => undefined }))

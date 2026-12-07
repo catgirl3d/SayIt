@@ -72,15 +72,17 @@ describe('cloud ASR language capabilities', () => {
   it('resolves explicit language requests by provider', () => {
     expect(resolveCloudAsrLanguageRequest('groq_whisper', 'auto')).toBeUndefined()
     expect(resolveCloudAsrLanguageRequest('groq_whisper', 'ru')).toBe('ru')
+    expect(resolveCloudAsrLanguageRequest('groq_whisper', 'de')).toBe('de')
     expect(resolveCloudAsrLanguageRequest('mimo', 'zh')).toBe('zh')
     expect(resolveCloudAsrLanguageRequest('mimo', 'ru')).toBeUndefined()
     expect(resolveCloudAsrLanguageRequest('deepgram', 'ru')).toBe('ru')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'uk')).toBe('uk')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'en')).toBe('en')
+    expect(resolveCloudAsrLanguageRequest('deepgram', 'de')).toBe('de')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'zh')).toBe('zh')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'auto')).toBeUndefined()
     for (const provider of ['doubao_v2', 'qwen', 'qwen_omni_plus']) {
-      for (const language of ['auto', 'ru', 'uk', 'en', 'zh'] as const) {
+      for (const language of ['auto', 'ru', 'uk', 'en', 'de', 'zh'] as const) {
         expect(resolveCloudAsrLanguageRequest(provider, language)).toBeUndefined()
       }
     }
@@ -94,9 +96,9 @@ describe('cloud ASR language capabilities', () => {
   })
 
   it('reports provider-supported explicit languages', () => {
-    expect(getCloudAsrSupportedLanguages('groq_whisper')).toEqual(['ru', 'uk', 'en', 'zh'])
+    expect(getCloudAsrSupportedLanguages('groq_whisper')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('mimo')).toEqual(['zh', 'en'])
-    expect(getCloudAsrSupportedLanguages('deepgram')).toEqual(['ru', 'uk', 'en', 'zh'])
+    expect(getCloudAsrSupportedLanguages('deepgram')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('qwen')).toBeNull()
   })
 })
@@ -216,6 +218,14 @@ describe('buildCloudAsrExtra', () => {
       model: 'nova-3',
       language: 'uk',
     })
+    expect(buildCloudAsrExtra('deepgram', 'de', undefined, 'nova-3')).toEqual({
+      model: 'nova-3',
+      language: 'de',
+    })
+    expect(buildCloudAsrExtra('groq_whisper', 'de', undefined, 'whisper-large-v3')).toEqual({
+      model: 'whisper-large-v3',
+      language: 'de',
+    })
   })
 
   it('keeps language capability unknown for buffered providers while sending selected hints', () => {
@@ -234,7 +244,7 @@ describe('buildCloudAsrExtra', () => {
 
   it('providers without explicit language support get no extra payload', () => {
     for (const provider of ['doubao_v2', 'qwen']) {
-      for (const language of ['auto', 'ru', 'uk', 'en', 'zh'] as const) {
+      for (const language of ['auto', 'ru', 'uk', 'en', 'de', 'zh'] as const) {
         expect(buildCloudAsrExtra(provider, language)).toBeUndefined()
       }
     }

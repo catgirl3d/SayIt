@@ -8,6 +8,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 ### Added
 #### Desktop Client
+- German is now available as a speech language for dictation, file transcription, computer subtitles, and the recognition test, alongside Auto, Russian, Ukrainian, English, and Chinese.
 - The About page now lets you browse the release notes of earlier versions, including offline.
 - No background recording: the new "Faster recording start" option in Audio settings keeps the microphone ready in Windows after your first dictation, so later recordings start about 0.1 s sooner. It is off by default; SayIt receives no sound until you press the hotkey, and Windows does not show the microphone as in use. Bluetooth headsets are left alone, so their sound quality does not change.
 

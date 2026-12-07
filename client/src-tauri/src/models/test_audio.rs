@@ -30,6 +30,7 @@ fn test_audio_resource(language: &str) -> &'static str {
         "zh" => "resources/test_zh.wav",
         "ru" => "resources/test_ru.wav",
         "uk" => "resources/test_uk.wav",
+        "de" => "resources/test_de.wav",
         _ => "resources/test_en.wav",
     }
 }
@@ -136,6 +137,7 @@ mod tests {
         assert_eq!(test_audio_resource("ru"), "resources/test_ru.wav");
         assert_eq!(test_audio_resource("uk"), "resources/test_uk.wav");
         assert_eq!(test_audio_resource("zh"), "resources/test_zh.wav");
+        assert_eq!(test_audio_resource("de"), "resources/test_de.wav");
         assert_eq!(test_audio_resource("en"), "resources/test_en.wav");
     }
 
@@ -149,21 +151,73 @@ mod tests {
         assert_eq!(test_audio_resource(""), "resources/test_en.wav");
     }
 
-    /// The mapping must always point at a real bundled clip: a typo'd path would
-    /// otherwise surface only as a failed Settings test on a user's machine.
+    /// Locates a RIFF chunk and returns its payload offset and length.
+    fn riff_chunk(bytes: &[u8], id: &[u8; 4]) -> Option<(usize, usize)> {
+        if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+            return None;
+        }
+        let mut offset = 12;
+        while offset + 8 <= bytes.len() {
+            let chunk_id = bytes.get(offset..offset + 4)?;
+            let size =
+                u32::from_le_bytes(bytes.get(offset + 4..offset + 8)?.try_into().ok()?) as usize;
+            let payload = offset + 8;
+            if chunk_id == id.as_slice() {
+                return (payload + size <= bytes.len()).then_some((payload, size));
+            }
+            offset = payload.checked_add(size)? + (size & 1);
+        }
+        None
+    }
+
+    /// Every mapped clip must be real 16 kHz mono PCM16 speech, not just a RIFF file
+    /// with more than a second of bytes: a typo'd path, silence, a truncated file or a
+    /// different sample format would otherwise surface only as a failed Settings test
+    /// on a user's machine (the paid live tests are ignored by default).
     #[test]
     fn every_mapped_clip_exists_with_real_speech() {
-        for language in ["ru", "uk", "zh", "en", "auto"] {
+        for language in ["ru", "uk", "zh", "de", "en", "auto"] {
             let relative = test_audio_resource(language);
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
             let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
-            assert_eq!(&bytes[0..4], b"RIFF", "{relative} is not a WAV file");
+
+            let (fmt, fmt_size) = riff_chunk(&bytes, b"fmt ")
+                .unwrap_or_else(|| panic!("{relative}: missing fmt chunk"));
+            assert!(fmt_size >= 16, "{relative}: truncated fmt chunk");
+            let audio_format = u16::from_le_bytes(bytes[fmt..fmt + 2].try_into().unwrap());
+            let channels = u16::from_le_bytes(bytes[fmt + 2..fmt + 4].try_into().unwrap());
+            let sample_rate = u32::from_le_bytes(bytes[fmt + 4..fmt + 8].try_into().unwrap());
+            let bits_per_sample = u16::from_le_bytes(bytes[fmt + 14..fmt + 16].try_into().unwrap());
+            assert_eq!(audio_format, 1, "{relative}: not PCM");
+            assert_eq!(channels, 1, "{relative}: not mono");
+            assert_eq!(sample_rate, 16000, "{relative}: not 16 kHz");
+            assert_eq!(bits_per_sample, 16, "{relative}: not 16-bit PCM");
+
+            let (data, data_size) = riff_chunk(&bytes, b"data")
+                .unwrap_or_else(|| panic!("{relative}: missing data chunk"));
             // At least a second of 16 kHz PCM16 after the header; an accidentally
             // truncated or placeholder file must not silently pass.
             assert!(
-                bytes.len() > 44 + 16000 * 2,
-                "{relative} is suspiciously short ({} bytes)",
-                bytes.len()
+                data_size > 16000 * 2,
+                "{relative} is suspiciously short ({data_size} bytes)"
+            );
+            assert_eq!(data_size % 2, 0, "{relative}: odd PCM16 byte count");
+            let samples = bytes[data..data + data_size].chunks_exact(2);
+            let peak = samples
+                .clone()
+                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            let sum_squares: i64 = samples
+                .map(|pair| {
+                    let sample = i16::from_le_bytes([pair[0], pair[1]]) as i64;
+                    sample * sample
+                })
+                .sum();
+            let rms = (sum_squares as f64 / (data_size / 2) as f64).sqrt();
+            assert!(
+                peak > 200 && rms > 50.0,
+                "{relative} contains no audible speech (peak {peak}, rms {rms:.1})"
             );
         }
     }

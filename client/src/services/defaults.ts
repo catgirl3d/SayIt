@@ -209,11 +209,9 @@ export const DEFAULTS: Record<string, unknown> = {
   'fileTranscription.language': '',
 
   // ── Server ──
-  // Options: 'auto' | 'zh' | 'en'. Sent with every recognition to the server, where
-  // asr.py's _resolve_language maps it to Chinese / English; 'auto' = let the model
-  // decide.
-  // (The comment used to say 'Chinese' | 'English' | 'Cantonese' — those are internal
-  // server-side values; the client never sent those strings.)
+  // The speech language is not a server setting: each recognition sends
+  // `speechInput.language` with the session, and the server decides whether its engine
+  // can apply it. `server.language` is a legacy key read only by the one-time migration.
   // AI source in server mode. managed = built into the server; custom = the server only
   // does ASR and the client calls the current AI profile.
   'server.aiSource': 'managed', // Options: 'managed' | 'custom'
