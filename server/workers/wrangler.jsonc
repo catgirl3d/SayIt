@@ -15,18 +15,18 @@
     "ASR_PROVIDER": "deepgram",
     "QUOTA_DEVICE_SECONDS": 1200,
     "QUOTA_IP_SECONDS": 3600,
-    "QUOTA_GLOBAL_SECONDS": 36000,
+    "QUOTA_GLOBAL_SECONDS": 14400,
     "SERVER_DISABLED": false,
     "DEEPGRAM_MIP_OPT_OUT": true,
     "NOTICE_JSON": {
       "id": "worker-free-quota-{provider}",
       "level": "info",
       "title": "Free server recognition",
-      "body": "This free ASR server sends audio to {provider} for recognition and does not store transcripts or audio. The quota is 20 minutes per device per UTC day, 60 minutes per IP per UTC day, plus a shared global budget of 600 minutes per UTC day. Each dictation is limited to 5 minutes. Connect your own {provider} key in Cloud API for higher limits.",
+      "body": "This free ASR server sends audio to {provider} for recognition and does not store transcripts or audio. The quota is 20 minutes per device per UTC day, 60 minutes per IP per UTC day, plus a shared global budget of 240 minutes per UTC day. Each dictation is limited to 5 minutes. Connect your own {provider} key in Cloud API for higher limits.",
       "translations": {
         "uk": {
           "title": "Безкоштовне розпізнавання на сервері",
-          "body": "Цей безкоштовний ASR-сервер надсилає аудіо до {provider} для розпізнавання й не зберігає транскрипти чи аудіо. Ліміт — 20 хвилин на пристрій на добу UTC, 60 хвилин на IP-адресу на добу UTC і спільний денний бюджет 600 хвилин. Кожна диктовка — до 5 хвилин. Щоб отримати вищі ліміти, підключіть власний ключ {provider} у Cloud API."
+          "body": "Цей безкоштовний ASR-сервер надсилає аудіо до {provider} для розпізнавання й не зберігає транскрипти чи аудіо. Ліміт — 20 хвилин на пристрій на добу UTC, 60 хвилин на IP-адресу на добу UTC і спільний денний бюджет 240 хвилин. Кожна диктовка — до 5 хвилин. Щоб отримати вищі ліміти, підключіть власний ключ {provider} у Cloud API."
         }
       }
     }

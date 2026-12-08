@@ -68,7 +68,7 @@ Public settings live in `wrangler.jsonc` and are replaced by the next deployment
 - `ASR_PROVIDER`: `deepgram` or `groq`; absent means `deepgram`.
 - `QUOTA_DEVICE_SECONDS`: 1,200 seconds per device per UTC day.
 - `QUOTA_IP_SECONDS`: 3,600 seconds per IP per UTC day. IPv6 is counted by `/64`.
-- `QUOTA_GLOBAL_SECONDS`: 36,000 seconds per UTC day across the Worker, or 600 minutes.
+- `QUOTA_GLOBAL_SECONDS`: 14,400 seconds per UTC day across the Worker, or 240 minutes.
 - `SERVER_DISABLED`: maintenance switch described below.
 - `DEEPGRAM_MIP_OPT_OUT`: when `true`, as set in `wrangler.jsonc`, every Deepgram request carries `mip_opt_out=true`, excluding it from Deepgram's Model Improvement Program.
 - `NOTICE_JSON`: public privacy, quota, and BYOK notice. Invalid content becomes `{}` after startup validation. `{provider}` is replaced with the active provider name (`Deepgram` or `Groq`) in `id`, `title`, `body`, `linkLabel`, and in each translation's `title`, `body`, and `linkLabel`; `linkUrl`, `level`, and unknown extra fields are kept as written. Keep `{provider}` in `id` (the default is `worker-free-quota-{provider}`) so the app shows the notice again after a provider switch, because it hides dismissed notices by id. If the placeholder is present and `ASR_PROVIDER` is blank or unknown, no notice is served and `notice_invalid` is logged with reason `provider_unknown`; a notice without the placeholder is served unchanged.

@@ -35,7 +35,7 @@ describe('worker configuration', () => {
     expect(parseConfig(configEnv({ NOTICE_JSON: '{bad' }))).toMatchObject({
       deviceSeconds: 1200,
       ipSeconds: 3600,
-      globalSeconds: 36000,
+      globalSeconds: 14400,
       serverDisabled: false,
       deepgramMipOptOut: false,
       asrProviderId: 'deepgram',

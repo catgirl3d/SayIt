@@ -25,7 +25,7 @@ export function testConfig(overrides: Partial<WorkerConfig> = {}): WorkerConfig 
     quotaHashSalt: 'test-salt',
     deviceSeconds: 1200,
     ipSeconds: 3600,
-    globalSeconds: 36000,
+    globalSeconds: 14400,
     serverDisabled: false,
     deepgramMipOptOut: false,
     notice: null,
