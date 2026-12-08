@@ -18,3 +18,9 @@
 # worktree, so each build leaves the index stat cache stale and `git status`
 # reports a phantom modification of this file pair while `git diff` is empty.
 client/src-tauri/gen/schemas/*.json text eol=lf
+
+# Wrangler generates the Worker runtime and env types (`npm run types` in
+# server/workers) with LF, and `npm run ci` checks that the committed copy is
+# up to date. Keep LF on disk so a Windows checkout matches the generated file,
+# and mark it generated so GitHub collapses it in pull request diffs.
+server/workers/worker-configuration.d.ts text eol=lf linguist-generated=true
