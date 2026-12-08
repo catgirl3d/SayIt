@@ -93,6 +93,23 @@ describe('buildHotwordPlan', () => {
     expect(result.notices).toEqual(['deepgramGate'])
   })
 
+  it('warns that Groq prompt hints can be skipped and are not guaranteed', () => {
+    const result = plan({ provider: 'groq_whisper' })
+
+    expect(result.notices).toEqual(['groqPromptLimit'])
+    expect(plan({ provider: 'groq_whisper', mode: 'none' }).notices).toEqual([])
+  })
+
+  it('does not warn about Groq prompt hints when active hotwords are empty', () => {
+    const result = plan({
+      provider: 'groq_whisper',
+      mode: 'active',
+      catalog: { ...catalog, activeWords: [] },
+    })
+
+    expect(result.notices).not.toContain('groqPromptLimit')
+  })
+
   it('warns that Deepgram sends nothing when the token budget is exceeded without a client cap', () => {
     const words = Array.from({ length: 501 }, (_, index) => `w${index}`)
 

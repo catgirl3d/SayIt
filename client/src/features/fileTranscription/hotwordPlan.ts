@@ -12,7 +12,7 @@ export interface HotwordCategorySelection {
   themeIds: string[]
 }
 
-type HotwordNotice = DeepgramHotwordNotice | 'wordCap'
+type HotwordNotice = DeepgramHotwordNotice | 'groqPromptLimit' | 'wordCap'
 
 export interface HotwordPlan {
   /** Whether this engine and provider use hotwords at all; the control is hidden otherwise. */
@@ -82,6 +82,7 @@ export function buildHotwordPlan({
       tokenEstimate,
     })
     if (deepgramNotice) notices.push(deepgramNotice)
+    if (provider === 'groq_whisper') notices.push('groqPromptLimit')
   }
   if (providerClientCap !== null && wordCount > providerClientCap) notices.push('wordCap')
 

@@ -28,6 +28,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Hotwords
 - Dictionary terms now reach supported speech providers through their native vocabulary and keyword features: Gemini 3.5 Transcribe custom vocabulary, OpenAI `gpt-transcribe` keyword hints, and keyterms for supported OpenRouter models, instead of being added to an AI prompt.
 - Deepgram dictionary terms now respect both the provider's 100-term limit and 500-token limit, and the Dictionary support table lists both limits.
+- Groq Whisper now uses dictionary terms in a 224-token prompt hint that can improve spelling but does not guarantee it. Terms that do not fit are skipped.
 
 ### Fixed
 #### Desktop Client
