@@ -78,6 +78,14 @@ describe('buildHotwordPlan', () => {
     }
   })
 
+  it('does not expose a word cap when the effective delivery is not sent', () => {
+    const result = plan({ providerDelivery: 'not_sent', providerClientCap: 100 })
+
+    expect(result.applicable).toBe(false)
+    expect(result.wordCapLimit).toBeNull()
+    expect(result.notices).toEqual([])
+  })
+
   it('warns when the Deepgram profile has not opted in to keyterms', () => {
     const result = plan({ provider: 'deepgram', deepgramKeytermsEnabled: false })
 

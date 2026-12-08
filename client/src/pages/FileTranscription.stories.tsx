@@ -36,6 +36,12 @@ const openaiTranscribeProfile = {
   model: 'whisper-1',
 }
 
+const openaiGptTranscribeProfile = {
+  ...openaiTranscribeProfile,
+  id: 'storybook-openai-gpt',
+  model: 'gpt-transcribe',
+}
+
 const settings = {
   'fileTranscription.engine': 'local',
   'fileTranscription.modelId': localModelId,
@@ -169,7 +175,7 @@ function commandsFor(snapshot: FileTranscriptionSnapshot | null) {
     list_downloaded_models: () => [{ id: localModelId, name: 'Nemotron ASR Streaming 0.6B', complete: true }],
     asr_hotword_capability_matrix: () => ({
       deepgram: { delivery: 'vocabulary', clientCap: null },
-      openai_transcribe: { delivery: 'not_wired_up', clientCap: null },
+      openai_transcribe: { delivery: 'vocabulary', clientCap: null },
     }),
     start_file_transcription: () => runningSnapshot,
     cancel_file_transcription: () => cancelledSnapshot,
@@ -247,7 +253,7 @@ export const CloudHotwordsHidden: Story = {
         ...settings,
         'fileTranscription.engine': 'cloud',
         'fileTranscription.cloudProfileId': 'storybook-openai',
-        'cloudAsr.profiles': [asrProfile, openaiTranscribeProfile],
+        'cloudAsr.profiles': [asrProfile, openaiTranscribeProfile, openaiGptTranscribeProfile],
         'cloudAsr.activeProfileId': 'storybook-openai',
       },
     },
@@ -259,6 +265,10 @@ export const CloudHotwordsHidden: Story = {
     await waitFor(() => expect(canvas.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     await userEvent.click(canvas.getByRole('button', { name: 'Cloud profile' }))
     await userEvent.click(await body.findByRole('button', { name: 'Deepgram · nova-3' }))
+    await waitFor(() => expect(canvas.getByText('Hotwords')).toBeTruthy())
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Cloud profile' }))
+    await userEvent.click(await body.findByRole('button', { name: 'OpenAI · gpt-transcribe' }))
     await waitFor(() => expect(canvas.getByText('Hotwords')).toBeTruthy())
 
     await userEvent.click(canvas.getByRole('button', { name: 'Cloud profile' }))

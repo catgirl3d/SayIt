@@ -17,8 +17,9 @@ function cloudEngine(
   capabilityKey: string,
   providerLabel: string,
   deepgramKeytermsEnabled = false,
+  model: string | null = null,
 ): DictationHotwordEngine {
-  return { mode: 'cloud_api', capabilityKey, providerLabel, deepgramKeytermsEnabled }
+  return { mode: 'cloud_api', capabilityKey, providerLabel, model, deepgramKeytermsEnabled }
 }
 
 function LocationProbe() {
@@ -30,7 +31,7 @@ const meta = {
   title: 'components/HotwordEngineNotices',
   component: HotwordEngineNotices,
   args: {
-    engine: { mode: 'server', capabilityKey: 'server', providerLabel: '', deepgramKeytermsEnabled: false },
+    engine: { mode: 'server', capabilityKey: 'server', providerLabel: '', model: null, deepgramKeytermsEnabled: false },
     capabilities,
     hotwordTokens: 120,
   },
@@ -58,8 +59,42 @@ export const CloudEngineIgnoresHotwords: Story = {
   },
 }
 
+export const OpenAiGptTranscribeSendsHotwords: Story = {
+  args: {
+    engine: cloudEngine('openai_transcribe', 'OpenAI', false, 'gpt-transcribe'),
+    capabilities: { ...capabilities, openai_transcribe: { delivery: 'vocabulary', clientCap: null } },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).queryByRole('status')).toBeNull()
+  },
+}
+
+export const OpenAiWhisper1IgnoresHotwords: Story = {
+  args: {
+    engine: cloudEngine('openai_transcribe', 'OpenAI', false, 'whisper-1'),
+    capabilities: { ...capabilities, openai_transcribe: { delivery: 'vocabulary', clientCap: null } },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status')).toHaveTextContent(
+      'OpenAI does not send hotwords to speech recognition',
+    )
+  },
+}
+
+export const OpenRouterUnsupportedModelIgnoresHotwords: Story = {
+  args: {
+    engine: cloudEngine('openrouter_transcribe', 'OpenRouter', false, 'qwen/qwen3-asr-flash-2026-02-10'),
+    capabilities: { ...capabilities, openrouter_transcribe: { delivery: 'vocabulary', clientCap: null } },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status')).toHaveTextContent(
+      'OpenRouter does not send hotwords to speech recognition',
+    )
+  },
+}
+
 export const LocalEngineIgnoresHotwords: Story = {
-  args: { engine: { mode: 'local', capabilityKey: 'local', providerLabel: '', deepgramKeytermsEnabled: false } },
+  args: { engine: { mode: 'local', capabilityKey: 'local', providerLabel: '', model: null, deepgramKeytermsEnabled: false } },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('status')).toHaveTextContent('Local mode does not send hotwords')
   },

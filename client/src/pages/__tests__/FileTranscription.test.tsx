@@ -1049,6 +1049,51 @@ describe('file transcription page', () => {
     }))
   })
 
+  it('hides hotwords for OpenAI whisper-1 even when the provider matrix advertises vocabulary', async () => {
+    native.settings.set('fileTranscription.engine', 'cloud')
+    native.settings.set('builtinSetActive', { ai: true })
+    cloudProfiles.loadAsrProfiles.mockResolvedValue({
+      profiles: [cloudProfile({ provider: 'openai_transcribe', model: 'whisper-1' })],
+      activeId: 'cloud-profile-1',
+    })
+    dialog.open.mockResolvedValueOnce('C:/recording.mp4').mockResolvedValueOnce('C:/output')
+    native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'list_downloaded_models') return []
+      if (command === 'asr_hotword_capability_matrix') {
+        return { openai_transcribe: { delivery: 'vocabulary', clientCap: null } }
+      }
+      if (command === 'start_file_transcription') {
+        return fileSnapshot({
+          phase: 'completed',
+          error: null,
+          resourcesReleased: true,
+          engine: 'cloud',
+          cloudLabel: 'OpenAI transcription',
+        })
+      }
+      return native.defaultInvoke(command, args)
+    })
+    const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
+    renderPage()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Choose audio or video file' }))
+    await waitFor(() => expect(screen.getByText('recording.mp4')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Choose output folder' }))
+    await waitFor(() => expect(screen.getByText('C:/output')).toBeTruthy())
+
+    expect(screen.queryByText('Hotwords')).toBeNull()
+
+    const startButton = screen.getByRole('button', { name: 'Start transcription' })
+    await waitFor(() => expect((startButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(startButton)
+
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith(expect.objectContaining({ hotwords: [] })))
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('start_file_transcription', {
+      request: expect.objectContaining({ hotwords: [] }),
+    }))
+  })
+
   it('treats a provider missing from a loaded capability matrix as undecided and sends no hotwords', async () => {
     native.settings.set('builtinSetActive', { ai: true })
     cloudProfiles.loadAsrProfiles.mockResolvedValue({

@@ -2,7 +2,7 @@ import { useNavigate } from 'react-router-dom'
 import { Feedback } from '@/components/ui/feedback'
 import { RichText } from '@/i18n/RichText'
 import { useT } from '@/i18n/useT'
-import { foldHotwordDelivery, type AsrHotwordCapability } from '@/lib/asrModels'
+import { foldHotwordDelivery, hotwordDeliveryForModel, type AsrHotwordCapability } from '@/lib/asrModels'
 import { HOTWORD_TOKEN_BUDGET } from '@/services/hotwords/budget'
 import type { DictationHotwordEngine } from '@/services/hotwords/activeEngine'
 import { deepgramHotwordNotice } from '@/services/hotwords/deepgramNotice'
@@ -28,7 +28,10 @@ export default function HotwordEngineNotices({ engine, capabilities, hotwordToke
   if (engine === null) return null
 
   const capability = capabilities[engine.capabilityKey]
-  const engineIgnoresHotwords = capability !== undefined && foldHotwordDelivery(capability.delivery) === 'not_sent'
+  const engineDelivery = capability === undefined
+    ? undefined
+    : hotwordDeliveryForModel(engine.capabilityKey, engine.model, capability.delivery)
+  const engineIgnoresHotwords = engineDelivery !== undefined && foldHotwordDelivery(engineDelivery) === 'not_sent'
   const engineLabel = engine.mode === 'cloud_api'
     ? engine.providerLabel
     : t(engine.mode === 'local' ? 'mode.local' : 'mode.server')

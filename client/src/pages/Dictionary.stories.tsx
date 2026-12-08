@@ -30,6 +30,30 @@ const geminiProfile = {
   omniPrompt: '',
 } satisfies AsrProfile
 
+const openrouterNovaProfile = {
+  id: 'asr-storybook-openrouter-nova',
+  provider: 'openrouter_transcribe',
+  model: 'deepgram/nova-3',
+  apiKey: '[redacted]',
+  appId: '',
+  console: 'new',
+  otherKey: '',
+  workspaceId: '',
+  omniPrompt: '',
+} satisfies AsrProfile
+
+const openaiWhisperProfile = {
+  id: 'asr-storybook-openai-whisper',
+  provider: 'openai_transcribe',
+  model: 'whisper-1',
+  apiKey: '[redacted]',
+  appId: '',
+  console: 'new',
+  otherKey: '',
+  workspaceId: '',
+  omniPrompt: '',
+} satisfies AsrProfile
+
 const hotwordSettings = {
   builtinSetWords: { ai: ['SayIt'] },
   builtinSetExtraWords: { ai: ['Storybook'] },
@@ -55,10 +79,12 @@ const meta = {
       settings: hotwordSettings,
       commands: {
         asr_hotword_capability_matrix: () => ({
-          deepgram: { delivery: 'vocabulary', clientCap: 40 },
+          deepgram: { delivery: 'vocabulary', clientCap: 100 },
           server: { delivery: 'context', clientCap: null },
           groq_whisper: { delivery: 'not_wired_up', clientCap: null },
-          gemini_transcribe: { delivery: 'instruction', clientCap: 100 },
+          gemini_transcribe: { delivery: 'vocabulary', clientCap: 100 },
+          openai_transcribe: { delivery: 'vocabulary', clientCap: null },
+          openrouter_transcribe: { delivery: 'vocabulary', clientCap: 1000 },
         }),
       },
     },
@@ -85,7 +111,19 @@ export const Loaded: Story = {
     await waitFor(() => {
       const canvasText = canvasElement.textContent ?? ''
       const bodyText = document.body.textContent ?? ''
-      if (!canvasText.includes('SayIt') || !bodyText.includes('Deepgram')) {
+      const rows = Array.from(document.body.querySelectorAll('table tbody tr'))
+      const rowFor = (label: string) => rows.find((row) => row.querySelector('td')?.textContent?.trim() === label)
+      const supportFor = (label: string) => rowFor(label)?.querySelectorAll('td')[1]?.textContent?.trim()
+      if (
+        !canvasText.includes('SayIt')
+        || !bodyText.includes('Deepgram')
+        || !rowFor('Deepgram')
+        || supportFor('OpenAI') !== 'Depends on model'
+        || supportFor('OpenRouter') !== 'Depends on model'
+        || supportFor('Gemini') !== 'Yes'
+        || supportFor('Deepgram') !== 'Yes'
+        || supportFor('Server mode') !== 'Yes'
+      ) {
         throw new Error('Dictionary did not render the seeded hotword and capability payload')
       }
     })
@@ -394,8 +432,70 @@ export const CloudEngineWithWordCap: Story = {
     try {
       await waitFor(() => {
         const text = canvasElement.textContent ?? ''
-        if (!text.includes('use only the first 100 words')) {
+        if (!text.includes('uses only the first 100 words')) {
           throw new Error('Dictionary did not show the word-cap warning for the Gemini engine')
+        }
+      })
+    } finally {
+      await restoreWorkMode()
+    }
+  },
+}
+
+export const CloudEngineOpenRouterNovaWordCap: Story = {
+  parameters: {
+    tauri: {
+      commands: providerSwitchCommands,
+      settings: {
+        ...manyHotwordsSettings,
+        'cloudAsr.profiles': [openrouterNovaProfile],
+        'cloudAsr.activeProfileId': openrouterNovaProfile.id,
+        'cloudAsr.autoCreatedProviders': [],
+      },
+    },
+  },
+  beforeEach: enterCloudApiMode,
+  play: async ({ canvasElement }) => {
+    try {
+      await waitFor(() => {
+        const text = canvasElement.textContent ?? ''
+        if (!text.includes('uses only the first 100 words')) {
+          throw new Error('Dictionary did not apply the OpenRouter Nova-3 word cap')
+        }
+      })
+    } finally {
+      await restoreWorkMode()
+    }
+  },
+}
+
+export const CloudEngineUnsupportedModelHasNoWordCap: Story = {
+  parameters: {
+    tauri: {
+      commands: {
+        ...providerSwitchCommands,
+        asr_hotword_capability_matrix: () => ({
+          openai_transcribe: { delivery: 'vocabulary', clientCap: 100 },
+        }),
+      },
+      settings: {
+        ...manyHotwordsSettings,
+        'cloudAsr.profiles': [openaiWhisperProfile],
+        'cloudAsr.activeProfileId': openaiWhisperProfile.id,
+        'cloudAsr.autoCreatedProviders': [],
+      },
+    },
+  },
+  beforeEach: enterCloudApiMode,
+  play: async ({ canvasElement }) => {
+    try {
+      await waitFor(() => {
+        const text = canvasElement.textContent ?? ''
+        if (!text.includes('does not send hotwords to speech recognition')) {
+          throw new Error('Dictionary did not warn that the unsupported model ignores hotwords')
+        }
+        if (text.includes('uses only the first 100 words')) {
+          throw new Error('Dictionary showed a word-cap warning for an unsupported model')
         }
       })
     } finally {

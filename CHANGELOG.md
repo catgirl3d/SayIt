@@ -25,6 +25,10 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Desktop Client
 - With the ready chime on, the first dictation after SayIt starts no longer waits up to about a second before the overlay appears and recording begins: the chime's audio output is now prepared in the background shortly after launch.
 
+#### Hotwords
+- Dictionary terms now reach supported speech providers through their native vocabulary and keyword features: Gemini 3.5 Transcribe custom vocabulary, OpenAI `gpt-transcribe` keyword hints, and keyterms for supported OpenRouter models, instead of being added to an AI prompt.
+- Deepgram dictionary terms now respect both the provider's 100-term limit and 500-token limit, and the Dictionary support table lists both limits.
+
 ### Fixed
 #### Desktop Client
 - In the model picker, the sort bar now appears only when the loaded provider reports output token prices. For providers without prices the list stays in name order instead of offering price buttons that changed nothing.

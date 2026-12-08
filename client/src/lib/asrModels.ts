@@ -15,13 +15,22 @@ export interface AsrHotwordCapability {
   clientCap: number | null
 }
 
-export type HotwordCapabilityNoteKey = 'dict.note.doubao' | 'dict.note.qwenRealtime' | 'dict.note.deepgram'
+export type HotwordCapabilityNoteKey =
+  | 'dict.note.doubao'
+  | 'dict.note.qwenRealtime'
+  | 'dict.note.deepgram'
+  | 'dict.note.openai'
+  | 'dict.note.openrouter'
+  | 'dict.note.server'
 
 const HOTWORD_CAPABILITY_NOTE_KEYS: Record<string, HotwordCapabilityNoteKey> = {
   doubao: 'dict.note.doubao',
   doubao_v2: 'dict.note.doubao',
   qwen_realtime: 'dict.note.qwenRealtime',
   deepgram: 'dict.note.deepgram',
+  openai_transcribe: 'dict.note.openai',
+  openrouter_transcribe: 'dict.note.openrouter',
+  server: 'dict.note.server',
 }
 
 export function hotwordCapabilityNoteKey(provider: string): HotwordCapabilityNoteKey | null {
@@ -38,6 +47,39 @@ export function foldHotwordDelivery(delivery: HotwordDelivery): FoldedHotwordDel
     unknown_provider: 'undecided',
   }
   return folded[delivery]
+}
+
+// These model allowlists mirror the Rust request gates.
+const MODEL_GATED_HOTWORD_MODELS: Record<string, readonly string[]> = {
+  openai_transcribe: ['gpt-transcribe'],
+  openrouter_transcribe: ['openai/gpt-transcribe', 'deepgram/nova-3'],
+}
+
+export function hotwordDeliveryForModel(
+  provider: string,
+  model: string | null | undefined,
+  delivery: HotwordDelivery,
+): HotwordDelivery {
+  const supportedModels = Object.prototype.hasOwnProperty.call(MODEL_GATED_HOTWORD_MODELS, provider)
+    ? MODEL_GATED_HOTWORD_MODELS[provider]
+    : undefined
+  if (supportedModels === undefined || model === null || model === undefined) return delivery
+  return supportedModels.includes(model) ? delivery : 'protocol_has_no_slot'
+}
+
+export function hotwordSupportDependsOnModel(provider: string): boolean {
+  return Object.prototype.hasOwnProperty.call(MODEL_GATED_HOTWORD_MODELS, provider)
+}
+
+/** Mirrors the model-specific hotword request caps enforced by the Rust ASR transports. */
+export function hotwordClientCapForModel(
+  provider: string,
+  model: string | null | undefined,
+  cap: number | null,
+): number | null {
+  if (cap === null || model === null || model === undefined) return cap
+  if (provider === 'openrouter_transcribe' && model === 'deepgram/nova-3') return Math.min(cap, 100)
+  return cap
 }
 
 export const CUSTOM_ASR_PROVIDER = 'openai_compat' as const

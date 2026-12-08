@@ -24,6 +24,7 @@ describe('loadDictationHotwordEngine', () => {
       mode: 'server',
       capabilityKey: 'server',
       providerLabel: '',
+      model: null,
       deepgramKeytermsEnabled: false,
     })
     expect(mocks.loadActiveAsrProfile).not.toHaveBeenCalled()
@@ -36,6 +37,7 @@ describe('loadDictationHotwordEngine', () => {
       mode: 'local',
       capabilityKey: 'local',
       providerLabel: '',
+      model: null,
       deepgramKeytermsEnabled: false,
     })
     expect(mocks.loadActiveAsrProfile).not.toHaveBeenCalled()
@@ -45,12 +47,13 @@ describe('loadDictationHotwordEngine', () => {
     beforeEach(() => mocks.getWorkMode.mockReturnValue('cloud_api'))
 
     it('uses the active profile provider as the capability key with its catalog label', async () => {
-      mocks.loadActiveAsrProfile.mockResolvedValueOnce({ provider: 'groq_whisper' })
+      mocks.loadActiveAsrProfile.mockResolvedValueOnce({ provider: 'groq_whisper', model: 'whisper-large-v3-turbo' })
 
       await expect(loadDictationHotwordEngine()).resolves.toEqual({
         mode: 'cloud_api',
         capabilityKey: 'groq_whisper',
         providerLabel: findAsrProvider('groq_whisper')?.label,
+        model: 'whisper-large-v3-turbo',
         deepgramKeytermsEnabled: false,
       })
     })
@@ -62,6 +65,7 @@ describe('loadDictationHotwordEngine', () => {
         mode: 'cloud_api',
         capabilityKey: 'qwen_omni',
         providerLabel: findAsrProvider('qwen_omni_35_plus')?.label,
+        model: null,
       })
     })
 
@@ -71,6 +75,7 @@ describe('loadDictationHotwordEngine', () => {
       await expect(loadDictationHotwordEngine()).resolves.toMatchObject({
         mode: 'cloud_api',
         capabilityKey: provider,
+        model: null,
       })
     })
 
@@ -81,6 +86,7 @@ describe('loadDictationHotwordEngine', () => {
         mode: 'cloud_api',
         capabilityKey: 'future_provider',
         providerLabel: 'future_provider',
+        model: null,
         deepgramKeytermsEnabled: false,
       })
     })
