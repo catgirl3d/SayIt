@@ -17,7 +17,7 @@
     "QUOTA_IP_SECONDS": 3600,
     "QUOTA_GLOBAL_SECONDS": 36000,
     "SERVER_DISABLED": false,
-    "DEEPGRAM_MIP_OPT_OUT": false,
+    "DEEPGRAM_MIP_OPT_OUT": true,
     "NOTICE_JSON": {
       "id": "worker-free-quota",
       "level": "info",
