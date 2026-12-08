@@ -64,20 +64,20 @@ function latestSocket(): FakeWebSocket {
   return socket
 }
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  FakeWebSocket.instances = []
+  vi.stubGlobal('WebSocket', FakeWebSocket)
+})
+
+afterEach(() => {
+  disconnect()
+  vi.clearAllTimers()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
 describe('websocket connect() settles when the socket never opens', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-    FakeWebSocket.instances = []
-    vi.stubGlobal('WebSocket', FakeWebSocket)
-  })
-
-  afterEach(() => {
-    disconnect()
-    vi.clearAllTimers()
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-  })
-
   it('rejects when the socket fails before it opens', async () => {
     const pending = connect({})
     latestSocket().fail()
@@ -140,5 +140,44 @@ describe('websocket connect() settles when the socket never opens', () => {
     } finally {
       processEvents.off('unhandledRejection', unhandled)
     }
+  })
+})
+
+describe('websocket server errors', () => {
+  async function openConnection(callbacks: Parameters<typeof connect>[0]): Promise<void> {
+    const connected = connect(callbacks)
+    latestSocket().open()
+    await connected
+  }
+
+  function deliver(payload: Record<string, unknown>): void {
+    latestSocket().onmessage?.({ data: JSON.stringify(payload) })
+  }
+
+  it.each([
+    ['quota_exceeded', 'server_quota_exceeded'],
+    ['provider_busy', 'server_busy'],
+    ['server_disabled', 'server_asr_unavailable'],
+  ] as const)('tags the server code %s as %s', async (workerCode, stableCode) => {
+    const onError = vi.fn()
+    await openConnection({ onError })
+
+    const message = `Server error for ${workerCode}.`
+    deliver({ type: 'error', code: workerCode, message })
+
+    expect(onError).toHaveBeenCalledWith(`sayit_error:${stableCode}:${message}`)
+  })
+
+  it.each([
+    { label: 'another code', extra: { code: 'timeout' } },
+    { label: 'no code', extra: {} },
+  ])('passes an error with $label through as plain text', async ({ extra }) => {
+    const onError = vi.fn()
+    await openConnection({ onError })
+
+    const message = 'Server recognition took too long.'
+    deliver({ type: 'error', message, ...extra })
+
+    expect(onError).toHaveBeenCalledWith(message)
   })
 })

@@ -273,6 +273,29 @@ describe('历史失败原因显示', () => {
       .toBe(en['recorder.processingTimeoutTitle'])
   })
 
+  it('localizes the exhausted free-server quota in the active locale', () => {
+    const record = { failReasonCode: 'server_quota_exceeded' as const }
+
+    setLocale('en')
+    expect(historyFailureReasonDisplay(record)).toBe(en['err.server.quotaExceeded'])
+
+    setLocale('uk')
+    expect(historyFailureReasonDisplay(record)).toBe(uk['err.server.quotaExceeded'])
+  })
+
+  it.each([
+    { code: 'server_busy', key: 'err.server.busy' },
+    { code: 'server_asr_unavailable', key: 'err.server.asrUnavailable' },
+  ] as const)('localizes $code history failures in the active locale', ({ code, key }) => {
+    const record = { failReasonCode: code }
+
+    setLocale('en')
+    expect(historyFailureReasonDisplay(record)).toBe(en[key])
+
+    setLocale('uk')
+    expect(historyFailureReasonDisplay(record)).toBe(uk[key])
+  })
+
   it('老记录没有 code 时原样显示', () => {
     setLocale('en')
     expect(historyFailureReasonDisplay({ failReason: '旧版失败原因' })).toBe('旧版失败原因')

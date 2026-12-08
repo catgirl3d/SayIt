@@ -119,6 +119,9 @@ const HISTORY_FAILURE_KEYS: Record<HistoryFailReasonCode, TranslationKey> = {
   provider_forbidden: 'err.provider.forbidden',
   provider_rate_limit: 'err.provider.rateLimit',
   provider_no_model: 'err.provider.noModel',
+  server_quota_exceeded: 'err.server.quotaExceeded',
+  server_busy: 'err.server.busy',
+  server_asr_unavailable: 'err.server.asrUnavailable',
   provider_failed: 'record.providerFailed',
 }
 

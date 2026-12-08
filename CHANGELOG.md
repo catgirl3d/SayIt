@@ -19,7 +19,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Reasoning effort is now selectable for the generic OpenAI-compatible preset, OpenRouter, Groq, DeepSeek, and Qwen, in addition to OpenAI and OpenCode Go. No reasoning effort is sent until a level is chosen, so an untouched generic preset behaves as before; DeepSeek and Qwen enable thinking for a selected level and keep it off when "none" is chosen.
 
 #### Self-hosted Server
-- Added an optional experimental ASR-only Cloudflare Worker server with deploy-time selection of Deepgram or Groq.
+- Added an optional experimental ASR-only Cloudflare Worker server with deploy-time selection of Deepgram or Groq. When its free daily quota is used up, the server is busy, or recognition on it is unavailable, the app says so instead of pointing to the provider's balance or a connection failure.
 
 ### Changed
 #### Desktop Client
