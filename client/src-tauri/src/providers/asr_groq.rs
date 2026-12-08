@@ -16,6 +16,7 @@
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use super::wav::pcm_to_wav;
+use std::collections::HashSet;
 use std::time::Instant;
 
 const API_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
@@ -121,6 +122,46 @@ fn openai_should_include_prompt(model: &str, language: Option<&str>) -> bool {
     language == Some("zh") && openai_supports_prompt(model)
 }
 
+fn openai_supports_keywords(model: &str) -> bool {
+    model == OPENAI_DEFAULT_MODEL
+}
+
+fn openai_keywords(model: &str, hotwords: &[String]) -> Vec<String> {
+    if !openai_supports_keywords(model) {
+        return Vec::new();
+    }
+
+    let mut seen = HashSet::new();
+    hotwords
+        .iter()
+        .filter_map(|hotword| {
+            // Reject before trimming so forbidden line breaks cannot be sanitized at the edge.
+            if hotword
+                .chars()
+                .any(|character| matches!(character, '<' | '>' | '\r' | '\n'))
+            {
+                return None;
+            }
+            let keyword = hotword.trim();
+            if keyword.is_empty() {
+                return None;
+            }
+            if seen.insert(keyword.to_lowercase()) {
+                Some(keyword.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn openai_keyword_fields(model: &str, hotwords: &[String]) -> Vec<(&'static str, String)> {
+    openai_keywords(model, hotwords)
+        .into_iter()
+        .map(|keyword| ("keywords[]", keyword))
+        .collect()
+}
+
 fn build_form(
     wav: Vec<u8>,
     model: &str,
@@ -151,6 +192,30 @@ fn build_form(
         }
     }
     Ok(form)
+}
+
+fn build_openai_form(
+    wav: Vec<u8>,
+    model: &str,
+    language: Option<&str>,
+    with_prompt: bool,
+    hotwords: &[String],
+    scope: &str,
+) -> Result<(reqwest::multipart::Form, bool), String> {
+    let form = build_form(
+        wav,
+        model,
+        language,
+        openai_language_field(model),
+        with_prompt,
+        scope,
+    )?;
+    let keyword_fields = openai_keyword_fields(model, hotwords);
+    let keywords_attached = !keyword_fields.is_empty();
+    let form = keyword_fields
+        .into_iter()
+        .fold(form, |form, (field, keyword)| form.text(field, keyword));
+    Ok((form, keywords_attached))
 }
 
 fn build_groq_form(
@@ -312,9 +377,8 @@ pub async fn transcribe(
     let language = resolve_language(config);
     let wav = pcm_to_wav(&pcm, sample_rate);
     let wav_bytes = wav.len();
-    let (model, form, api_url, with_prompt) = if is_openai {
+    let (model, form, api_url, with_prompt, keywords_attached) = if is_openai {
         let model = resolve_openai_model(config);
-        let language_field = openai_language_field(&model);
         let with_prompt = openai_should_include_prompt(&model, language.as_deref());
         if language.as_deref() == Some("zh") && !openai_supports_prompt(&model) {
             diag::log(
@@ -323,22 +387,28 @@ pub async fn transcribe(
                 &format!("model={} does not support the transcription prompt", model),
             );
         }
-        let form = build_form(
+        let (form, keywords_attached) = build_openai_form(
             wav,
             &model,
             language.as_deref(),
-            language_field,
             with_prompt,
+            hotwords,
             scope,
         )?;
-        (model, form, OPENAI_API_URL, with_prompt)
+        (model, form, OPENAI_API_URL, with_prompt, keywords_attached)
     } else {
         let (model, form, with_prompt) = build_groq_form(wav, config, language.as_deref(), scope)?;
-        (model, form, API_URL, with_prompt)
+        (model, form, API_URL, with_prompt, false)
     };
 
-    if !hotwords.is_empty() {
-        let reason = if with_prompt {
+    if !hotwords.is_empty() && !keywords_attached {
+        let reason = if is_openai {
+            if openai_supports_keywords(&model) {
+                "no_valid_keywords"
+            } else {
+                "model_does_not_support_keywords"
+            }
+        } else if with_prompt {
             "prompt_field_used_for_punctuation"
         } else {
             "not_wired_up"
@@ -474,14 +544,7 @@ async fn test_openai_connection(config: &AsrProviderConfig) -> TestResult {
 
     let silence = super::connection::silence_pcm();
     let wav = pcm_to_wav(&silence, 16000);
-    let form = match build_form(
-        wav,
-        &model,
-        None,
-        openai_language_field(&model),
-        false,
-        scope,
-    ) {
+    let (form, _) = match build_openai_form(wav, &model, None, false, &[], scope) {
         Ok(form) => form,
         Err(message) => {
             return TestResult {
@@ -808,6 +871,70 @@ mod tests {
     }
 
     #[test]
+    fn openai_keywords_filter_trim_invalid_and_deduplicate_case_insensitively() {
+        let hotwords = [
+            "  Alpha  ".to_string(),
+            "alpha".to_string(),
+            "Äpfel".to_string(),
+            "äPFEL".to_string(),
+            "   ".to_string(),
+            "<invalid".to_string(),
+            "invalid>".to_string(),
+            "\rOnlyInvalid".to_string(),
+            "\nOnlyInvalid".to_string(),
+            "\rGamma".to_string(),
+            "Gamma".to_string(),
+            "line\nbreak".to_string(),
+            "Trailing\n".to_string(),
+            "Trailing".to_string(),
+            "Beta".to_string(),
+        ];
+
+        assert_eq!(
+            openai_keywords("gpt-transcribe", &hotwords),
+            vec![
+                "Alpha".to_string(),
+                "Äpfel".to_string(),
+                "Gamma".to_string(),
+                "Trailing".to_string(),
+                "Beta".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn openai_keywords_are_supported_only_by_gpt_transcribe() {
+        let hotwords = vec!["term".to_string()];
+
+        assert_eq!(openai_keywords("gpt-transcribe", &hotwords), hotwords);
+        for model in [
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe",
+            "whisper-1",
+            "whisper-large-v3-turbo",
+        ] {
+            assert!(
+                openai_keywords(model, &hotwords).is_empty(),
+                "model={model}"
+            );
+        }
+    }
+
+    #[test]
+    fn openai_keyword_fields_repeat_the_keywords_array_name_in_order() {
+        let hotwords = vec!["  First  ".to_string(), "second".to_string()];
+
+        assert_eq!(
+            openai_keyword_fields("gpt-transcribe", &hotwords),
+            vec![
+                ("keywords[]", "First".to_string()),
+                ("keywords[]", "second".to_string()),
+            ]
+        );
+        assert!(openai_keyword_fields("whisper-1", &hotwords).is_empty());
+    }
+
+    #[test]
     fn openai_punctuation_prompt_is_limited_to_supported_models_and_explicit_chinese() {
         assert!(openai_should_include_prompt("gpt-transcribe", Some("zh")));
         assert!(!openai_should_include_prompt("gpt-transcribe", None));
@@ -835,19 +962,16 @@ mod tests {
 
     #[tokio::test]
     async fn groq_multipart_contract_is_unchanged_for_auto_chinese_and_english() {
+        let config = config_with_language(serde_json::json!({ "model": MODEL }));
         for (language, expected_prompt) in [(None, false), (Some("zh"), true), (Some("en"), false)]
         {
             let (url, server) = spawn_http_fixture();
             let client = reqwest::Client::new();
-            let form = build_form(
-                pcm_to_wav(&[1, 2, 3, 4], 16000),
-                MODEL,
-                language,
-                "language",
-                language == Some("zh"),
-                SCOPE,
-            )
-            .unwrap();
+            let (model, form, with_prompt) =
+                build_groq_form(pcm_to_wav(&[1, 2, 3, 4], 16000), &config, language, SCOPE)
+                    .unwrap();
+            assert_eq!(model, MODEL);
+            assert_eq!(with_prompt, expected_prompt);
             let request = request_builder(
                 &client,
                 &url,
@@ -868,12 +992,16 @@ mod tests {
             assert!(wire.contains("Content-Type: audio/wav"));
             assert!(wire.contains("RIFF"));
             assert!(wire.as_bytes().windows(4).any(|part| part == [1, 2, 3, 4]));
-            assert!(wire.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+            assert!(wire.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"));
             assert!(wire.contains("name=\"response_format\"\r\n\r\njson"));
             assert_eq!(wire.contains("name=\"prompt\""), expected_prompt);
             assert_eq!(wire.contains("name=\"language\""), language.is_some());
+            if let Some(language) = language {
+                assert!(wire.contains(&format!("name=\"language\"\r\n\r\n{language}\r\n")));
+            }
+            assert_eq!(wire.matches("name=\"keywords[]\"").count(), 0);
             if expected_prompt {
-                assert!(wire.contains(PUNCTUATION_PROMPT));
+                assert!(wire.contains(&format!("name=\"prompt\"\r\n\r\n{}", PUNCTUATION_PROMPT)));
             }
         }
     }
@@ -955,15 +1083,17 @@ mod tests {
     async fn openai_multipart_uses_selected_model_language_and_header_auth() {
         let (url, server) = spawn_http_fixture();
         let client = reqwest::Client::new();
-        let form = build_form(
+        let hotwords = vec!["  Alpha  ".to_string(), "Beta".to_string()];
+        let (form, keywords_attached) = build_openai_form(
             pcm_to_wav(&[1, 2, 3, 4], 16000),
             "gpt-transcribe",
             Some("zh"),
-            openai_language_field("gpt-transcribe"),
             openai_should_include_prompt("gpt-transcribe", Some("zh")),
+            &hotwords,
             OPENAI_SCOPE,
         )
         .unwrap();
+        assert!(keywords_attached);
         let request = request_builder(
             &client,
             &url,
@@ -986,6 +1116,134 @@ mod tests {
         assert!(wire.contains("name=\"response_format\"\r\n\r\njson"));
         assert!(wire.contains("name=\"prompt\""));
         assert!(wire.contains(PUNCTUATION_PROMPT));
+        assert!(wire.contains("name=\"keywords[]\"\r\n\r\nAlpha"));
+        assert!(wire.contains("name=\"keywords[]\"\r\n\r\nBeta"));
+        assert_eq!(wire.matches("name=\"keywords[]\"").count(), 2);
+        let alpha_position = wire
+            .find("name=\"keywords[]\"\r\n\r\nAlpha")
+            .expect("Alpha keyword field is missing");
+        let beta_position = wire
+            .find("name=\"keywords[]\"\r\n\r\nBeta")
+            .expect("Beta keyword field is missing");
+        assert!(
+            alpha_position < beta_position,
+            "keyword fields are out of order"
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_whisper_1_omits_keywords_but_preserves_language_and_prompt() {
+        let (url, server) = spawn_http_fixture();
+        let client = reqwest::Client::new();
+        let hotwords = vec!["Alpha".to_string()];
+        let (form, keywords_attached) = build_openai_form(
+            pcm_to_wav(&[1, 2, 3, 4], 16000),
+            "whisper-1",
+            Some("zh"),
+            openai_should_include_prompt("whisper-1", Some("zh")),
+            &hotwords,
+            OPENAI_SCOPE,
+        )
+        .unwrap();
+        assert!(!keywords_attached);
+        let request = request_builder(
+            &client,
+            &url,
+            "openai-test-key",
+            form,
+            std::time::Duration::from_secs(5),
+        )
+        .build()
+        .unwrap();
+
+        let response = client.execute(request).await.unwrap();
+        assert!(response.status().is_success());
+        let wire = server.join().unwrap();
+        assert!(wire.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"));
+        assert!(wire.contains("name=\"language\"\r\n\r\nzh\r\n"));
+        assert!(!wire.contains("name=\"languages[]\""));
+        assert!(wire.contains(&format!("name=\"prompt\"\r\n\r\n{}", PUNCTUATION_PROMPT)));
+        assert_eq!(wire.matches("name=\"keywords[]\"").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn openai_gpt_transcribe_omits_keywords_for_all_invalid_hotwords() {
+        let (url, server) = spawn_http_fixture();
+        let client = reqwest::Client::new();
+        let hotwords = vec![
+            "   ".to_string(),
+            "<invalid>".to_string(),
+            "line\nbreak".to_string(),
+            "carriage\rreturn".to_string(),
+        ];
+        let (form, keywords_attached) = build_openai_form(
+            pcm_to_wav(&[1, 2, 3, 4], 16000),
+            "gpt-transcribe",
+            Some("en"),
+            false,
+            &hotwords,
+            OPENAI_SCOPE,
+        )
+        .unwrap();
+        assert!(!keywords_attached);
+        let request = request_builder(
+            &client,
+            &url,
+            "openai-test-key",
+            form,
+            std::time::Duration::from_secs(5),
+        )
+        .build()
+        .unwrap();
+
+        let response = client.execute(request).await.unwrap();
+        assert!(response.status().is_success());
+        let wire = server.join().unwrap();
+        assert!(wire.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"));
+        assert!(wire.contains("name=\"languages[]\"\r\n\r\nen\r\n"));
+        assert_eq!(wire.matches("name=\"keywords[]\"").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn openai_auto_config_omits_language_fields_but_keeps_keywords() {
+        let config = config_for(
+            "openai_transcribe",
+            serde_json::json!({ "model": "gpt-transcribe", "language": "auto" }),
+        );
+        let model = resolve_openai_model(&config);
+        let language = resolve_language(&config);
+        assert_eq!(language, None);
+        let hotwords = vec!["agenda".to_string()];
+        let (form, keywords_attached) = build_openai_form(
+            pcm_to_wav(&[1, 2, 3, 4], 16000),
+            &model,
+            language.as_deref(),
+            openai_should_include_prompt(&model, language.as_deref()),
+            &hotwords,
+            OPENAI_SCOPE,
+        )
+        .unwrap();
+        assert!(keywords_attached);
+        let (url, server) = spawn_http_fixture();
+        let client = reqwest::Client::new();
+        let request = request_builder(
+            &client,
+            &url,
+            "openai-test-key",
+            form,
+            std::time::Duration::from_secs(5),
+        )
+        .build()
+        .unwrap();
+
+        let response = client.execute(request).await.unwrap();
+        assert!(response.status().is_success());
+        let wire = server.join().unwrap();
+        assert!(wire.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"));
+        assert!(!wire.contains("name=\"language\""));
+        assert!(!wire.contains("name=\"languages[]\""));
+        assert!(wire.contains("name=\"keywords[]\"\r\n\r\nagenda"));
+        assert_eq!(wire.matches("name=\"keywords[]\"").count(), 1);
     }
 
     #[tokio::test]
@@ -993,15 +1251,17 @@ mod tests {
         for (language, expected_language_field) in [(None, false), (Some("en"), true)] {
             let (url, server) = spawn_http_fixture();
             let client = reqwest::Client::new();
-            let form = build_form(
+            let hotwords = vec!["agenda".to_string()];
+            let (form, keywords_attached) = build_openai_form(
                 pcm_to_wav(&[1, 2, 3, 4], 16000),
                 "gpt-transcribe",
                 language,
-                openai_language_field("gpt-transcribe"),
                 openai_should_include_prompt("gpt-transcribe", language),
+                &hotwords,
                 OPENAI_SCOPE,
             )
             .unwrap();
+            assert!(keywords_attached);
             let request = request_builder(
                 &client,
                 &url,
@@ -1019,6 +1279,8 @@ mod tests {
                 expected_language_field
             );
             assert!(!wire.contains("name=\"prompt\""));
+            assert!(wire.contains("name=\"keywords[]\"\r\n\r\nagenda"));
+            assert_eq!(wire.matches("name=\"keywords[]\"").count(), 1);
         }
     }
 

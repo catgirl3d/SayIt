@@ -56,12 +56,18 @@ const TASK_RETIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_LIVE_PCM_BYTES: usize = 384_000;
 const MAX_LIVE_PCM_BASE64_BYTES: usize = ((MAX_LIVE_PCM_BYTES + 2) / 3) * 4;
+const HOTWORD_LIMIT: usize = 100;
 /// Lowercase marker inside Deepgram's `err_msg` that identifies the keyterm-overflow
 /// rejection. Matching the marker instead of the full sentence keeps the recovery path
 /// working when Deepgram adds context around it; the HTTP 400 gate, the non-empty
 /// keyterm check and the bounded body read still keep unrelated rejections out of it.
 const KEYTERM_LIMIT_MARKER: &str = "keyterm limit exceeded";
 const MAX_KEYTERM_ERROR_BODY_BYTES: usize = 16 * 1024;
+
+#[cfg(test)]
+pub fn hotword_limit_for_docs() -> usize {
+    HOTWORD_LIMIT
+}
 
 type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -395,11 +401,32 @@ fn resolve_keyterms(config: &AsrProviderConfig, hotwords: &[String]) -> Vec<Stri
     {
         return Vec::new();
     }
-    hotwords
+
+    let mut seen = std::collections::HashSet::new();
+    let mut keyterms: Vec<String> = hotwords
         .iter()
+        .map(|term| term.trim())
         .filter(|term| !term.is_empty())
-        .cloned()
-        .collect()
+        .filter(|term| seen.insert(term.to_lowercase()))
+        .map(ToString::to_string)
+        .collect();
+    let unique = keyterms.len();
+    if unique > HOTWORD_LIMIT {
+        let dropped = unique - HOTWORD_LIMIT;
+        diag::log(
+            SCOPE,
+            "keyterms_truncated",
+            &format!(
+                "input={} unique={} kept={} dropped={}",
+                hotwords.len(),
+                unique,
+                HOTWORD_LIMIT,
+                dropped
+            ),
+        );
+        keyterms.truncate(HOTWORD_LIMIT);
+    }
+    keyterms
 }
 
 /// Percent-encode a query value. The values come from local config (model and
@@ -2993,8 +3020,14 @@ mod tests {
     }
 
     #[test]
-    fn keyterms_require_the_literal_boolean_opt_in_and_ignore_empty_terms() {
-        let hotwords = vec!["first".to_string(), String::new(), "second".to_string()];
+    fn keyterms_require_the_literal_boolean_opt_in_and_sanitize_terms() {
+        let hotwords = vec![
+            " First ".to_string(),
+            "first".to_string(),
+            " \t".to_string(),
+            " Second ".to_string(),
+            "SECOND".to_string(),
+        ];
         for extra in [
             serde_json::json!({}),
             serde_json::json!({ "keyterms_enabled": false }),
@@ -3009,7 +3042,63 @@ mod tests {
                 &test_config(serde_json::json!({ "keyterms_enabled": true })),
                 &hotwords
             ),
-            vec!["first".to_string(), "second".to_string()]
+            vec!["First".to_string(), "Second".to_string()]
+        );
+    }
+
+    #[test]
+    fn keyterms_are_capped_at_100_in_input_order() {
+        let hotwords: Vec<String> = (0..101).map(|index| format!("term-{index}")).collect();
+        let resolved = resolve_keyterms(
+            &test_config(serde_json::json!({ "keyterms_enabled": true })),
+            &hotwords,
+        );
+
+        assert_eq!(resolved.len(), 100);
+        assert_eq!(resolved, hotwords[..100].to_vec());
+    }
+
+    #[test]
+    fn keyterm_url_contains_the_first_100_resolved_terms_in_input_order() {
+        let hotwords: Vec<String> = (0..101).map(|index| format!("term-{index}")).collect();
+        let resolved = resolve_keyterms(
+            &test_config(serde_json::json!({ "keyterms_enabled": true })),
+            &hotwords,
+        );
+        let url = build_listen_url(
+            "wss://api.deepgram.com/v1/listen",
+            "nova-3",
+            "multi",
+            16000,
+            &resolved,
+        );
+        let keyterms: Vec<String> = reqwest::Url::parse(&url)
+            .unwrap()
+            .query_pairs()
+            .filter_map(|(key, value)| (key == "keyterm").then(|| value.into_owned()))
+            .collect();
+
+        assert_eq!(keyterms.len(), 100);
+        assert_eq!(keyterms, hotwords[..100].to_vec());
+    }
+
+    #[test]
+    fn keyterms_deduplicate_case_insensitively_preserving_first_spelling_and_order() {
+        let hotwords = vec![
+            "Alpha".to_string(),
+            " beta ".to_string(),
+            "ALPHA".to_string(),
+            "Beta".to_string(),
+            "gamma".to_string(),
+            "GAMMA".to_string(),
+        ];
+
+        assert_eq!(
+            resolve_keyterms(
+                &test_config(serde_json::json!({ "keyterms_enabled": true })),
+                &hotwords
+            ),
+            vec!["Alpha".to_string(), "beta".to_string(), "gamma".to_string()]
         );
     }
 

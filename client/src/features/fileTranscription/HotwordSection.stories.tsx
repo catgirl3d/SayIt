@@ -190,7 +190,7 @@ export const WordCapReached: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
 
-    await expect(canvas.getByText(/use only the first 100 words/)).toBeVisible()
+    await expect(canvas.getByText(/uses only the first 100 words/)).toBeVisible()
   },
 }
 

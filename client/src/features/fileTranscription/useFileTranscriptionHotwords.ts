@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { resolveAsrDispatchProvider } from '@/services/settings/asrProviderCatalog'
-import { foldHotwordDelivery, type AsrHotwordCapability } from '@/lib/asrModels'
+import {
+  foldHotwordDelivery,
+  hotwordClientCapForModel,
+  hotwordDeliveryForModel,
+  type AsrHotwordCapability,
+} from '@/lib/asrModels'
 import { loadAsrHotwordCapabilityMatrix } from '@/services/hotwords/capabilityMatrix'
 import { loadHotwordCatalog, type HotwordCatalog } from '@/services/hotwords/settings'
 import {
@@ -41,13 +46,26 @@ export function useFileTranscriptionHotwords({
 
   // The provider delivery verdict is the Rust capability matrix, so the page warns for exactly
   // the providers that ignore hotwords instead of keeping a second list of its own.
-  const providerCapability = hotwordCapabilities !== null && selectedCloudProfile
-    ? hotwordCapabilities[resolveAsrDispatchProvider(selectedCloudProfile.provider)]
+  const selectedProviderKey = selectedCloudProfile === null
+    ? null
+    : resolveAsrDispatchProvider(selectedCloudProfile.provider)
+  const providerCapability = hotwordCapabilities !== null && selectedProviderKey !== null
+    ? hotwordCapabilities[selectedProviderKey]
     : undefined
   const providerDelivery = selectedCloudProfile === null || hotwordCapabilities === null
     ? null
-    : foldHotwordDelivery(providerCapability?.delivery ?? 'unknown_provider')
-  const providerClientCap = providerCapability?.clientCap ?? null
+    : foldHotwordDelivery(selectedProviderKey === null || providerCapability === undefined
+      ? 'unknown_provider'
+      : hotwordDeliveryForModel(
+        selectedProviderKey,
+        selectedCloudProfile.model,
+        providerCapability.delivery,
+      ))
+  const providerClientCap = providerDelivery === 'sent'
+    && selectedProviderKey !== null
+    && selectedCloudProfile !== null
+    ? hotwordClientCapForModel(selectedProviderKey, selectedCloudProfile.model, providerCapability?.clientCap ?? null)
+    : null
   // The preview and the start request share this plan, so the words shown are the words sent.
   const hotwordPlan = useMemo(() => buildHotwordPlan({
     mode: hotwordMode,

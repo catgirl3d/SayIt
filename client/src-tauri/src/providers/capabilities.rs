@@ -29,15 +29,15 @@ const CLOUD_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
     ("qwen_omni", HotwordDelivery::Instruction, None),
     ("mimo", HotwordDelivery::NotWiredUp, None),
     ("groq_whisper", HotwordDelivery::NotWiredUp, None),
-    ("openai_transcribe", HotwordDelivery::NotWiredUp, None),
-    ("gemini_transcribe", HotwordDelivery::Instruction, Some(100)),
+    ("openai_transcribe", HotwordDelivery::Vocabulary, None),
+    ("gemini_transcribe", HotwordDelivery::Vocabulary, Some(100)),
     (
         "openrouter_transcribe",
-        HotwordDelivery::ProtocolHasNoSlot,
-        None,
+        HotwordDelivery::Vocabulary,
+        Some(1000),
     ),
     ("openai_compat", HotwordDelivery::Instruction, None),
-    ("deepgram", HotwordDelivery::Vocabulary, None),
+    ("deepgram", HotwordDelivery::Vocabulary, Some(100)),
 ];
 
 const UI_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
@@ -225,27 +225,36 @@ pub async fn test_asr_connection() {}
             hotword_capability("qwen_audio_stream").delivery,
             HotwordDelivery::Vocabulary
         );
-        for provider in ["qwen_omni", "gemini_transcribe", "openai_compat"] {
+        for provider in ["qwen_omni", "openai_compat"] {
             assert_eq!(
                 hotword_capability(provider).delivery,
                 HotwordDelivery::Instruction,
                 "{provider}"
             );
         }
-        for provider in ["mimo", "groq_whisper", "openai_transcribe", "local"] {
+        for provider in ["mimo", "groq_whisper", "local"] {
             assert_eq!(
                 hotword_capability(provider).delivery,
                 HotwordDelivery::NotWiredUp,
                 "{provider}"
             );
         }
+        for provider in [
+            "qwen_audio_stream",
+            "gemini_transcribe",
+            "openai_transcribe",
+            "openrouter_transcribe",
+            "deepgram",
+        ] {
+            assert_eq!(
+                hotword_capability(provider).delivery,
+                HotwordDelivery::Vocabulary,
+                "{provider}"
+            );
+        }
         assert_eq!(
-            hotword_capability("deepgram").delivery,
-            HotwordDelivery::Vocabulary
-        );
-        assert_eq!(
-            hotword_capability("openrouter_transcribe").delivery,
-            HotwordDelivery::ProtocolHasNoSlot
+            hotword_capability("server").delivery,
+            HotwordDelivery::Context
         );
     }
 
@@ -259,7 +268,15 @@ pub async fn test_asr_connection() {}
             hotword_capability("gemini_transcribe").client_cap,
             Some(crate::providers::asr_gemini::hotword_limit_for_docs())
         );
-        assert_eq!(hotword_capability("deepgram").client_cap, None);
+        assert_eq!(
+            hotword_capability("deepgram").client_cap,
+            Some(crate::providers::asr_deepgram::hotword_limit_for_docs())
+        );
+        assert_eq!(
+            hotword_capability("openrouter_transcribe").client_cap,
+            Some(1000)
+        );
+        assert_eq!(hotword_capability("openai_transcribe").client_cap, None);
 
         let matrix = asr_hotword_capability_matrix();
         let capped_providers: BTreeSet<_> = matrix
@@ -269,8 +286,55 @@ pub async fn test_asr_connection() {}
             .collect();
         assert_eq!(
             capped_providers,
-            ["gemini_transcribe", "qwen_audio_stream"].into()
+            [
+                "deepgram",
+                "gemini_transcribe",
+                "openrouter_transcribe",
+                "qwen_audio_stream",
+            ]
+            .into()
         );
+    }
+
+    #[test]
+    fn capability_matrix_matches_the_explicit_provider_contract() {
+        let matrix = asr_hotword_capability_matrix();
+        let actual: HashMap<String, (HotwordDelivery, Option<usize>)> = matrix
+            .into_iter()
+            .map(|(provider, capability)| (provider, (capability.delivery, capability.client_cap)))
+            .collect();
+        let expected: HashMap<String, (HotwordDelivery, Option<usize>)> = [
+            ("doubao", (HotwordDelivery::Context, None)),
+            ("doubao_v2", (HotwordDelivery::Context, None)),
+            ("qwen", (HotwordDelivery::Context, None)),
+            ("aliyun", (HotwordDelivery::Context, None)),
+            ("qwen_realtime", (HotwordDelivery::Context, None)),
+            (
+                "qwen_audio_stream",
+                (HotwordDelivery::Vocabulary, Some(100)),
+            ),
+            ("qwen_omni", (HotwordDelivery::Instruction, None)),
+            ("mimo", (HotwordDelivery::NotWiredUp, None)),
+            ("groq_whisper", (HotwordDelivery::NotWiredUp, None)),
+            ("local", (HotwordDelivery::NotWiredUp, None)),
+            ("openai_transcribe", (HotwordDelivery::Vocabulary, None)),
+            (
+                "gemini_transcribe",
+                (HotwordDelivery::Vocabulary, Some(100)),
+            ),
+            (
+                "openrouter_transcribe",
+                (HotwordDelivery::Vocabulary, Some(1000)),
+            ),
+            ("deepgram", (HotwordDelivery::Vocabulary, Some(100))),
+            ("openai_compat", (HotwordDelivery::Instruction, None)),
+            ("server", (HotwordDelivery::Context, None)),
+        ]
+        .into_iter()
+        .map(|(provider, capability)| (provider.to_string(), capability))
+        .collect();
+
+        assert_eq!(actual, expected);
     }
 
     #[test]

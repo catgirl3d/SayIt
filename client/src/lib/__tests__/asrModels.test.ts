@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest'
+import en from '@/i18n/locales/en.json'
+import uk from '@/i18n/locales/uk.json'
 import * as asrModels from '../asrModels'
 import {
   buildCloudAsrExtra,
   getCloudAsrSupportedLanguages,
+  hotwordCapabilityNoteKey,
+  hotwordClientCapForModel,
+  hotwordDeliveryForModel,
+  hotwordSupportDependsOnModel,
   isLiveRecognitionProvider,
   isQwenOmniProvider,
   isStreamingDisplayCapable,
@@ -290,18 +296,88 @@ describe('foldHotwordDelivery', () => {
   })
 })
 
-describe('hotwordCapabilityNoteKey', () => {
-  const noteKey = (asrModels as typeof asrModels & {
-    hotwordCapabilityNoteKey?: (provider: string) => string | null
-  }).hotwordCapabilityNoteKey
+describe('hotwordDeliveryForModel', () => {
+  it('keeps OpenAI hotwords only for gpt-transcribe', () => {
+    expect(hotwordDeliveryForModel('openai_transcribe', 'gpt-transcribe', 'vocabulary')).toBe('vocabulary')
+    expect(hotwordDeliveryForModel('openai_transcribe', 'whisper-1', 'vocabulary')).toBe('protocol_has_no_slot')
+  })
 
+  it('keeps OpenRouter hotwords only for the supported models', () => {
+    expect(hotwordDeliveryForModel('openrouter_transcribe', 'openai/gpt-transcribe', 'vocabulary')).toBe('vocabulary')
+    expect(hotwordDeliveryForModel('openrouter_transcribe', 'deepgram/nova-3', 'vocabulary')).toBe('vocabulary')
+    expect(hotwordDeliveryForModel('openrouter_transcribe', 'qwen/qwen3-asr-flash-2026-02-10', 'vocabulary'))
+      .toBe('protocol_has_no_slot')
+  })
+
+  it('leaves delivery unchanged when the model is unknown or the provider is not model-gated', () => {
+    expect(hotwordDeliveryForModel('openai_transcribe', null, 'vocabulary')).toBe('vocabulary')
+    expect(hotwordDeliveryForModel('openrouter_transcribe', undefined, 'vocabulary')).toBe('vocabulary')
+    expect(hotwordDeliveryForModel('deepgram', 'nova-3', 'vocabulary')).toBe('vocabulary')
+  })
+
+  it('leaves inherited object names outside the model-gated provider list', () => {
+    expect(hotwordSupportDependsOnModel('constructor')).toBe(false)
+    expect(hotwordDeliveryForModel('constructor', 'model', 'context')).toBe('context')
+  })
+})
+
+describe('hotwordSupportDependsOnModel', () => {
+  it('marks only OpenAI and OpenRouter transcription providers as model-dependent', () => {
+    expect(hotwordSupportDependsOnModel('openai_transcribe')).toBe(true)
+    expect(hotwordSupportDependsOnModel('openrouter_transcribe')).toBe(true)
+    expect(hotwordSupportDependsOnModel('gemini_transcribe')).toBe(false)
+    expect(hotwordSupportDependsOnModel('deepgram')).toBe(false)
+  })
+})
+
+describe('hotwordClientCapForModel', () => {
+  it('limits OpenRouter Nova-3 to the Rust request cap without increasing lower caps', () => {
+    expect(hotwordClientCapForModel('openrouter_transcribe', 'deepgram/nova-3', 1000)).toBe(100)
+    expect(hotwordClientCapForModel('openrouter_transcribe', 'deepgram/nova-3', 50)).toBe(50)
+  })
+
+  it('keeps the OpenRouter gpt-transcribe cap unchanged', () => {
+    expect(hotwordClientCapForModel('openrouter_transcribe', 'openai/gpt-transcribe', 1000)).toBe(1000)
+  })
+
+  it('keeps the cap unchanged for an unknown model or another provider', () => {
+    expect(hotwordClientCapForModel('openrouter_transcribe', null, 1000)).toBe(1000)
+    expect(hotwordClientCapForModel('openrouter_transcribe', undefined, 1000)).toBe(1000)
+    expect(hotwordClientCapForModel('deepgram', 'nova-3', 1000)).toBe(1000)
+    expect(hotwordClientCapForModel('openrouter_transcribe', 'deepgram/nova-3', null)).toBeNull()
+  })
+})
+
+describe('hotwordCapabilityNoteKey', () => {
   it.each([
     ['doubao', 'dict.note.doubao'],
     ['doubao_v2', 'dict.note.doubao'],
     ['qwen_realtime', 'dict.note.qwenRealtime'],
     ['deepgram', 'dict.note.deepgram'],
+    ['openai_transcribe', 'dict.note.openai'],
+    ['openrouter_transcribe', 'dict.note.openrouter'],
+    ['server', 'dict.note.server'],
     ['qwen', null],
   ])('maps provider %s to its support note', (provider, expected) => {
-    expect(noteKey?.(provider)).toBe(expected)
+    expect(hotwordCapabilityNoteKey(provider)).toBe(expected)
+  })
+
+  it('defines every used note key in both supported locales', () => {
+    const providers = [
+      'doubao',
+      'doubao_v2',
+      'qwen_realtime',
+      'deepgram',
+      'openai_transcribe',
+      'openrouter_transcribe',
+      'server',
+    ]
+    const noteKeys = new Set(providers.map((provider) => hotwordCapabilityNoteKey(provider)))
+
+    for (const noteKey of noteKeys) {
+      if (noteKey === null) continue
+      expect(Object.prototype.hasOwnProperty.call(en, noteKey), `${noteKey} missing from en`).toBe(true)
+      expect(Object.prototype.hasOwnProperty.call(uk, noteKey), `${noteKey} missing from uk`).toBe(true)
+    }
   })
 })

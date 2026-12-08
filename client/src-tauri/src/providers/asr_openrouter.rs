@@ -6,6 +6,8 @@ const API_URL: &str = "https://openrouter.ai/api/v1/audio/transcriptions";
 const DEFAULT_MODEL: &str = "openai/gpt-transcribe";
 const SCOPE: &str = "openrouter/asr";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const GPT_TRANSCRIBE_KEYTERM_CAP: usize = 1000;
+const NOVA_3_KEYTERM_CAP: usize = 100;
 
 fn resolve_model(config: &AsrProviderConfig) -> String {
     config
@@ -29,13 +31,71 @@ fn resolve_language(config: &AsrProviderConfig) -> Option<String> {
     (raw != "auto").then(|| raw.to_string())
 }
 
-fn build_body(model: &str, wav_b64: String, language: Option<&str>) -> serde_json::Value {
+fn keyterm_cap(model: &str) -> Option<usize> {
+    match model {
+        "openai/gpt-transcribe" => Some(GPT_TRANSCRIBE_KEYTERM_CAP),
+        "deepgram/nova-3" => Some(NOVA_3_KEYTERM_CAP),
+        _ => None,
+    }
+}
+
+fn sanitize_keyterms(hotwords: &[String], cap: Option<usize>) -> Vec<String> {
+    let mut keyterms = Vec::new();
+    let mut normalized_keyterms = Vec::new();
+    for hotword in hotwords {
+        if let Some(cap) = cap {
+            if keyterms.len() >= cap {
+                break;
+            }
+        }
+        let trimmed = hotword.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 100 {
+            continue;
+        }
+        let normalized = trimmed.to_lowercase();
+        if normalized_keyterms
+            .iter()
+            .any(|keyterm| keyterm == &normalized)
+        {
+            continue;
+        }
+        keyterms.push(trimmed.to_string());
+        normalized_keyterms.push(normalized);
+    }
+    keyterms
+}
+
+fn build_body(
+    model: &str,
+    wav_b64: String,
+    language: Option<&str>,
+    hotwords: &[String],
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
         "input_audio": { "data": wav_b64, "format": "wav" },
         "temperature": 0,
         "response_format": "json"
     });
+    let cap = keyterm_cap(model);
+    let keyterms = sanitize_keyterms(hotwords, cap);
+    if !keyterms.is_empty() {
+        if cap.is_some() {
+            body["keyterms"] = serde_json::json!(keyterms);
+        } else {
+            diag::log(
+                SCOPE,
+                "hotwords_ignored",
+                &format!(
+                    "count={} reason=model_does_not_support_keyterms",
+                    keyterms.len()
+                ),
+            );
+        }
+    }
     if let Some(language) = language {
         body["language"] = serde_json::json!(language);
     }
@@ -132,19 +192,12 @@ pub async fn transcribe(
     hotwords: &[String],
     request_timeout: Option<Duration>,
 ) -> Result<AsrResult, String> {
-    if !hotwords.is_empty() {
-        diag::log(
-            SCOPE,
-            "hotwords_ignored",
-            &format!("count={} reason=protocol_has_no_slot", hotwords.len()),
-        );
-    }
-
     transcribe_to_endpoint(
         API_URL,
         audio_pcm_b64,
         sample_rate,
         config,
+        hotwords,
         request_timeout.unwrap_or(REQUEST_TIMEOUT),
     )
     .await
@@ -155,6 +208,7 @@ async fn transcribe_to_endpoint(
     audio_pcm_b64: &str,
     sample_rate: u32,
     config: &AsrProviderConfig,
+    hotwords: &[String],
     request_timeout: Duration,
 ) -> Result<AsrResult, String> {
     if config.api_key.trim().is_empty() {
@@ -186,7 +240,7 @@ async fn transcribe_to_endpoint(
     let language = resolve_language(config);
     let wav = super::wav::pcm_to_wav(&pcm, sample_rate);
     let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
-    let body = build_body(&model, wav_b64, language.as_deref());
+    let body = build_body(&model, wav_b64, language.as_deref(), hotwords);
     let audio_seconds = pcm.len() as f64 / (sample_rate.max(1) as f64 * 2.0);
     diag::log(
         SCOPE,
@@ -276,7 +330,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let silence = super::connection::silence_pcm();
     let wav = super::wav::pcm_to_wav(&silence, 16000);
     let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
-    let body = build_body(&model, wav_b64, resolve_language(config).as_deref());
+    let body = build_body(&model, wav_b64, resolve_language(config).as_deref(), &[]);
     if build_request(&config.api_key, &body).is_err() {
         return TestResult {
             ok: false,
@@ -328,7 +382,7 @@ mod tests {
 
     #[test]
     fn json_request_has_audio_language_and_auth_without_attribution_headers() {
-        let body = build_body("vendor/model-slug", "QUJD".to_string(), Some("ja"));
+        let body = build_body("vendor/model-slug", "QUJD".to_string(), Some("ja"), &[]);
         assert_eq!(body["model"], "vendor/model-slug");
         assert_eq!(body["input_audio"]["data"], "QUJD");
         assert_eq!(body["input_audio"]["format"], "wav");
@@ -360,8 +414,99 @@ mod tests {
             resolve_language(&config("key", serde_json::json!({ "language": "auto" }))),
             None
         );
-        let body = build_body(DEFAULT_MODEL, "QUJD".to_string(), None);
+        let body = build_body(DEFAULT_MODEL, "QUJD".to_string(), None, &[]);
         assert!(body.get("language").is_none());
+    }
+
+    #[test]
+    fn gpt_transcribe_request_includes_keyterms_in_order() {
+        let hotwords = vec!["first term".to_string(), "second term".to_string()];
+        let body = build_body("openai/gpt-transcribe", "QUJD".to_string(), None, &hotwords);
+
+        assert_eq!(
+            body["keyterms"],
+            serde_json::json!(["first term", "second term"])
+        );
+    }
+
+    #[test]
+    fn keyterm_at_the_100_character_limit_is_kept() {
+        let term = "a".repeat(100);
+        let hotwords = vec![term.clone()];
+
+        assert_eq!(
+            sanitize_keyterms(&hotwords, Some(GPT_TRANSCRIBE_KEYTERM_CAP)),
+            vec![term]
+        );
+    }
+
+    #[test]
+    fn keyterm_over_the_100_character_limit_is_dropped() {
+        let hotwords = vec!["b".repeat(101)];
+
+        assert!(sanitize_keyterms(&hotwords, Some(GPT_TRANSCRIBE_KEYTERM_CAP)).is_empty());
+    }
+
+    #[test]
+    fn gpt_transcribe_keyterms_are_capped_at_1000() {
+        let mut hotwords = vec![
+            "  term-0  ".to_string(),
+            "TERM-0".to_string(),
+            "".to_string(),
+        ];
+        hotwords.extend((1..=1000).map(|index| format!("term-{index}")));
+        let body = build_body("openai/gpt-transcribe", "QUJD".to_string(), None, &hotwords);
+        let keyterms = body["keyterms"].as_array().unwrap();
+
+        assert_eq!(keyterms.len(), 1000);
+        assert_eq!(keyterms[0].as_str(), Some("term-0"));
+        assert_eq!(keyterms[999].as_str(), Some("term-999"));
+    }
+
+    #[test]
+    fn deepgram_nova_3_keyterms_are_capped_at_100() {
+        let hotwords = (0..101)
+            .map(|index| format!("term-{index}"))
+            .collect::<Vec<_>>();
+        let body = build_body("deepgram/nova-3", "QUJD".to_string(), None, &hotwords);
+        let keyterms = body["keyterms"].as_array().unwrap();
+
+        assert_eq!(keyterms.len(), 100);
+        assert_eq!(keyterms[99].as_str(), Some("term-99"));
+    }
+
+    #[test]
+    fn unsupported_model_omits_keyterms() {
+        let hotwords = vec!["term".to_string()];
+        let body = build_body("vendor/model-slug", "QUJD".to_string(), None, &hotwords);
+
+        assert!(body.get("keyterms").is_none());
+    }
+
+    #[test]
+    fn keyterms_are_trimmed_and_case_insensitively_deduplicated() {
+        let hotwords = vec![
+            "  First Term  ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "first term".to_string(),
+            "\tSecond\t".to_string(),
+            "SECOND".to_string(),
+            "Third".to_string(),
+        ];
+        let body = build_body("openai/gpt-transcribe", "QUJD".to_string(), None, &hotwords);
+
+        assert_eq!(
+            body["keyterms"],
+            serde_json::json!(["First Term", "Second", "Third"])
+        );
+    }
+
+    #[test]
+    fn empty_hotwords_omit_keyterms() {
+        let body = build_body("openai/gpt-transcribe", "QUJD".to_string(), None, &[]);
+
+        assert!(body.get("keyterms").is_none());
     }
 
     #[test]
@@ -419,6 +564,7 @@ mod tests {
             "AQIDBA==",
             16000,
             &config("fixture-api-key", serde_json::json!({})),
+            &[],
             REQUEST_TIMEOUT,
         )
         .await
@@ -436,14 +582,16 @@ mod tests {
             200,
             r#"{"text":"fixture transcript"}"#.to_string(),
         );
+        let hotwords = vec!["fixture term".to_string()];
         let result = transcribe_to_endpoint(
             &url,
             "AQIDBA==",
             16000,
             &config(
                 "fixture-api-key",
-                serde_json::json!({ "model": "vendor/model-slug", "language": "ja" }),
+                serde_json::json!({ "model": "openai/gpt-transcribe", "language": "ja" }),
             ),
+            &hotwords,
             REQUEST_TIMEOUT,
         )
         .await
@@ -458,8 +606,9 @@ mod tests {
         );
         let header_end = request.find("\r\n\r\n").unwrap() + 4;
         let body: serde_json::Value = serde_json::from_str(&request[header_end..]).unwrap();
-        assert_eq!(body["model"], "vendor/model-slug");
+        assert_eq!(body["model"], "openai/gpt-transcribe");
         assert_eq!(body["language"], "ja");
+        assert_eq!(body["keyterms"], serde_json::json!(["fixture term"]));
         let wav = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
             body["input_audio"]["data"].as_str().unwrap(),

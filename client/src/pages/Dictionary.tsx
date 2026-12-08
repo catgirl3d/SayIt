@@ -23,6 +23,9 @@ import { ASR_PROVIDERS, findAsrProvider } from '@/services/settings/asrProviderC
 import {
   foldHotwordDelivery,
   hotwordCapabilityNoteKey,
+  hotwordClientCapForModel,
+  hotwordDeliveryForModel,
+  hotwordSupportDependsOnModel,
   type AsrHotwordCapability,
   type FoldedHotwordDelivery,
   type HotwordCapabilityNoteKey,
@@ -35,6 +38,7 @@ interface HotwordCapabilityRow {
   status: FoldedHotwordDelivery
   clientCap: number | null
   noteKey: HotwordCapabilityNoteKey | null
+  conditional: boolean
 }
 
 function capabilityLabels(provider: string): string[] {
@@ -58,10 +62,11 @@ function buildHotwordCapabilityRows(
   for (const [provider, capability] of Object.entries(matrix)) {
     const status = foldHotwordDelivery(capability.delivery)
     const noteKey = hotwordCapabilityNoteKey(provider)
+    const conditional = hotwordSupportDependsOnModel(provider)
     for (const label of capabilityLabels(provider)) {
-      const key = JSON.stringify([label, status, capability.clientCap, noteKey])
+      const key = JSON.stringify([label, status, capability.clientCap, noteKey, conditional])
       if (!grouped.has(key)) {
-        grouped.set(key, { label, status, clientCap: capability.clientCap, noteKey })
+        grouped.set(key, { label, status, clientCap: capability.clientCap, noteKey, conditional })
       }
     }
   }
@@ -260,7 +265,19 @@ export default function Dictionary() {
   // "Full" is at-or-over the budget: no further preset can be added even with zero new tokens.
   const tokensFull = hotwordTokens >= HOTWORD_TOKEN_BUDGET
   // Only the dictation engine's own word cap applies; engines without one show no word-cap line.
-  const dictationWordCap = dictationEngine ? hotwordCapabilities[dictationEngine.capabilityKey]?.clientCap ?? null : null
+  const dictationCapability = dictationEngine
+    ? hotwordCapabilities[dictationEngine.capabilityKey]
+    : undefined
+  const dictationDelivery = dictationEngine === null || dictationCapability === undefined
+    ? null
+    : foldHotwordDelivery(hotwordDeliveryForModel(
+      dictationEngine.capabilityKey,
+      dictationEngine.model,
+      dictationCapability.delivery,
+    ))
+  const dictationWordCap = dictationDelivery === 'sent' && dictationEngine !== null && dictationCapability !== undefined
+    ? hotwordClientCapForModel(dictationEngine.capabilityKey, dictationEngine.model, dictationCapability.clientCap)
+    : null
   const budgetText = t('dict.budgetLabel', {
     tokens: hotwordTokens,
     tokenBudget: HOTWORD_TOKEN_BUDGET,
@@ -368,18 +385,20 @@ export default function Dictionary() {
                         <tr><th>{t('dict.tableModel')}</th><th>{t('dict.tableHotword')}</th><th>{t('dict.tableNote')}</th></tr>
                       </thead>
                       <tbody>
-                        {capabilityRows.map(({ label, status, clientCap, noteKey }) => {
+                        {capabilityRows.map(({ label, status, clientCap, noteKey, conditional }) => {
                           const notes: string[] = []
                           if (clientCap !== null) notes.push(t('dict.note.clientCap', { count: clientCap }))
                           if (noteKey !== null) notes.push(t(noteKey))
                           return (
-                            <tr key={`${label}:${status}:${clientCap ?? ''}:${noteKey ?? ''}`}>
+                            <tr key={`${label}:${status}:${clientCap ?? ''}:${noteKey ?? ''}:${conditional}`}>
                               <td>{label}</td>
-                              <td>{status === 'sent'
-                                ? t('dict.support.yes')
-                                : status === 'not_sent'
-                                  ? t('dict.support.no')
-                                  : t('dict.support.unknown')}</td>
+                              <td>{conditional && status === 'sent'
+                                ? t('dict.support.depends')
+                                : status === 'sent'
+                                  ? t('dict.support.yes')
+                                  : status === 'not_sent'
+                                    ? t('dict.support.no')
+                                    : t('dict.support.unknown')}</td>
                               <td>{notes.join('; ')}</td>
                             </tr>
                           )

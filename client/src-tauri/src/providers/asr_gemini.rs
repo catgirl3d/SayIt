@@ -30,45 +30,70 @@ fn resolve_language(config: &AsrProviderConfig) -> Option<String> {
         .extra
         .get("language")
         .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|language| !language.is_empty())
         .unwrap_or("auto");
-    (raw != "auto").then(|| raw.to_string())
-}
-
-fn build_prompt(config: &AsrProviderConfig, hotwords: &[String]) -> String {
-    let mut prompt = String::from(TRANSCRIBE_PROMPT);
-    if let Some(language) = resolve_language(config) {
-        prompt.push_str(&format!(" The audio is in this language: {}.", language));
+    if raw.trim().is_empty() {
+        return None;
     }
 
+    match raw {
+        "auto" => None,
+        "ru" => Some("ru-RU".to_string()),
+        "uk" => Some("uk-UA".to_string()),
+        "en" => Some("en-US".to_string()),
+        "de" => Some("de-DE".to_string()),
+        "zh" => Some("cmn-Hans-CN".to_string()),
+        _ => Some(raw.to_string()),
+    }
+}
+
+fn normalize_hotwords(hotwords: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
-    let words: Vec<&str> = hotwords
+    hotwords
         .iter()
         .map(|word| word.trim())
         .filter(|word| !word.is_empty())
         .filter(|word| seen.insert(word.to_lowercase()))
         .take(HOTWORD_LIMIT)
-        .collect();
-    if !words.is_empty() {
-        prompt
-            .push_str(" These terms may appear in the audio; spell them exactly as written here: ");
-        prompt.push_str(&words.join(", "));
-        prompt.push('.');
-    }
-    prompt
+        .map(str::to_string)
+        .collect()
 }
 
-fn build_body(prompt: &str, wav_b64: String) -> serde_json::Value {
+fn build_body(
+    config: &AsrProviderConfig,
+    hotwords: &[String],
+    wav_b64: String,
+) -> serde_json::Value {
+    let mut audio_transcription_config = serde_json::Map::new();
+    let custom_vocabulary = normalize_hotwords(hotwords);
+    if !custom_vocabulary.is_empty() {
+        audio_transcription_config.insert(
+            "customVocabulary".to_string(),
+            serde_json::json!(custom_vocabulary),
+        );
+    }
+    if let Some(language) = resolve_language(config) {
+        audio_transcription_config
+            .insert("languageCodes".to_string(), serde_json::json!([language]));
+    }
+
+    let mut generation_config = serde_json::Map::new();
+    generation_config.insert("temperature".to_string(), serde_json::json!(0));
+    if !audio_transcription_config.is_empty() {
+        generation_config.insert(
+            "audioTranscriptionConfig".to_string(),
+            serde_json::Value::Object(audio_transcription_config),
+        );
+    }
+
     serde_json::json!({
         "contents": [{
             "role": "user",
             "parts": [
-                { "text": prompt },
+                { "text": TRANSCRIBE_PROMPT },
                 { "inline_data": { "mime_type": "audio/wav", "data": wav_b64 } }
             ]
         }],
-        "generationConfig": { "temperature": 0 }
+        "generationConfig": generation_config
     })
 }
 
@@ -217,7 +242,6 @@ pub async fn transcribe(
     }
 
     let model = resolve_model(config);
-    let prompt = build_prompt(config, hotwords);
     let wav = super::wav::pcm_to_wav(&pcm, sample_rate);
     let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
     let audio_seconds = pcm.len() as f64 / (sample_rate.max(1) as f64 * 2.0);
@@ -234,7 +258,7 @@ pub async fn transcribe(
         ),
     );
 
-    let body = build_body(&prompt, wav_b64);
+    let body = build_body(config, hotwords, wav_b64);
     let client = super::http_client::shared_no_redirect().map_err(|error| {
         diag::fail(
             SCOPE,
@@ -317,8 +341,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let silence = super::connection::silence_pcm();
     let wav = super::wav::pcm_to_wav(&silence, 16000);
     let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
-    let prompt = build_prompt(config, &[]);
-    let body = build_body(&prompt, wav_b64);
+    let body = build_body(config, &[], wav_b64);
     let start = Instant::now();
     let result = async {
         let client = super::http_client::shared_no_redirect().map_err(|error| {
@@ -396,7 +419,15 @@ mod tests {
         let request = build_request(
             "secret-gemini-key",
             "gemini-3.5-transcribe",
-            &build_body("transcribe", "QUJD".to_string()),
+            &build_body(
+                &config("key", serde_json::json!({ "language": "zh" })),
+                &[
+                    "SayIt".to_string(),
+                    " sayit ".to_string(),
+                    "Kiro".to_string(),
+                ],
+                "QUJD".to_string(),
+            ),
             REQUEST_TIMEOUT,
         )
         .unwrap();
@@ -409,10 +440,19 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
         let parts = &body["contents"][0]["parts"];
-        assert_eq!(parts[0]["text"], "transcribe");
+        assert_eq!(parts.as_array().unwrap().len(), 2);
+        assert_eq!(parts[0]["text"], TRANSCRIBE_PROMPT);
         assert_eq!(parts[1]["inline_data"]["mime_type"], "audio/wav");
         assert_eq!(parts[1]["inline_data"]["data"], "QUJD");
         assert_eq!(body["generationConfig"]["temperature"], 0);
+        assert_eq!(
+            body["generationConfig"]["audioTranscriptionConfig"]["customVocabulary"],
+            serde_json::json!(["SayIt", "Kiro"])
+        );
+        assert_eq!(
+            body["generationConfig"]["audioTranscriptionConfig"]["languageCodes"],
+            serde_json::json!(["cmn-Hans-CN"])
+        );
     }
 
     #[test]
@@ -429,23 +469,79 @@ mod tests {
     }
 
     #[test]
-    fn explicit_language_and_hotwords_are_context_and_auto_is_omitted() {
-        let auto = build_prompt(
+    fn hotwords_are_trimmed_deduplicated_case_insensitively_and_capped() {
+        let mut hotwords = vec![" Alpha ".to_string(), "alpha".to_string()];
+        hotwords.extend((0..100).map(|index| format!("term-{}", index)));
+
+        let body = build_body(
             &config("key", serde_json::json!({ "language": "auto" })),
-            &[],
+            &hotwords,
+            "QUJD".to_string(),
         );
-        assert!(!auto.contains("language:"));
-        let prompt = build_prompt(
-            &config("key", serde_json::json!({ "language": "zh" })),
-            &[
-                "SayIt".to_string(),
-                " sayit ".to_string(),
-                "Kiro".to_string(),
-            ],
+        let vocabulary = body["generationConfig"]["audioTranscriptionConfig"]["customVocabulary"]
+            .as_array()
+            .unwrap();
+        let expected = std::iter::once(serde_json::json!("Alpha"))
+            .chain((0..99).map(|index| serde_json::json!(format!("term-{}", index))))
+            .collect::<Vec<_>>();
+
+        assert_eq!(vocabulary, &expected);
+        assert_eq!(vocabulary.len(), HOTWORD_LIMIT);
+        assert!(
+            body["generationConfig"]["audioTranscriptionConfig"]
+                .get("languageCodes")
+                .is_none()
         );
-        assert!(prompt.contains("language: zh"));
-        assert!(prompt.contains("SayIt, Kiro"));
-        assert_eq!(prompt.matches("SayIt").count(), 1);
+    }
+
+    #[test]
+    fn empty_hotwords_omit_custom_vocabulary() {
+        let body = build_body(
+            &config("key", serde_json::json!({ "language": "en" })),
+            &["".to_string(), "   ".to_string()],
+            "QUJD".to_string(),
+        );
+
+        assert_eq!(
+            body["generationConfig"]["audioTranscriptionConfig"]["languageCodes"],
+            serde_json::json!(["en-US"])
+        );
+        assert!(
+            body["generationConfig"]["audioTranscriptionConfig"]
+                .get("customVocabulary")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn language_codes_map_known_values_and_omit_auto_or_empty_values() {
+        let cases = [
+            ("ru", Some("ru-RU")),
+            ("uk", Some("uk-UA")),
+            ("en", Some("en-US")),
+            ("de", Some("de-DE")),
+            ("zh", Some("cmn-Hans-CN")),
+            ("auto", None),
+            ("", None),
+            ("   ", None),
+            (" auto ", Some(" auto ")),
+            (" en ", Some(" en ")),
+            (" pt-BR ", Some(" pt-BR ")),
+        ];
+
+        for (language, expected) in cases {
+            let body = build_body(
+                &config("key", serde_json::json!({ "language": language })),
+                &[],
+                "QUJD".to_string(),
+            );
+            let actual = body["generationConfig"]["audioTranscriptionConfig"]
+                .get("languageCodes")
+                .cloned();
+            let expected = expected.map(|language| serde_json::json!([language]));
+
+            assert_eq!(actual, expected, "language input: {language:?}");
+        }
     }
 
     #[test]
