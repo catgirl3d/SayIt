@@ -23,6 +23,8 @@ export function testConfig(overrides: Partial<WorkerConfig> = {}): WorkerConfig 
     asrModel: overrides.asrModel ?? definition?.model ?? null,
     asrApiKey: 'test-key',
     quotaHashSalt: 'test-salt',
+    telegramAlert: null,
+    alertTimeZone: null,
     deviceSeconds: 1200,
     ipSeconds: 3600,
     globalSeconds: 14400,

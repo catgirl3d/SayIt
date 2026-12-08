@@ -1,6 +1,6 @@
-import { env } from 'cloudflare:test'
+import { env, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
-import { utcDay, type ChargeInput } from '../src/usage-guard'
+import { utcDay, type ChargeDecision, type ChargeInput } from '../src/usage-guard'
 
 function newStub() {
   return env.USAGE_GUARD.getByName(`test-${crypto.randomUUID()}`)
@@ -12,6 +12,57 @@ function charge(stub: ReturnType<typeof newStub>, input: Partial<ChargeInput> = 
     deviceHash: 'device-hash',
     seconds: 1,
     ...input,
+  })
+}
+
+const DAY_BUCKETS: Array<[deviceHash: string, ipHash: string]> = [
+  ['device-a', 'ip-a'],
+  ['device-b', 'ip-a'],
+  ['device-c', 'ip-a'],
+  ['device-d', 'ip-b'],
+  ['device-e', 'ip-b'],
+  ['device-f', 'ip-b'],
+  ['device-g', 'ip-c'],
+  ['device-h', 'ip-c'],
+  ['device-i', 'ip-c'],
+  ['device-j', 'ip-d'],
+  ['device-k', 'ip-d'],
+  ['device-l', 'ip-d'],
+]
+
+async function chargeFullDay(
+  stub: ReturnType<typeof newStub>,
+): Promise<ChargeDecision[]> {
+  const results: ChargeDecision[] = []
+  for (const [deviceHash, ipHash] of DAY_BUCKETS) {
+    results.push(await charge(stub, { seconds: 1200, deviceHash, ipHash }))
+  }
+  return results
+}
+
+const FULL_DAY_EXHAUSTION = {
+  day: '2026-12-08',
+  usedSeconds: 14400,
+  limitSeconds: 14400,
+  devices: 12,
+  ips: 4,
+}
+
+// Writes a counter row directly, simulating usage recorded before the limit was lowered.
+async function seedCounter(
+  stub: ReturnType<typeof newStub>,
+  scope: 'device' | 'global',
+  bucketKey: string,
+  seconds: number,
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    state.storage.sql.exec(
+      'INSERT INTO quota_counters(day, scope, bucket_key, seconds) VALUES (?, ?, ?, ?)',
+      '2026-12-08',
+      scope,
+      bucketKey,
+      seconds,
+    )
   })
 }
 
@@ -43,7 +94,7 @@ describe('UsageGuard', () => {
 
     const globalLimited = newStub()
     await expect(charge(globalLimited, { seconds: 14400, ipHash: 'ip-a', deviceHash: 'device-a' }))
-      .resolves.toEqual({ status: 'ok' })
+      .resolves.toMatchObject({ status: 'ok' })
     await expect(charge(globalLimited, { seconds: 1, ipHash: 'ip-b', deviceHash: 'device-b' }))
       .resolves.toEqual({ status: 'quota_exceeded', reason: 'global' })
   })
@@ -74,7 +125,143 @@ describe('UsageGuard', () => {
     await expect(charge(rejected, { seconds: 1, deviceHash: 'device-a', ipHash: 'ip-b' }))
       .resolves.toEqual({ status: 'quota_exceeded', reason: 'device' })
     await expect(charge(rejected, { seconds: 1, deviceHash: 'device-b', ipHash: 'ip-b' }))
-      .resolves.toEqual({ status: 'ok' })
+      .resolves.toMatchObject({ status: 'ok' })
+  })
+
+  it('does not report budget exhaustion while the global counter is below the limit', async () => {
+    const stub = newStub()
+    const result = await charge(stub, { seconds: 600, deviceHash: 'device-a', ipHash: 'ip-a' })
+    expect(result).toEqual({ status: 'ok' })
+    expect(result.budgetExhausted).toBeUndefined()
+  })
+
+  it('marks the charge that reaches the global limit exactly with today\'s device and IP counts', async () => {
+    const stub = newStub()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'))
+      const results = await chargeFullDay(stub)
+      expect(results.slice(0, -1)).toEqual(
+        DAY_BUCKETS.slice(0, -1).map(() => ({ status: 'ok' })),
+      )
+      expect(results.at(-1)).toEqual({
+        status: 'ok',
+        budgetExhausted: FULL_DAY_EXHAUSTION,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not repeat the budget alert on later calls in the same UTC day', async () => {
+    const stub = newStub()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'))
+      await chargeFullDay(stub)
+
+      const globalRejection = await charge(stub, {
+        seconds: 1,
+        deviceHash: 'device-new',
+        ipHash: 'ip-new',
+      })
+      expect(globalRejection).toEqual({ status: 'quota_exceeded', reason: 'global' })
+      expect(globalRejection.budgetExhausted).toBeUndefined()
+
+      const deviceRejection = await charge(stub, {
+        seconds: 1,
+        deviceHash: 'device-a',
+        ipHash: 'ip-new',
+      })
+      expect(deviceRejection).toEqual({ status: 'quota_exceeded', reason: 'device' })
+      expect(deviceRejection.budgetExhausted).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports budget exhaustion again on the next UTC day', async () => {
+    const stub = newStub()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'))
+      const firstDay = await chargeFullDay(stub)
+      expect(firstDay.at(-1)?.budgetExhausted?.day).toBe('2026-12-07')
+
+      vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'))
+      const secondDay = await chargeFullDay(stub)
+      expect(secondDay.at(-1)).toEqual({
+        status: 'ok',
+        budgetExhausted: FULL_DAY_EXHAUSTION,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports exhaustion on the first rejection when the global counter was already full without an alert', async () => {
+    const stub = newStub()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'))
+      await seedCounter(stub, 'global', '', 14400)
+
+      const firstRejection = await charge(stub, {
+        seconds: 1,
+        deviceHash: 'device-new',
+        ipHash: 'ip-new',
+      })
+      expect(firstRejection).toEqual({
+        status: 'quota_exceeded',
+        reason: 'global',
+        budgetExhausted: {
+          day: '2026-12-08',
+          usedSeconds: 14400,
+          limitSeconds: 14400,
+          devices: 0,
+          ips: 0,
+        },
+      })
+
+      const secondRejection = await charge(stub, {
+        seconds: 1,
+        deviceHash: 'device-next',
+        ipHash: 'ip-next',
+      })
+      expect(secondRejection).toEqual({ status: 'quota_exceeded', reason: 'global' })
+      expect(secondRejection.budgetExhausted).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports exhaustion on a device rejection when the global counter was already full without an alert', async () => {
+    const stub = newStub()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'))
+      await seedCounter(stub, 'global', '', 14400)
+      await seedCounter(stub, 'device', 'device-a', 1200)
+
+      const deviceRejection = await charge(stub, {
+        seconds: 1,
+        deviceHash: 'device-a',
+        ipHash: 'ip-new',
+      })
+      expect(deviceRejection).toEqual({
+        status: 'quota_exceeded',
+        reason: 'device',
+        budgetExhausted: {
+          day: '2026-12-08',
+          usedSeconds: 14400,
+          limitSeconds: 14400,
+          devices: 1,
+          ips: 0,
+        },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('uses a new UTC date key for the next day', () => {

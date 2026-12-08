@@ -298,4 +298,52 @@ describe('worker configuration', () => {
     expect(parseConfig(configEnv({ DEEPGRAM_API_KEY: '  ', QUOTA_HASH_SALT: 'salt' })).asrReady).toBe(false)
     expect(parseConfig(configEnv({ DEEPGRAM_API_KEY: 'key', QUOTA_HASH_SALT: '  ' })).asrReady).toBe(false)
   })
+
+  it('builds the Telegram alert only from both trimmed secrets without changing readiness', () => {
+    expect(parseConfig(configEnv(BOTH_KEYS)).telegramAlert).toBeNull()
+
+    const configured = parseConfig(configEnv({
+      ...BOTH_KEYS,
+      TELEGRAM_BOT_TOKEN: ' 123456:fake-token\t',
+      TELEGRAM_CHAT_ID: ' 555000111 ',
+    }))
+    expect(configured.telegramAlert).toEqual({
+      botToken: '123456:fake-token',
+      chatId: '555000111',
+    })
+    expect(configured.asrReady).toBe(true)
+
+    for (const partial of [
+      { TELEGRAM_BOT_TOKEN: '123456:fake-token' },
+      { TELEGRAM_CHAT_ID: '555000111' },
+      { TELEGRAM_BOT_TOKEN: '   ', TELEGRAM_CHAT_ID: '555000111' },
+      { TELEGRAM_BOT_TOKEN: '123456:fake-token', TELEGRAM_CHAT_ID: '' },
+    ]) {
+      const config = parseConfig(configEnv({ ...BOTH_KEYS, ...partial }))
+      expect(config.telegramAlert).toBeNull()
+      expect(config.asrReady).toBe(true)
+    }
+  })
+
+  it('trims the alert time zone and treats a missing or blank value as UTC only', () => {
+    expect(parseConfig(configEnv({ ALERT_TIME_ZONE: ' Europe/Kyiv ' })).alertTimeZone).toBe('Europe/Kyiv')
+    expect(parseConfig(configEnv({})).alertTimeZone).toBeNull()
+    expect(parseConfig(configEnv({ ALERT_TIME_ZONE: '  ' })).alertTimeZone).toBeNull()
+  })
+
+  it('drops an unknown alert time zone and logs alert_time_zone_invalid', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const config = parseConfig(configEnv({ ALERT_TIME_ZONE: 'Mars/Olympus' }))
+
+      expect(config.alertTimeZone).toBeNull()
+      const warnings = warn.mock.calls
+        .map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+      expect(warnings).toContainEqual(
+        expect.objectContaining({ level: 'warn', event: 'alert_time_zone_invalid' }),
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

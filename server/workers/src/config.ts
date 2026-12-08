@@ -18,11 +18,14 @@ export interface WorkerEnv extends Omit<
   | 'DEEPGRAM_API_KEY'
   | 'GROQ_API_KEY'
   | 'QUOTA_HASH_SALT'
+  | 'TELEGRAM_BOT_TOKEN'
+  | 'TELEGRAM_CHAT_ID'
   | 'QUOTA_DEVICE_SECONDS'
   | 'QUOTA_IP_SECONDS'
   | 'QUOTA_GLOBAL_SECONDS'
   | 'SERVER_DISABLED'
   | 'DEEPGRAM_MIP_OPT_OUT'
+  | 'ALERT_TIME_ZONE'
   | 'NOTICE_JSON'
   | 'USAGE_GUARD'
 > {
@@ -30,13 +33,21 @@ export interface WorkerEnv extends Omit<
   DEEPGRAM_API_KEY?: string
   GROQ_API_KEY?: string
   QUOTA_HASH_SALT?: string
+  TELEGRAM_BOT_TOKEN?: string
+  TELEGRAM_CHAT_ID?: string
   QUOTA_DEVICE_SECONDS?: string | number
   QUOTA_IP_SECONDS?: string | number
   QUOTA_GLOBAL_SECONDS?: string | number
   SERVER_DISABLED?: string | boolean
   DEEPGRAM_MIP_OPT_OUT?: string | boolean
+  ALERT_TIME_ZONE?: string
   NOTICE_JSON?: unknown
   USAGE_GUARD: DurableObjectNamespace<UsageGuard>
+}
+
+export interface TelegramAlertTarget {
+  botToken: string
+  chatId: string
 }
 
 export interface QuotaLimits {
@@ -52,6 +63,8 @@ export interface WorkerConfig extends QuotaLimits {
   asrModel: string | null
   asrApiKey: string
   quotaHashSalt: string
+  telegramAlert: TelegramAlertTarget | null
+  alertTimeZone: string | null
   asrReady: boolean
   serverDisabled: boolean
   deepgramMipOptOut: boolean
@@ -88,6 +101,28 @@ export function getQuotaLimits(env: WorkerEnv): QuotaLimits {
   }
 }
 
+function parseTelegramAlert(env: WorkerEnv): TelegramAlertTarget | null {
+  const botToken = typeof env.TELEGRAM_BOT_TOKEN === 'string' ? env.TELEGRAM_BOT_TOKEN.trim() : ''
+  const chatId = typeof env.TELEGRAM_CHAT_ID === 'string' ? env.TELEGRAM_CHAT_ID.trim() : ''
+  if (botToken.length === 0 || chatId.length === 0) return null
+  return { botToken, chatId }
+}
+
+function parseAlertTimeZone(value: unknown): string | null {
+  const timeZone = typeof value === 'string' ? value.trim() : ''
+  if (timeZone.length === 0) return null
+
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone })
+    return timeZone
+  } catch (error) {
+    // Only an unknown zone name is expected here; anything else is a runtime fault and must surface.
+    if (!(error instanceof RangeError)) throw error
+    writeLog('warn', { event: 'alert_time_zone_invalid' })
+    return null
+  }
+}
+
 export function parseConfig(env: WorkerEnv): WorkerConfig {
   const rawNotice = parseNotice(env.NOTICE_JSON)
   if (rawNotice.reason) {
@@ -111,6 +146,8 @@ export function parseConfig(env: WorkerEnv): WorkerConfig {
     asrModel: definition?.model ?? null,
     asrApiKey,
     quotaHashSalt,
+    telegramAlert: parseTelegramAlert(env),
+    alertTimeZone: parseAlertTimeZone(env.ALERT_TIME_ZONE),
     asrReady: definition !== null && asrApiKey.length > 0 && quotaHashSalt.trim().length > 0,
     serverDisabled: parseBoolean(env.SERVER_DISABLED, false),
     deepgramMipOptOut: parseBoolean(env.DEEPGRAM_MIP_OPT_OUT, false),
