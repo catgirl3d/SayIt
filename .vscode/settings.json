@@ -84,6 +84,13 @@
         "useVsCodeApi": true,
         "command": "workbench.action.tasks.runTask",
         "args": ["Git: Custom Soft Reset"]
+      },
+      {
+        "name": "DEPLOY",
+        "color": "#ffd54f",
+        "useVsCodeApi": true,
+        "command": "workbench.action.tasks.runTask",
+        "args": ["SayIt: Worker Deploy"]
       }
     ],
     "defaultColor": "white",
