@@ -24,6 +24,8 @@ export interface NoticeParseResult {
 
 const TRANSLATION_LOCALES = new Set(['zh-CN', 'en', 'uk'])
 
+const NOTICE_PROVIDER_PLACEHOLDER = '{provider}'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -93,4 +95,72 @@ export function parseNotice(raw: unknown): NoticeParseResult {
   }
 
   return { notice: value, reason: null }
+}
+
+function fillProvider(value: string, label: string): string {
+  return value.replaceAll(NOTICE_PROVIDER_PLACEHOLDER, label)
+}
+
+function containsProvider(value: string | undefined): boolean {
+  return value !== undefined && value.includes(NOTICE_PROVIDER_PLACEHOLDER)
+}
+
+function containsProviderInTranslation(translation: NoticeTranslation | undefined): boolean {
+  return translation !== undefined
+    && (containsProvider(translation.title)
+      || containsProvider(translation.body)
+      || containsProvider(translation.linkLabel))
+}
+
+function fillTranslation(translation: NoticeTranslation, label: string): NoticeTranslation {
+  return {
+    ...translation,
+    ...(translation.title === undefined ? {} : { title: fillProvider(translation.title, label) }),
+    ...(translation.body === undefined ? {} : { body: fillProvider(translation.body, label) }),
+    ...(translation.linkLabel === undefined
+      ? {}
+      : { linkLabel: fillProvider(translation.linkLabel, label) }),
+  }
+}
+
+/**
+ * Resolves `{provider}` in the substitutable notice fields. A notice that
+ * uses the placeholder without a resolved provider is dropped instead of
+ * being served as an unfilled template; a notice without the placeholder is
+ * returned untouched.
+ */
+export function applyNoticeProvider(notice: Notice | null, label: string | null): NoticeParseResult {
+  if (notice === null) return { notice: null, reason: null }
+
+  const translations = notice.translations
+  const usesProvider = containsProvider(notice.id)
+    || containsProvider(notice.title)
+    || containsProvider(notice.body)
+    || containsProvider(notice.linkLabel)
+    || (translations !== undefined
+      && Object.values(translations).some(containsProviderInTranslation))
+
+  if (!usesProvider) return { notice, reason: null }
+  if (label === null) return { notice: null, reason: 'provider_unknown' }
+
+  const filledTranslations = translations === undefined
+    ? undefined
+    : Object.fromEntries(Object.entries(translations).map(([locale, translation]) => [
+        locale,
+        translation === undefined ? translation : fillTranslation(translation, label),
+      ]))
+
+  return {
+    notice: {
+      ...notice,
+      id: fillProvider(notice.id, label),
+      title: fillProvider(notice.title, label),
+      ...(notice.body === undefined ? {} : { body: fillProvider(notice.body, label) }),
+      ...(notice.linkLabel === undefined
+        ? {}
+        : { linkLabel: fillProvider(notice.linkLabel, label) }),
+      ...(filledTranslations === undefined ? {} : { translations: filledTranslations }),
+    },
+    reason: null,
+  }
 }

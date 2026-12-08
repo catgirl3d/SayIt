@@ -331,10 +331,19 @@ export class TranscribeSession {
           ip_hash: hashPrefix(ipHash),
           device_hash: hashPrefix(deviceHash),
         })
+        const providerLabel = this.config.asrProviderLabel
+        if (providerLabel === null) {
+          this.sendErrorAndDone(
+            snapshot.generation,
+            'server_disabled',
+            'Server recognition is temporarily unavailable.',
+          )
+          return
+        }
         this.sendErrorAndDone(
           snapshot.generation,
           'quota_exceeded',
-          'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',
+          `Free server quota is exhausted. Connect your own ${providerLabel} key in Cloud API for higher limits.`,
         )
         return
       }

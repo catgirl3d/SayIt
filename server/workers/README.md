@@ -49,7 +49,7 @@ npx wrangler secret put QUOTA_HASH_SALT
 
 Do not define `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, or `QUOTA_HASH_SALT` under `vars`. A normal environment variable with the same name can overwrite a Cloudflare secret. Keep the salt stable and store it securely: changing it changes the hashed device/IP quota identifiers and effectively creates new quota buckets.
 
-When changing `ASR_PROVIDER`, change it in `wrangler.jsonc`, provision the matching key if necessary, and explicitly approve and update `NOTICE_JSON` for the selected provider before deploying the provider switch, including to staging. The current production notice names Deepgram. Do not edit its Ukrainian `translations.uk` text without separate approval.
+When changing `ASR_PROVIDER`, change it in `wrangler.jsonc`, provision the matching key if necessary, and review `NOTICE_JSON` for the selected provider before deploying the provider switch, including to staging. The provider name in the notice and in the quota-exhausted error follows `ASR_PROVIDER` automatically through the `{provider}` placeholder, but the rest of the notice wording still needs review for the new provider. Groq has no per-request training opt-out like Deepgram's `mip_opt_out`: before switching to Groq, turn on Zero Data Retention in the Groq console data controls. Do not edit the notice's Ukrainian `translations.uk` text without separate approval.
 
 The selector value does not affect the generated types, so a provider switch needs no `npm run types`. The same existing `DEPLOY` button or `npm run deploy` command deploys the updated configuration.
 
@@ -71,7 +71,7 @@ Public settings live in `wrangler.jsonc` and are replaced by the next deployment
 - `QUOTA_GLOBAL_SECONDS`: 36,000 seconds per UTC day across the Worker, or 600 minutes.
 - `SERVER_DISABLED`: maintenance switch described below.
 - `DEEPGRAM_MIP_OPT_OUT`: when `true`, as set in `wrangler.jsonc`, every Deepgram request carries `mip_opt_out=true`, excluding it from Deepgram's Model Improvement Program.
-- `NOTICE_JSON`: public privacy, quota, and BYOK notice. Invalid content becomes `{}` after startup validation.
+- `NOTICE_JSON`: public privacy, quota, and BYOK notice. Invalid content becomes `{}` after startup validation. `{provider}` is replaced with the active provider name (`Deepgram` or `Groq`) in `id`, `title`, `body`, `linkLabel`, and in each translation's `title`, `body`, and `linkLabel`; `linkUrl`, `level`, and unknown extra fields are kept as written. Keep `{provider}` in `id` (the default is `worker-free-quota-{provider}`) so the app shows the notice again after a provider switch, because it hides dismissed notices by id. If the placeholder is present and `ASR_PROVIDER` is blank or unknown, no notice is served and `notice_invalid` is logged with reason `provider_unknown`; a notice without the placeholder is served unchanged.
 
 ASR readiness is local: the selector must be known, the selected key must be non-empty, and the quota salt must contain non-whitespace. The Worker does not probe the upstream provider.
 `SERVER_DISABLED` disables the normal non-silent provider path at `stop`. It does not close the WebSocket endpoint. Empty, short, and silent audio are handled before that check and do not call an upstream provider. A normal non-silent recording with the switch enabled, or with missing readiness secrets, returns the existing unavailable/server-disabled result before hashing, quota charging, or provider work.
@@ -139,7 +139,7 @@ Deepgram uses Nova-3, raw PCM, and the ASR options in the WebSocket request. Gro
 Adding another provider is a coordinated change, not only an adapter file:
 
 1. Add the adapter in `src/` with a fixed model constant and an `AsrProvider` implementation.
-2. Add its registry definition in `src/providers.ts` with the ID, engine, model, key binding, and factory.
+2. Add its registry definition in `src/providers.ts` with the ID, display label, engine, model, key binding, and factory.
 3. Extend the selector and key-binding types in `src/providers.ts`.
 4. Add the binding to `WorkerEnv` in `src/config.ts` and `src/env.d.ts`.
 5. Regenerate `worker-configuration.d.ts` and update the secret, notice, and deployment documentation.

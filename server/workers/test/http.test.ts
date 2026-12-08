@@ -190,10 +190,11 @@ describe('notice schema', () => {
     const configuredNotice = (env as { NOTICE_JSON?: unknown }).NOTICE_JSON
     expect(validateNotice(configuredNotice)).toBe(true)
     expect(configuredNotice).toMatchObject({
+      id: 'worker-free-quota-{provider}',
       translations: {
         uk: {
           title: 'Безкоштовне розпізнавання на сервері',
-          body: 'Цей безкоштовний ASR-сервер надсилає аудіо до Deepgram для розпізнавання й не зберігає транскрипти чи аудіо. Ліміт — 20 хвилин на пристрій на добу UTC, 60 хвилин на IP-адресу на добу UTC і спільний денний бюджет 600 хвилин. Кожна диктовка — до 5 хвилин. Щоб отримати вищі ліміти, підключіть власний ключ Deepgram у Cloud API.',
+          body: 'Цей безкоштовний ASR-сервер надсилає аудіо до {provider} для розпізнавання й не зберігає транскрипти чи аудіо. Ліміт — 20 хвилин на пристрій на добу UTC, 60 хвилин на IP-адресу на добу UTC і спільний денний бюджет 600 хвилин. Кожна диктовка — до 5 хвилин. Щоб отримати вищі ліміти, підключіть власний ключ {provider} у Cloud API.',
         },
       },
     })
@@ -209,5 +210,40 @@ describe('notice schema', () => {
       level: 'info',
       translations: { ru: { title: 'x' } },
     }).notice).toBeNull()
+  })
+
+  it.each([
+    ['deepgram', 'Deepgram', 'worker-free-quota-Deepgram'],
+    ['groq', 'Groq', 'worker-free-quota-Groq'],
+  ] as const)(
+    'serves the wrangler notice with %s placeholders resolved',
+    async (selector, label, expectedId) => {
+      const response = await envRequest('/api/notice', {
+        ASR_PROVIDER: selector,
+        NOTICE_JSON: (env as { NOTICE_JSON?: unknown }).NOTICE_JSON,
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+
+      const notice = await response.json() as {
+        id: string
+        body: string
+        translations: { uk: { body: string } }
+      }
+      expect(notice.id).toBe(expectedId)
+      expect(notice.body).toContain(label)
+      expect(notice.body).not.toContain('{provider}')
+      expect(notice.translations.uk.body).toContain(label)
+      expect(notice.translations.uk.body).not.toContain('{provider}')
+    },
+  )
+
+  it('serves no notice when the real wrangler notice has an unknown provider', async () => {
+    const response = await envRequest('/api/notice', {
+      ASR_PROVIDER: 'unknown',
+      NOTICE_JSON: (env as { NOTICE_JSON?: unknown }).NOTICE_JSON,
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({})
   })
 })

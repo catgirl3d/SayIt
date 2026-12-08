@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { getConfig, parseConfig, type WorkerEnv } from '../src/config'
 
 function configEnv(values: Record<string, unknown> = {}): WorkerEnv {
@@ -12,6 +12,22 @@ const BOTH_KEYS = {
   DEEPGRAM_API_KEY: 'deepgram-key',
   GROQ_API_KEY: 'groq-key',
   QUOTA_HASH_SALT: 'hash-salt',
+}
+
+const PROVIDER_NOTICE = {
+  id: 'worker-free-quota-{provider}',
+  title: 'Free {provider} recognition',
+  level: 'info' as const,
+  body: 'Audio is sent to {provider}. Connect your own {provider} key.',
+  linkLabel: 'Connect {provider}',
+  linkUrl: 'https://example.test/privacy',
+  translations: {
+    uk: {
+      title: 'Безкоштовне {provider}',
+      body: 'Аудіо надсилається до {provider}. Підключіть власний ключ {provider}.',
+      linkLabel: 'Підключити {provider}',
+    },
+  },
 }
 
 describe('worker configuration', () => {
@@ -67,6 +83,7 @@ describe('worker configuration', () => {
     const config = parseConfig(configEnv(BOTH_KEYS))
     expect(config).toMatchObject({
       asrProviderId: 'deepgram',
+      asrProviderLabel: 'Deepgram',
       asrEngine: 'deepgram',
       asrModel: 'nova-3',
       asrApiKey: 'deepgram-key',
@@ -87,6 +104,7 @@ describe('worker configuration', () => {
   it('selects Groq explicitly from the Groq key and fixed model', () => {
     expect(parseConfig(configEnv({ ...BOTH_KEYS, ASR_PROVIDER: 'groq' }))).toMatchObject({
       asrProviderId: 'groq',
+      asrProviderLabel: 'Groq',
       asrEngine: 'groq',
       asrModel: 'whisper-large-v3-turbo',
       asrApiKey: 'groq-key',
@@ -133,11 +151,89 @@ describe('worker configuration', () => {
     ]) {
       expect(parseConfig(configEnv({ ...BOTH_KEYS, ASR_PROVIDER: selector }))).toMatchObject({
         asrProviderId: null,
+        asrProviderLabel: null,
         asrEngine: null,
         asrModel: null,
         asrApiKey: '',
         asrReady: false,
       })
+    }
+  })
+
+  it.each([
+    ['absent', undefined, 'Deepgram'],
+    ['deepgram', 'deepgram', 'Deepgram'],
+    ['groq', 'groq', 'Groq'],
+  ] as const)('fills the provider placeholder for the %s selector', (_case, selector, label) => {
+    const environment = configEnv({
+      ...BOTH_KEYS,
+      ...(selector === undefined ? {} : { ASR_PROVIDER: selector }),
+      NOTICE_JSON: PROVIDER_NOTICE,
+    })
+    const config = parseConfig(environment)
+
+    expect(config.asrProviderId).toBe(label.toLowerCase())
+    expect(config.asrProviderLabel).toBe(label)
+    expect(config.notice).toEqual({
+      id: `worker-free-quota-${label}`,
+      title: `Free ${label} recognition`,
+      level: 'info',
+      body: `Audio is sent to ${label}. Connect your own ${label} key.`,
+      linkLabel: `Connect ${label}`,
+      linkUrl: 'https://example.test/privacy',
+      translations: {
+        uk: {
+          title: `Безкоштовне ${label}`,
+          body: `Аудіо надсилається до ${label}. Підключіть власний ключ ${label}.`,
+          linkLabel: `Підключити ${label}`,
+        },
+      },
+    })
+    expect(JSON.stringify(config.notice)).not.toContain('{provider}')
+    expect(PROVIDER_NOTICE.id).toBe('worker-free-quota-{provider}')
+  })
+
+  it.each(['', '   ', 'unknown'])(
+    'drops a placeholder notice and logs provider_unknown for selector %j',
+    (selector) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const config = parseConfig(configEnv({
+          ...BOTH_KEYS,
+          ASR_PROVIDER: selector,
+          NOTICE_JSON: PROVIDER_NOTICE,
+        }))
+
+        expect(config.asrProviderLabel).toBeNull()
+        expect(config.notice).toBeNull()
+        const noticeLogs = warn.mock.calls
+          .map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+          .filter((entry) => entry.event === 'notice_invalid')
+        expect(noticeLogs).toContainEqual(
+          expect.objectContaining({ event: 'notice_invalid', reason: 'provider_unknown' }),
+        )
+      } finally {
+        warn.mockRestore()
+      }
+    },
+  )
+
+  it('serves a notice without the placeholder unchanged for an unknown provider', () => {
+    const notice = {
+      id: 'notice-1',
+      title: 'Free ASR',
+      level: 'warning' as const,
+      body: 'Plain body.',
+      linkUrl: 'https://example.test/privacy',
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const config = parseConfig(configEnv({ ASR_PROVIDER: 'unknown', NOTICE_JSON: notice }))
+      expect(config.asrProviderLabel).toBeNull()
+      expect(config.notice).toEqual(notice)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
     }
   })
 

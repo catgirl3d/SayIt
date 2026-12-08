@@ -20,6 +20,7 @@ export interface AsrProviderCreateOptions {
 
 export interface AsrProviderDefinition {
   id: AsrProviderId
+  label: string
   engine: string
   model: string
   keyBinding: AsrProviderKeyBinding
@@ -29,6 +30,7 @@ export interface AsrProviderDefinition {
 const DEFINITIONS: Record<AsrProviderId, AsrProviderDefinition> = {
   deepgram: {
     id: 'deepgram',
+    label: 'Deepgram',
     engine: 'deepgram',
     model: DEEPGRAM_MODEL,
     keyBinding: 'DEEPGRAM_API_KEY',
@@ -43,6 +45,7 @@ const DEFINITIONS: Record<AsrProviderId, AsrProviderDefinition> = {
   },
   groq: {
     id: 'groq',
+    label: 'Groq',
     engine: 'groq',
     model: GROQ_MODEL,
     keyBinding: 'GROQ_API_KEY',
