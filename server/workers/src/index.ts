@@ -1,0 +1,140 @@
+import { AsrProviderError } from './asr'
+import { getConfig, type WorkerConfig, type WorkerEnv } from './config'
+import { jsonResponse, optionsResponse } from './cors'
+import { hashQuotaValue, normalizeQuotaIp } from './hash'
+import { writeLog } from './logger'
+import { getAsrProviderDefinition } from './providers'
+import { TranscribeSession, type SessionDependencies } from './session'
+import { UsageGuard, type ChargeDecision, type ChargeInput } from './usage-guard'
+
+export interface RouterOverrides {
+  config?: WorkerConfig
+  fetchImpl?: typeof fetch
+  now?: () => number
+  transcribe?: SessionDependencies['transcribe']
+  charge?: SessionDependencies['charge']
+  hash?: SessionDependencies['hash']
+}
+
+export function healthzPayload(config: WorkerConfig): Record<string, unknown> {
+  if (config.serverDisabled || !config.asrReady) {
+    return {
+      status: 'ok',
+      asr: false,
+      asr_engine: null,
+      asr_model: null,
+      llm: false,
+    }
+  }
+
+  return {
+    status: 'ok',
+    asr: true,
+    asr_engine: config.asrEngine,
+    asr_model: config.asrModel,
+    llm: false,
+  }
+}
+
+function connectionId(): string {
+  return crypto.randomUUID().replaceAll('-', '').slice(0, 8)
+}
+
+function clientIp(request: Request): string {
+  return request.headers.get('CF-Connecting-IP')?.trim() || 'unknown'
+}
+
+function defaultHash(config: WorkerConfig): SessionDependencies['hash'] {
+  return (kind, value) => hashQuotaValue(
+    config.quotaHashSalt,
+    kind,
+    kind === 'ip' ? normalizeQuotaIp(value) : value,
+  )
+}
+
+function defaultCharge(env: WorkerEnv): SessionDependencies['charge'] {
+  return async (input: ChargeInput): Promise<ChargeDecision> => {
+    const stub = env.USAGE_GUARD.getByName('global')
+    return stub.charge({
+      ipHash: input.ipHash,
+      deviceHash: input.deviceHash,
+      seconds: input.seconds,
+    })
+  }
+}
+
+export async function handleRequest(
+  request: Request,
+  env: WorkerEnv,
+  ctx: ExecutionContext,
+  overrides: RouterOverrides = {},
+): Promise<Response> {
+  const url = new URL(request.url)
+  if (request.method === 'OPTIONS') return optionsResponse()
+
+  const config = overrides.config ?? getConfig(env)
+  if (url.pathname === '/healthz' && request.method === 'GET') {
+    return jsonResponse(healthzPayload(config), 200, { 'Cache-Control': 'no-store' })
+  }
+
+  if (url.pathname === '/api/notice' && request.method === 'GET') {
+    return jsonResponse(config.notice ?? {}, 200, { 'Cache-Control': 'no-store' })
+  }
+
+  if (url.pathname === '/ws/transcribe') {
+    if (request.method !== 'GET' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return jsonResponse({ error: 'upgrade_required' }, 426)
+    }
+
+    const pair = new WebSocketPair()
+    const client = pair[0]
+    const server = pair[1]
+    server.binaryType = 'arraybuffer'
+    server.accept()
+
+    const clientConnectionId = connectionId()
+    const providerDefinition = getAsrProviderDefinition(config.asrProviderId)
+    const provider = providerDefinition?.create({
+      apiKey: config.asrApiKey,
+      mipOptOut: config.deepgramMipOptOut,
+      fetchImpl: overrides.fetchImpl,
+    }) ?? null
+    const session = new TranscribeSession({
+      socket: server,
+      connectionId: clientConnectionId,
+      clientIp: clientIp(request),
+      config,
+      transcribe: overrides.transcribe ?? ((input) => provider
+        ? provider.transcribe(input)
+        : Promise.reject(new AsrProviderError('config'))),
+      charge: overrides.charge ?? defaultCharge(env),
+      hash: overrides.hash ?? defaultHash(config),
+      waitUntil: (promise) => ctx.waitUntil(promise),
+      now: overrides.now,
+    })
+
+    server.addEventListener('message', (event) => {
+      if (typeof event.data === 'string') {
+        session.handleMessage(event.data)
+      } else if (event.data instanceof ArrayBuffer) {
+        session.handleMessage(event.data)
+      }
+    })
+    server.addEventListener('close', () => session.handleClose())
+    server.addEventListener('error', () => session.handleClose())
+
+    writeLog('info', { event: 'ws_accepted', connection_id: clientConnectionId })
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  return jsonResponse({ error: 'not_found' }, 404)
+}
+
+const worker = {
+  fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+    return handleRequest(request, env, ctx)
+  },
+}
+
+export default worker satisfies ExportedHandler<WorkerEnv>
+export { UsageGuard }

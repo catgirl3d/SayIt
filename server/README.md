@@ -103,6 +103,8 @@ The first build downloads several gigabytes of model weights and builds the imag
 
 The Docker default serves HTTPS on port 8443 with a self-signed certificate. Enter `https://<server-host>:8443` as the server address in the desktop app: SayIt accepts a self-signed certificate, but only for the server address you saved; every other HTTPS connection keeps the normal certificate checks.
 
+For an experimental ASR-only alternative that does not use this Docker/GPU backend, see the [Cloudflare Workers server](workers/README.md).
+
 The step-by-step connection in the app and troubleshooting are in the [Windows server guide](../docs/SERVER_GUIDE.md#4-connect-the-desktop-app), which also covers running a GigaAM backend natively on Windows.
 
 ## Project Layout
