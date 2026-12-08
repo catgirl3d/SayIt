@@ -7,6 +7,7 @@ import { clearStats, estimateTypingTimeSec, getStats, type Stats, getSetting } f
 import * as bridge from '@/services/bridge'
 import { SHORTCUTS_CHANGED_EVENT } from '@/services/bridge'
 import { refreshRecorderSettings } from '@/services/recorder'
+import { getWorkMode } from '@/services/transcription'
 import ReportIssueSection from '@/components/ReportIssueSection'
 import NoticeBanner from '@/components/NoticeBanner'
 import { resolveDictationTrigger } from '@/lib/shortcutKeys'
@@ -206,7 +207,7 @@ export default function Home() {
         />
       </p>
 
-      <NoticeBanner />
+      {getWorkMode() === 'server' && <NoticeBanner />}
 
       {stats === null && <p role="alert" className="mb-3 text-sm text-muted-foreground">{t('home.statsUnavailable')}</p>}
 

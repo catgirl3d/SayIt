@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
 import type { RemoteNotice } from '@/services/notice'
 import { initRuntimeConfig } from '@/services/runtimeConfig'
+import { getWorkMode, switchProvider } from '@/services/transcription'
 import type { UsageSummary } from '@/types/usage'
 import Home from './Home'
 
@@ -34,6 +36,18 @@ const serverNotice = {
 const meta = {
   title: 'pages/Home',
   component: Home,
+  parameters: {
+    tauri: {
+      commands: {
+        append_debug_log: () => undefined,
+        unload_local_model: () => undefined,
+        doubao_stream_close: () => undefined,
+        qwen_stream_close: () => undefined,
+        qwen_audio_stream_close: () => undefined,
+        deepgram_stream_close: () => undefined,
+      },
+    },
+  },
   beforeEach: () => {
     const previousNotice = localStorage.getItem('__devNotice')
     localStorage.setItem('__devNotice', JSON.stringify({
@@ -69,8 +83,13 @@ export const WithUsage: Story = {
 
 export const ServerNotice: Story = {
   beforeEach: async () => {
+    const previousMode = getWorkMode()
+    if (previousMode !== 'server') await switchProvider('server')
     localStorage.removeItem('__devNotice')
     await initRuntimeConfig()
+    return async () => {
+      if (getWorkMode() !== previousMode) await switchProvider(previousMode)
+    }
   },
   parameters: {
     network: {
@@ -91,5 +110,45 @@ export const ServerNotice: Story = {
         backendBaseUrl: 'https://server.example',
       },
     },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(serverNotice.title, { exact: true })).toBeVisible()
+  },
+}
+
+export const ServerNoticeHiddenOutsideServerMode: Story = {
+  beforeEach: async () => {
+    const previousMode = getWorkMode()
+    if (previousMode !== 'local') await switchProvider('local')
+    localStorage.removeItem('__devNotice')
+    await initRuntimeConfig()
+    return async () => {
+      if (getWorkMode() !== previousMode) await switchProvider(previousMode)
+    }
+  },
+  parameters: {
+    network: {
+      'https://server.example/api/notice': () => new Response(JSON.stringify(serverNotice), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    },
+    tauri: {
+      commands: {
+        usage_summary: () => usageSummary,
+        wait_for_backend_tls_ready: () => undefined,
+      },
+      settings: {
+        shortcutHandsFree: 'AltRight',
+        shortcutPTT: 'ControlRight',
+        dismissedNoticeIds: [],
+        backendBaseUrl: 'https://server.example',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByText(serverNotice.title, { exact: true })).toBeNull()
   },
 }
