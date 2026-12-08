@@ -343,13 +343,13 @@ describe('runtime backend configuration', () => {
       vi.stubEnv('VITE_WS_URL', 'wss://sayitapp.site/ws/transcribe')
     })
 
-    expect(runtimeConfig.getWSUrl()).toBe('wss://server.example/ws/transcribe')
+    expect(runtimeConfig.getWSUrl()).toBe('wss://server.example/ws/transcribe?c=sayit&v=1')
   })
 
   it('maps a saved HTTP own-server URL to its WebSocket endpoint', async () => {
     const runtimeConfig = await initializeWithSavedUrl('http://localhost:8000', () => vi.stubEnv('VITE_WS_URL', ''))
 
-    expect(runtimeConfig.getWSUrl()).toBe('ws://localhost:8000/ws/transcribe')
+    expect(runtimeConfig.getWSUrl()).toBe('ws://localhost:8000/ws/transcribe?c=sayit&v=1')
   })
 
   it('maps a saved HTTPS own-server path to its secure WebSocket endpoint', async () => {
@@ -358,7 +358,7 @@ describe('runtime backend configuration', () => {
       () => vi.stubEnv('VITE_WS_URL', ''),
     )
 
-    expect(runtimeConfig.getWSUrl()).toBe('wss://custom.example:8443/path/ws/transcribe')
+    expect(runtimeConfig.getWSUrl()).toBe('wss://custom.example:8443/path/ws/transcribe?c=sayit&v=1')
   })
 
   it('gives an explicit WebSocket environment URL precedence over the saved backend', async () => {
@@ -367,7 +367,25 @@ describe('runtime backend configuration', () => {
       () => vi.stubEnv('VITE_WS_URL', 'wss://explicit.example/socket'),
     )
 
-    expect(runtimeConfig.getWSUrl()).toBe('wss://explicit.example/socket')
+    expect(runtimeConfig.getWSUrl()).toBe('wss://explicit.example/socket?c=sayit&v=1')
+  })
+
+  it('preserves existing query parameters and fragments on an explicit WebSocket URL', async () => {
+    const runtimeConfig = await initializeWithSavedUrl(
+      'http://localhost:8000',
+      () => vi.stubEnv('VITE_WS_URL', 'wss://explicit.example/socket?token=abc#fragment'),
+    )
+
+    expect(runtimeConfig.getWSUrl()).toBe('wss://explicit.example/socket?token=abc&c=sayit&v=1#fragment')
+  })
+
+  it('replaces existing client marker parameters on an explicit WebSocket URL', async () => {
+    const runtimeConfig = await initializeWithSavedUrl(
+      'http://localhost:8000',
+      () => vi.stubEnv('VITE_WS_URL', 'wss://explicit.example/socket?c=other&v=2'),
+    )
+
+    expect(runtimeConfig.getWSUrl()).toBe('wss://explicit.example/socket?c=sayit&v=1')
   })
 
   it('gives a saved backend URL precedence over the backend environment URL', async () => {
@@ -377,7 +395,7 @@ describe('runtime backend configuration', () => {
     })
 
     expect(runtimeConfig.getBackendBaseUrl()).toBe('https://saved.example')
-    expect(runtimeConfig.getWSUrl()).toBe('wss://saved.example/ws/transcribe')
+    expect(runtimeConfig.getWSUrl()).toBe('wss://saved.example/ws/transcribe?c=sayit&v=1')
   })
 
   it.each([
@@ -385,7 +403,7 @@ describe('runtime backend configuration', () => {
       name: 'the backend environment URL',
       backendEnv: 'https://environment.example///',
       expectedBackend: 'https://environment.example',
-      expectedWebSocket: 'wss://environment.example/ws/transcribe',
+      expectedWebSocket: 'wss://environment.example/ws/transcribe?c=sayit&v=1',
     },
     {
       name: 'the empty built-in default',

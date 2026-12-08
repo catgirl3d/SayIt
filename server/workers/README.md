@@ -78,6 +78,7 @@ Public settings live in `wrangler.jsonc` and are replaced by the next deployment
 - `QUOTA_DEVICE_SECONDS`: 1,200 seconds per device per UTC day.
 - `QUOTA_IP_SECONDS`: 3,600 seconds per IP per UTC day. IPv6 is counted by `/64`.
 - `QUOTA_GLOBAL_SECONDS`: 14,400 seconds per UTC day across the Worker, or 240 minutes.
+- `ASR_CONNECT_LIMITER`: Workers Rate Limiting binding for approximately 20 marked WebSocket upgrade attempts (`?c=sayit&v=1`) per normalized IP per 60 seconds, per Cloudflare location. The binding is configured in `wrangler.jsonc`; its limit is approximate and separate from usage quotas.
 - `SERVER_DISABLED`: maintenance switch described below.
 - `DEEPGRAM_MIP_OPT_OUT`: when `true`, as set in `wrangler.jsonc`, every Deepgram request carries `mip_opt_out=true`, excluding it from Deepgram's Model Improvement Program.
 - `ALERT_TIME_ZONE`: IANA time zone (as set in `wrangler.jsonc`, `Europe/Kyiv`) in which the Telegram budget alert also states the reset time, besides 00:00 UTC; daylight saving is applied. Empty means UTC only; an invalid value also means UTC only and logs `alert_time_zone_invalid` when the Worker first reads its configuration.
@@ -109,8 +110,10 @@ The tests use fake provider requests and do not call Deepgram or Groq. Cloudflar
 
 - `GET /healthz`: local service and ASR capability status.
 - `GET /api/notice`: the current public privacy and quota notice.
-- `GET /ws/transcribe`: persistent WebSocket ASR endpoint.
+- `GET /ws/transcribe?c=sayit&v=1`: persistent WebSocket ASR endpoint. The exact public client marker is required; a WebSocket upgrade attempt without it gets CORS-enabled `403`, while an ordinary `GET` without `Upgrade` still gets `426`.
 - Any other path: CORS-enabled `404`.
+
+The client marker identifies the expected SayIt client format; it is not authentication. Connection rate limiting applies only to marked WebSocket upgrade attempts. If the Workers Rate Limiting binding is missing or unavailable, the Worker logs a warning and allows the connection; this does not change quota charging.
 
 Deploy from this directory, not from the repository root:
 
