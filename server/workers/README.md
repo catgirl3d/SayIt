@@ -23,7 +23,7 @@ npx wrangler whoami
 
 Set `name` in `wrangler.jsonc` to the Worker you intend to deploy. Wrangler uses the account selected by the login and the name in this file. Do not publish a private Worker URL in documentation or commit it as an application default; the SayIt app has no fixed production URL for this Worker.
 
-The existing VS Code status-bar `DEPLOY` button requires the `jkearins.action-buttons-ext` extension. It immediately runs the existing `SayIt: Worker Deploy` task, which runs `npm run deploy` from `server/workers`. The task can also be run directly from VS Code, or you can run `npm run deploy` in this directory. `npm run deploy` first runs `npm run ci` (typecheck, tests, dry run) and deploys only if it passes. The button has no confirmation step: once the checks pass, it deploys the configured Worker to the currently selected Cloudflare account. It deploys the working tree as it is, including uncommitted changes, so deploy from a clean checkout. Do not add another task or button.
+The existing VS Code status-bar `DEPLOY` button requires the `jkearins.action-buttons-ext` extension. It immediately runs the existing `SayIt: Worker Deploy` task, which runs `npm run deploy` from `server/workers`. The task can also be run directly from VS Code, or you can run `npm run deploy` in this directory. `npm run deploy` first runs `npm run ci` (generated types check, typecheck, tests, dry run) and deploys only if it passes. The button has no confirmation step: once the checks pass, it deploys the configured Worker to the currently selected Cloudflare account. It deploys the working tree as it is, including uncommitted changes, so deploy from a clean checkout. Do not add another task or button.
 
 An initial deployment without secrets can succeed, but it is not ASR-ready. Provision the selected provider key and quota salt before expecting a real recording to work.
 
@@ -51,14 +51,7 @@ Do not define `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, or `QUOTA_HASH_SALT` under `va
 
 When changing `ASR_PROVIDER`, change it in `wrangler.jsonc`, provision the matching key if necessary, and explicitly approve and update `NOTICE_JSON` for the selected provider before deploying the provider switch, including to staging. The current production notice names Deepgram. Do not edit its Ukrainian `translations.uk` text without separate approval.
 
-After a selector change, run:
-
-```text
-npm run types
-npx wrangler types --check
-```
-
-`npm run types` regenerates the checked-in `worker-configuration.d.ts`, so it keeps the repository in sync with `wrangler.jsonc`. It is not a prerequisite for Wrangler's runtime deployment. The same existing `DEPLOY` button or `npm run deploy` command deploys the updated configuration.
+The selector value does not affect the generated types, so a provider switch needs no `npm run types`. The same existing `DEPLOY` button or `npm run deploy` command deploys the updated configuration.
 
 The adapter model constants and provider registry are kept in one place:
 
@@ -90,10 +83,9 @@ Run the local checks from `server/workers`:
 
 ```text
 npm run ci
-npx wrangler types --check
 ```
 
-`npm run ci` runs the typecheck, the tests and `wrangler deploy --dry-run`; CI runs the same command.
+`npm run ci` checks that the checked-in `worker-configuration.d.ts` is up to date, then runs the typecheck, the tests and `wrangler deploy --dry-run`; CI runs the same command. The generated file types variables by kind (`string`, `number`, `boolean`, `object`), not by value, so changing a value in `wrangler.jsonc`, such as `SERVER_DISABLED` or a quota, does not make it stale. After adding, removing or renaming a variable or binding, or after a Wrangler update, run `npm run types` and commit the result.
 
 The tests use fake provider requests and do not call Deepgram or Groq. Cloudflare Logs remain enabled, but automatic Traces are disabled because Deepgram keyterms are sent in the URL query and fetch spans can record `url.full` or `url.query`.
 
