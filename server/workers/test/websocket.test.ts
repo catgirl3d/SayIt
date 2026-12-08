@@ -1,5 +1,5 @@
 import { createExecutionContext, waitOnExecutionContext, env } from 'cloudflare:test'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CHANNELS, SAMPLE_RATE } from '../src/audio'
 import { handleRequest, type RouterOverrides } from '../src/index'
 import type { WorkerConfig, WorkerEnv } from '../src/config'
@@ -51,13 +51,14 @@ async function openWebSocket(
 }> {
   const context = createExecutionContext()
   const response = await handleRequest(
-    new Request('https://worker.test/ws/transcribe', { headers: { Upgrade: 'websocket' } }),
+    new Request('https://worker.test/ws/transcribe?c=sayit&v=1', { headers: { Upgrade: 'websocket' } }),
     workerEnvValue,
     context,
     {
       fetchImpl,
       hash: async (kind) => `${kind}-hash`,
       charge: async () => ({ status: 'ok' as const }),
+      limiter: { limit: async () => ({ success: true }) },
       ...overrides,
     },
   )
@@ -93,6 +94,7 @@ async function runAlertDictation(
   config: WorkerConfig,
   charge: NonNullable<RouterOverrides['charge']>,
   alertFetch?: typeof fetch,
+  transcribe: NonNullable<RouterOverrides['transcribe']> = async () => ({ transcript: 'alert-run', asrMs: 2 }),
 ): Promise<Record<string, unknown>[]> {
   const { client, messages, context } = await openWebSocket(
     env as WorkerEnv,
@@ -101,7 +103,7 @@ async function runAlertDictation(
       config,
       charge,
       ...(alertFetch === undefined ? {} : { alertFetch }),
-      transcribe: async () => ({ transcript: 'alert-run', asrMs: 2 }),
+      transcribe,
     },
   )
 
@@ -116,11 +118,156 @@ async function runAlertDictation(
 }
 
 describe('WebSocket transport integration', () => {
+  it.each([
+    ['without a client marker', 'https://worker.test/ws/transcribe'],
+    ['with an invalid client marker', 'https://worker.test/ws/transcribe?c=other&v=1'],
+    ['with an invalid marker version', 'https://worker.test/ws/transcribe?c=sayit&v=2'],
+  ])('rejects a websocket upgrade %s before creating a pair', async (_label, url) => {
+    let limiterCalls = 0
+    const response = await handleRequest(
+      new Request(url, { headers: { Upgrade: 'websocket' } }),
+      makeWorkerEnv({}),
+      createExecutionContext(),
+      {
+        config: testConfig(),
+        limiter: {
+          limit: async () => {
+            limiterCalls += 1
+            return { success: false }
+          },
+        },
+      },
+    )
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'client_marker_required' })
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    expect(response.webSocket).toBeNull()
+    expect(limiterCalls).toBe(0)
+  })
+
+  it('rejects a marked websocket when the rate limiter denies the IP', async () => {
+    const keys: string[] = []
+    const response = await handleRequest(
+      new Request('https://worker.test/ws/transcribe?c=sayit&v=1', {
+        headers: {
+          Upgrade: 'websocket',
+          'CF-Connecting-IP': '2001:0db8:0000:0001:0000:0000:0000:0001',
+        },
+      }),
+      makeWorkerEnv({}),
+      createExecutionContext(),
+      {
+        config: testConfig(),
+        limiter: {
+          limit: async ({ key }) => {
+            keys.push(key)
+            return { success: false }
+          },
+        },
+      },
+    )
+
+    expect(response.status).toBe(429)
+    expect(await response.json()).toEqual({ error: 'rate_limited' })
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    expect(response.webSocket).toBeNull()
+    expect(keys).toEqual(['ipv6:2001:db8:0:1/64'])
+  })
+
+  it('uses the unknown limiter key when a marked websocket has no Cloudflare IP header', async () => {
+    const keys: string[] = []
+    const response = await handleRequest(
+      new Request('https://worker.test/ws/transcribe?c=sayit&v=1', {
+        headers: { Upgrade: 'websocket' },
+      }),
+      makeWorkerEnv({}),
+      createExecutionContext(),
+      {
+        config: testConfig(),
+        limiter: {
+          limit: async ({ key }) => {
+            keys.push(key)
+            return { success: true }
+          },
+        },
+      },
+    )
+
+    expect(response.status).toBe(101)
+    expect(keys).toEqual(['unknown'])
+    const client = response.webSocket
+    expect(client).not.toBeNull()
+    client?.accept()
+    client?.close()
+  })
+
+  it('fails open and logs a warning when the rate limiter throws', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const response = await handleRequest(
+        new Request('https://worker.test/ws/transcribe?c=sayit&v=1', {
+          headers: { Upgrade: 'websocket', 'CF-Connecting-IP': '203.0.113.7' },
+        }),
+        makeWorkerEnv({}),
+        createExecutionContext(),
+        {
+          config: testConfig(),
+          limiter: {
+            limit: async () => {
+              throw new Error('limiter unavailable')
+            },
+          },
+        },
+      )
+
+      expect(response.status).toBe(101)
+      expect(response.webSocket).not.toBeNull()
+      const logLine = warn.mock.calls
+        .map(([line]) => String(line))
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .find((line) => line.event === 'rate_limiter_error')
+      expect(logLine).toMatchObject({ level: 'warn', event: 'rate_limiter_error', error: 'exception' })
+      expect(logLine).not.toHaveProperty('ip')
+      response.webSocket?.accept()
+      response.webSocket?.close()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('fails open and logs a warning when the rate limiter binding is absent', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const response = await handleRequest(
+        new Request('https://worker.test/ws/transcribe?c=sayit&v=1', {
+          headers: { Upgrade: 'websocket' },
+        }),
+        makeWorkerEnv({}),
+        createExecutionContext(),
+        { config: testConfig() },
+      )
+
+      expect(response.status).toBe(101)
+      expect(response.webSocket).not.toBeNull()
+      const logLine = warn.mock.calls
+        .map(([line]) => String(line))
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .find((line) => line.event === 'rate_limiter_error')
+      expect(logLine).toMatchObject({ level: 'warn', event: 'rate_limiter_error', error: 'missing_binding' })
+      expect(logLine).not.toHaveProperty('ip')
+      response.webSocket?.accept()
+      response.webSocket?.close()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('handshakes, accepts start before ready, and completes a fake-provider run', async () => {
     const context = createExecutionContext()
     let runs = 0
     const response = await handleRequest(
-      new Request('https://worker.test/ws/transcribe', {
+      new Request('https://worker.test/ws/transcribe?c=sayit&v=1', {
         headers: { Upgrade: 'websocket' },
       }),
       env as WorkerEnv,
@@ -129,6 +276,7 @@ describe('WebSocket transport integration', () => {
         config: testConfig(),
         hash: async (kind) => `${kind}-hash`,
         charge: async () => ({ status: 'ok' as const }),
+        limiter: { limit: async () => ({ success: true }) },
         transcribe: async () => {
           runs += 1
           return { transcript: `integration-${runs}`, asrMs: 2 }
@@ -178,13 +326,14 @@ describe('WebSocket transport integration', () => {
       resolveProvider = resolve
     })
     const response = await handleRequest(
-      new Request('https://worker.test/ws/transcribe', { headers: { Upgrade: 'websocket' } }),
+      new Request('https://worker.test/ws/transcribe?c=sayit&v=1', { headers: { Upgrade: 'websocket' } }),
       env as WorkerEnv,
       context,
       {
         config: testConfig(),
         hash: async (kind) => `${kind}-hash`,
         charge: async () => ({ status: 'ok' as const }),
+        limiter: { limit: async () => ({ success: true }) },
         transcribe: async () => provider,
       },
     )
@@ -225,7 +374,7 @@ describe('WebSocket transport integration', () => {
     } as unknown as WorkerEnv
 
     const response = await handleRequest(
-      new Request('https://worker.test/ws/transcribe', { headers: { Upgrade: 'websocket' } }),
+      new Request('https://worker.test/ws/transcribe?c=sayit&v=1', { headers: { Upgrade: 'websocket' } }),
       workerEnv,
       context,
       {
@@ -236,6 +385,7 @@ describe('WebSocket transport integration', () => {
         },
         hash: async (kind) => `${kind}-hash`,
         charge: async () => ({ status: 'ok' as const }),
+        limiter: { limit: async () => ({ success: true }) },
       },
     )
 
@@ -565,6 +715,53 @@ describe('WebSocket transport integration', () => {
     await waitOnExecutionContext(context)
     expect(alertCalls).toBe(1)
     client.close()
+  })
+
+  it('rejects a globally exhausted dictation, alerts once, and skips the provider', async () => {
+    const charge = vi.fn()
+      .mockImplementationOnce(async () => ({
+        status: 'quota_exceeded' as const,
+        reason: 'global' as const,
+        budgetExhausted: BUDGET_EXHAUSTED,
+      }))
+      .mockImplementationOnce(async () => ({ status: 'ok' as const }))
+    const transcribe = vi.fn(async () => ({ transcript: 'alert-run', asrMs: 2 }))
+    const alertBodies: Array<{ chat_id: string; text: string }> = []
+    let alertCalls = 0
+    const alertFetch: typeof fetch = async (_input, init) => {
+      alertCalls += 1
+      alertBodies.push(JSON.parse(String(init?.body)) as { chat_id: string; text: string })
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    const config = testConfig({ telegramAlert: TELEGRAM_TARGET })
+
+    const rejected = await runAlertDictation(config, charge, alertFetch, transcribe)
+    expect(visibleMessages(rejected)).toEqual([
+      expect.objectContaining({ type: 'ready' }),
+      {
+        type: 'error',
+        code: 'quota_exceeded',
+        message: 'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',
+      },
+      { type: 'done' },
+    ])
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(charge).toHaveBeenCalledTimes(1)
+    expect(alertCalls).toBe(1)
+    expect(alertBodies).toHaveLength(1)
+    expect(alertBodies[0]?.text).toContain('Used: 240 min of 240 min')
+
+    const accepted = await runAlertDictation(config, charge, alertFetch, transcribe)
+    expect(visibleMessages(accepted)).toEqual([
+      expect.objectContaining({ type: 'ready' }),
+      expect.objectContaining({ type: 'asr', text: 'alert-run' }),
+      expect.objectContaining({ type: 'final', llm_text: 'alert-run' }),
+      { type: 'done' },
+    ])
+    expect(transcribe).toHaveBeenCalledTimes(1)
+    expect(charge).toHaveBeenCalledTimes(2)
+    expect(alertCalls).toBe(1)
+    expect(alertBodies).toHaveLength(1)
   })
 
   it('does not call the alert fetch when both Telegram secrets are missing', async () => {

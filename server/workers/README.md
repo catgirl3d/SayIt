@@ -77,7 +77,8 @@ Public settings live in `wrangler.jsonc` and are replaced by the next deployment
 - `ASR_PROVIDER`: `deepgram` or `groq`; absent means `deepgram`.
 - `QUOTA_DEVICE_SECONDS`: 1,200 seconds per device per UTC day.
 - `QUOTA_IP_SECONDS`: 3,600 seconds per IP per UTC day. IPv6 is counted by `/64`.
-- `QUOTA_GLOBAL_SECONDS`: 14,400 seconds per UTC day across the Worker, or 240 minutes.
+- `QUOTA_GLOBAL_SECONDS`: 14,400 seconds per UTC day across the Worker, or 240 minutes. This is a strict shared budget: a charge is accepted only when it fits in the remaining seconds.
+- `ASR_CONNECT_LIMITER`: Workers Rate Limiting binding for approximately 20 marked WebSocket upgrade attempts (`?c=sayit&v=1`) per normalized IP per 60 seconds, per Cloudflare location. The binding is configured in `wrangler.jsonc`; its limit is approximate and separate from usage quotas.
 - `SERVER_DISABLED`: maintenance switch described below.
 - `DEEPGRAM_MIP_OPT_OUT`: when `true`, as set in `wrangler.jsonc`, every Deepgram request carries `mip_opt_out=true`, excluding it from Deepgram's Model Improvement Program.
 - `ALERT_TIME_ZONE`: IANA time zone (as set in `wrangler.jsonc`, `Europe/Kyiv`) in which the Telegram budget alert also states the reset time, besides 00:00 UTC; daylight saving is applied. Empty means UTC only; an invalid value also means UTC only and logs `alert_time_zone_invalid` when the Worker first reads its configuration.
@@ -109,8 +110,10 @@ The tests use fake provider requests and do not call Deepgram or Groq. Cloudflar
 
 - `GET /healthz`: local service and ASR capability status.
 - `GET /api/notice`: the current public privacy and quota notice.
-- `GET /ws/transcribe`: persistent WebSocket ASR endpoint.
+- `GET /ws/transcribe?c=sayit&v=1`: persistent WebSocket ASR endpoint. The exact public client marker is required; a WebSocket upgrade attempt without it gets CORS-enabled `403`, while an ordinary `GET` without `Upgrade` still gets `426`.
 - Any other path: CORS-enabled `404`.
+
+The client marker identifies the expected SayIt client format; it is not authentication. Connection rate limiting applies only to marked WebSocket upgrade attempts. If the Workers Rate Limiting binding is missing or unavailable, the Worker logs a warning and allows the connection; this does not change quota charging.
 
 Deploy from this directory, not from the repository root:
 
@@ -134,7 +137,7 @@ Groq ignores hotwords. Provider support differs, and equivalent recognition qual
 
 ## Costs and quotas
 
-The Worker quotas count seconds per device, per IP, and globally per UTC day. They are not hard monetary limits. The client supplies the device ID, so it is not authentication. The check is `used >= limit` before charging: one accepted clip can therefore push a counter beyond its configured threshold.
+The Worker quotas count seconds per device, per IP, and globally per UTC day. They are not hard monetary limits. The client supplies the device ID, so it is not authentication. The device and IP checks use `used >= limit` before charging, so one accepted clip can push those counters beyond their configured thresholds. The shared global budget is strict: a charge is accepted only when `used + ceil(recording_seconds) <= QUOTA_GLOBAL_SECONDS`; an exact fit is allowed, while a recording that does not fit in the remaining budget is rejected without changing any counter.
 
 Upstream provider charges and Cloudflare charges are separate. Cloudflare Workers and Durable Objects have separate account-wide spending limits, enforcement may be delayed, and not every fee is necessarily covered. Review [Cloudflare Spend Management](https://developers.cloudflare.com/billing/manage/spend-management/) and the selected vendor's current [Deepgram pricing](https://deepgram.com/pricing), [Deepgram terms](https://deepgram.com/terms), [Groq pricing](https://groq.com/pricing), or [Groq services agreement](https://console.groq.com/docs/legal/services-agreement/) before deployment. Do not infer an exact bill from the Worker quotas.
 
@@ -142,7 +145,7 @@ Deepgram PAYG auto-recharge depends on the account and plan settings; the actual
 
 Each clip is limited to 305 seconds and 10 MiB of PCM. Quota is charged once at `stop`, before the provider call, and is never given back; a run that is cancelled, superseded, closed or fails after the charge keeps it, and a run superseded or closed after the charge does not call the provider.
 
-When a charge leaves the shared global counter at or above `QUOTA_GLOBAL_SECONDS`, the Worker sends a Telegram budget alert. This includes the accepted clip that crosses the limit and later rejections while the global budget is still full. The alert fires at most once per UTC day: the day is recorded before the send, so a failed Telegram request is logged and not retried that day. The background send has its own 10-second timeout, runs outside the dictation path, and never changes or delays a dictation result. The plain-text message starts with a `SayIt Worker` prefix and contains only the UTC day, the used time and the limit (in minutes, or in seconds below one minute), the number of distinct devices and IPs charged that day, and the reset time (00:00 UTC, plus the `ALERT_TIME_ZONE` local time when set); it never contains IPs, hashes, device IDs, provider keys, or transcripts. Logs record one `budget_alert` event with `result` `sent`, `failed`, or `not_configured`, and never contain the bot token, chat id, or request URL. Without both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, nothing is sent.
+When a charge reaches the shared global limit, or is rejected because the remaining budget is smaller than the recording, the Worker sends a Telegram budget alert. The alert fires at most once per UTC day: the day is recorded before the send, so a failed Telegram request is logged and not retried that day. The background send has its own 10-second timeout, runs outside the dictation path, and never changes or delays a dictation result. The plain-text message starts with a `SayIt Worker` prefix and contains only the UTC day, the used time and the limit (in minutes, or in seconds below one minute), the number of distinct devices and IPs charged that day, and the reset time (00:00 UTC, plus the `ALERT_TIME_ZONE` local time when set); it never contains IPs, hashes, device IDs, provider keys, or transcripts. Logs record one `budget_alert` event with `result` `sent`, `failed`, or `not_configured`, and never contain the bot token, chat id, or request URL. Without both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, nothing is sent.
 
 ## Provider behavior and maintenance
 

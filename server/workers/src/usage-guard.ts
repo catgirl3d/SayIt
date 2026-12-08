@@ -111,7 +111,7 @@ export class UsageGuard extends DurableObject<WorkerEnv> {
         result = { status: 'quota_exceeded', reason: 'device' }
       } else if (ipUsed >= this.limits.ipSeconds) {
         result = { status: 'quota_exceeded', reason: 'ip' }
-      } else if (globalUsed >= this.limits.globalSeconds) {
+      } else if (globalUsed + chargeSeconds > this.limits.globalSeconds) {
         result = { status: 'quota_exceeded', reason: 'global' }
       } else {
         addSeconds('device', input.deviceHash)
@@ -120,10 +120,12 @@ export class UsageGuard extends DurableObject<WorkerEnv> {
         result = { status: 'ok' }
       }
 
-      // The clip that crosses the global limit is still accepted, so the check
-      // reads the counter after the decision instead of reusing the pre-charge value.
+      // Alert when the global budget is full or a rejected charge does not fit
+      // in the remaining budget. The counter is read after the decision so the
+      // alert describes the stored usage, not the rejected charge.
       const usedSeconds = readUsed('global', '')
-      if (usedSeconds < this.limits.globalSeconds) return result
+      const globalRejected = result.status === 'quota_exceeded' && result.reason === 'global'
+      if (usedSeconds < this.limits.globalSeconds && !globalRejected) return result
 
       const marked = this.ctx.storage.sql
         .exec('INSERT OR IGNORE INTO budget_alerts(day) VALUES (?)', day)

@@ -183,6 +183,28 @@ describe('HTTP router', () => {
     expect(response.status).toBe(426)
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
   })
+
+  it('does not call the rate limiter outside the websocket route', async () => {
+    let calls = 0
+    const limiter = {
+      limit: async () => {
+        calls += 1
+        return { success: false }
+      },
+    }
+
+    for (const path of ['/healthz', '/api/notice', '/not-found']) {
+      const response = await handleRequest(
+        new Request(`https://worker.test${path}`),
+        workerEnv,
+        createExecutionContext(),
+        { config: testConfig(), limiter },
+      )
+      expect(response.status).not.toBe(429)
+    }
+
+    expect(calls).toBe(0)
+  })
 })
 
 describe('notice schema', () => {

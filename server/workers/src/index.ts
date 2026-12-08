@@ -16,6 +16,7 @@ export interface RouterOverrides {
   transcribe?: SessionDependencies['transcribe']
   charge?: SessionDependencies['charge']
   hash?: SessionDependencies['hash']
+  limiter?: { limit(input: { key: string }): Promise<{ success: boolean }> }
 }
 
 export function healthzPayload(config: WorkerConfig): Record<string, unknown> {
@@ -106,6 +107,22 @@ export async function handleRequest(
   if (url.pathname === '/ws/transcribe') {
     if (request.method !== 'GET' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return jsonResponse({ error: 'upgrade_required' }, 426)
+    }
+
+    if (url.searchParams.get('c') !== 'sayit' || url.searchParams.get('v') !== '1') {
+      return jsonResponse({ error: 'client_marker_required' }, 403)
+    }
+
+    const limiter = overrides.limiter ?? env.ASR_CONNECT_LIMITER
+    if (limiter === undefined || limiter === null) {
+      writeLog('warn', { event: 'rate_limiter_error', error: 'missing_binding' })
+    } else {
+      try {
+        const result = await limiter.limit({ key: normalizeQuotaIp(clientIp(request)) })
+        if (result.success === false) return jsonResponse({ error: 'rate_limited' }, 429)
+      } catch {
+        writeLog('warn', { event: 'rate_limiter_error', error: 'exception' })
+      }
     }
 
     const pair = new WebSocketPair()

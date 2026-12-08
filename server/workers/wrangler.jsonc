@@ -45,5 +45,15 @@
       "tag": "v1",
       "new_sqlite_classes": ["UsageGuard"]
     }
+  ],
+  "ratelimits": [
+    {
+      "name": "ASR_CONNECT_LIMITER",
+      "namespace_id": "4242",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    }
   ]
 }

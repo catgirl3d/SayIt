@@ -164,14 +164,21 @@ export async function discardBackendBaseUrlForSession(): Promise<void> {
   })
 }
 
+function appendWsClientMarker(url: string): string {
+  const parsed = new URL(url)
+  parsed.searchParams.set('c', 'sayit')
+  parsed.searchParams.set('v', '1')
+  return parsed.toString()
+}
+
 export function getWSUrl(): string {
   const env = getEnv()
   const explicit = normalizeUrl(env.VITE_WS_URL)
-  if (explicit && !isLegacyTrialServerUrl(explicit)) return explicit
+  if (explicit && !isLegacyTrialServerUrl(explicit)) return appendWsClientMarker(explicit)
 
   const base = getBackendBaseUrl()
   if (!base) return ''
-  if (base.startsWith('https://')) return `${base.replace(/^https:\/\//, 'wss://')}/ws/transcribe`
-  if (base.startsWith('http://')) return `${base.replace(/^http:\/\//, 'ws://')}/ws/transcribe`
+  if (base.startsWith('https://')) return appendWsClientMarker(`${base.replace(/^https:\/\//, 'wss://')}/ws/transcribe`)
+  if (base.startsWith('http://')) return appendWsClientMarker(`${base.replace(/^http:\/\//, 'ws://')}/ws/transcribe`)
   return ''
 }
