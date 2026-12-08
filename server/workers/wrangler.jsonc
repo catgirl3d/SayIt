@@ -18,6 +18,7 @@
     "QUOTA_GLOBAL_SECONDS": 14400,
     "SERVER_DISABLED": false,
     "DEEPGRAM_MIP_OPT_OUT": true,
+    "ALERT_TIME_ZONE": "Europe/Kyiv",
     "NOTICE_JSON": {
       "id": "worker-free-quota-{provider}",
       "level": "info",

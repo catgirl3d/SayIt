@@ -9,17 +9,35 @@ export interface ChargeInput {
   seconds: number
 }
 
-export type ChargeDecision =
-  | { status: 'ok' }
-  | { status: 'quota_exceeded'; reason: 'device' | 'ip' | 'global' }
+export interface BudgetExhaustion {
+  day: string
+  usedSeconds: number
+  limitSeconds: number
+  devices: number
+  ips: number
+}
 
-const CREATE_TABLE = `
+export type ChargeDecision =
+  | { status: 'ok'; budgetExhausted?: BudgetExhaustion }
+  | {
+    status: 'quota_exceeded'
+    reason: 'device' | 'ip' | 'global'
+    budgetExhausted?: BudgetExhaustion
+  }
+
+const CREATE_COUNTERS_TABLE = `
   CREATE TABLE IF NOT EXISTS quota_counters (
     day TEXT NOT NULL,
     scope TEXT NOT NULL,
     bucket_key TEXT NOT NULL,
     seconds INTEGER NOT NULL,
     PRIMARY KEY (day, scope, bucket_key)
+  )
+`
+
+const CREATE_ALERTS_TABLE = `
+  CREATE TABLE IF NOT EXISTS budget_alerts (
+    day TEXT PRIMARY KEY
   )
 `
 
@@ -50,7 +68,8 @@ export class UsageGuard extends DurableObject<WorkerEnv> {
     super(ctx, env)
     this.limits = getQuotaLimits(env)
     ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec(CREATE_TABLE)
+      ctx.storage.sql.exec(CREATE_COUNTERS_TABLE)
+      ctx.storage.sql.exec(CREATE_ALERTS_TABLE)
     })
   }
 
@@ -58,8 +77,9 @@ export class UsageGuard extends DurableObject<WorkerEnv> {
     validateChargeInput(input)
 
     const day = utcDay()
-    const decision = this.ctx.storage.transactionSync(() => {
+    const decision = this.ctx.storage.transactionSync((): ChargeDecision => {
       this.ctx.storage.sql.exec('DELETE FROM quota_counters WHERE day < ?', day)
+      this.ctx.storage.sql.exec('DELETE FROM budget_alerts WHERE day < ?', day)
 
       const readUsed = (scope: string, bucketKey: string): number => {
         const row = this.ctx.storage.sql
@@ -68,21 +88,10 @@ export class UsageGuard extends DurableObject<WorkerEnv> {
         return row ? Number(row.seconds) : 0
       }
 
-      const deviceUsed = readUsed('device', input.deviceHash)
       const chargeSeconds = Math.ceil(input.seconds)
-      if (deviceUsed >= this.limits.deviceSeconds) {
-        return { status: 'quota_exceeded', reason: 'device' } as const
-      }
-
+      const deviceUsed = readUsed('device', input.deviceHash)
       const ipUsed = readUsed('ip', input.ipHash)
-      if (ipUsed >= this.limits.ipSeconds) {
-        return { status: 'quota_exceeded', reason: 'ip' } as const
-      }
-
       const globalUsed = readUsed('global', '')
-      if (globalUsed >= this.limits.globalSeconds) {
-        return { status: 'quota_exceeded', reason: 'global' } as const
-      }
 
       const addSeconds = (scope: string, bucketKey: string): void => {
         this.ctx.storage.sql.exec(
@@ -97,10 +106,46 @@ export class UsageGuard extends DurableObject<WorkerEnv> {
         )
       }
 
-      addSeconds('device', input.deviceHash)
-      addSeconds('ip', input.ipHash)
-      addSeconds('global', '')
-      return { status: 'ok' } as const
+      let result: ChargeDecision
+      if (deviceUsed >= this.limits.deviceSeconds) {
+        result = { status: 'quota_exceeded', reason: 'device' }
+      } else if (ipUsed >= this.limits.ipSeconds) {
+        result = { status: 'quota_exceeded', reason: 'ip' }
+      } else if (globalUsed >= this.limits.globalSeconds) {
+        result = { status: 'quota_exceeded', reason: 'global' }
+      } else {
+        addSeconds('device', input.deviceHash)
+        addSeconds('ip', input.ipHash)
+        addSeconds('global', '')
+        result = { status: 'ok' }
+      }
+
+      // The clip that crosses the global limit is still accepted, so the check
+      // reads the counter after the decision instead of reusing the pre-charge value.
+      const usedSeconds = readUsed('global', '')
+      if (usedSeconds < this.limits.globalSeconds) return result
+
+      const marked = this.ctx.storage.sql
+        .exec('INSERT OR IGNORE INTO budget_alerts(day) VALUES (?)', day)
+      if (marked.rowsWritten === 0) return result
+
+      const countBuckets = (scope: string): number => {
+        const row = this.ctx.storage.sql
+          .exec('SELECT COUNT(*) AS count FROM quota_counters WHERE day = ? AND scope = ?', day, scope)
+          .toArray()[0]
+        return row ? Number(row.count) : 0
+      }
+
+      return {
+        ...result,
+        budgetExhausted: {
+          day,
+          usedSeconds,
+          limitSeconds: this.limits.globalSeconds,
+          devices: countBuckets('device'),
+          ips: countBuckets('ip'),
+        },
+      }
     })
 
     writeLog('info', {

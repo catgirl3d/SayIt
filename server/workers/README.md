@@ -47,7 +47,16 @@ npx wrangler secret put DEEPGRAM_API_KEY
 npx wrangler secret put QUOTA_HASH_SALT
 ```
 
-Do not define `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, or `QUOTA_HASH_SALT` under `vars`. A normal environment variable with the same name can overwrite a Cloudflare secret. Keep the salt stable and store it securely: changing it changes the hashed device/IP quota identifiers and effectively creates new quota buckets.
+The Telegram budget alert is optional and needs both values; with either missing or blank, nothing is sent:
+
+```text
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_CHAT_ID
+```
+
+An existing Telegram bot can be reused. The chat id is the numeric id of the chat the bot writes to. These secrets do not affect ASR readiness, `/healthz`, or the notice.
+
+Do not define `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `QUOTA_HASH_SALT`, `TELEGRAM_BOT_TOKEN`, or `TELEGRAM_CHAT_ID` under `vars`. A normal environment variable with the same name can overwrite a Cloudflare secret. Keep the salt stable and store it securely: changing it changes the hashed device/IP quota identifiers and effectively creates new quota buckets.
 
 When changing `ASR_PROVIDER`, change it in `wrangler.jsonc`, provision the matching key if necessary, and review `NOTICE_JSON` for the selected provider before deploying the provider switch, including to staging. The provider name in the notice and in the quota-exhausted error follows `ASR_PROVIDER` automatically through the `{provider}` placeholder, but the rest of the notice wording still needs review for the new provider. Groq has no per-request training opt-out like Deepgram's `mip_opt_out`: before switching to Groq, turn on Zero Data Retention in the Groq console data controls. Do not edit the notice's Ukrainian `translations.uk` text without separate approval.
 
@@ -71,6 +80,7 @@ Public settings live in `wrangler.jsonc` and are replaced by the next deployment
 - `QUOTA_GLOBAL_SECONDS`: 14,400 seconds per UTC day across the Worker, or 240 minutes.
 - `SERVER_DISABLED`: maintenance switch described below.
 - `DEEPGRAM_MIP_OPT_OUT`: when `true`, as set in `wrangler.jsonc`, every Deepgram request carries `mip_opt_out=true`, excluding it from Deepgram's Model Improvement Program.
+- `ALERT_TIME_ZONE`: IANA time zone (as set in `wrangler.jsonc`, `Europe/Kyiv`) in which the Telegram budget alert also states the reset time, besides 00:00 UTC; daylight saving is applied. Empty means UTC only; an invalid value also means UTC only and logs `alert_time_zone_invalid` when the Worker first reads its configuration.
 - `NOTICE_JSON`: public privacy, quota, and BYOK notice. Invalid content becomes `{}` after startup validation. `{provider}` is replaced with the active provider name (`Deepgram` or `Groq`) in `id`, `title`, `body`, `linkLabel`, and in each translation's `title`, `body`, and `linkLabel`; `linkUrl`, `level`, and unknown extra fields are kept as written. Keep `{provider}` in `id` (the default is `worker-free-quota-{provider}`) so the app shows the notice again after a provider switch, because it hides dismissed notices by id. If the placeholder is present and `ASR_PROVIDER` is blank or unknown, no notice is served and `notice_invalid` is logged with reason `provider_unknown`; a notice without the placeholder is served unchanged.
 
 ASR readiness is local: the selector must be known, the selected key must be non-empty, and the quota salt must contain non-whitespace. The Worker does not probe the upstream provider.
@@ -131,6 +141,8 @@ Upstream provider charges and Cloudflare charges are separate. Cloudflare Worker
 Deepgram PAYG auto-recharge depends on the account and plan settings; the actual account configuration has not been checked. A distinct provider key helps with rotation, but it does not create a separate project budget or spending cap. Billing caps and alerts must be checked separately.
 
 Each clip is limited to 305 seconds and 10 MiB of PCM. Quota is charged once at `stop`, before the provider call, and is never given back; a run that is cancelled, superseded, closed or fails after the charge keeps it, and a run superseded or closed after the charge does not call the provider.
+
+When a charge leaves the shared global counter at or above `QUOTA_GLOBAL_SECONDS`, the Worker sends a Telegram budget alert. This includes the accepted clip that crosses the limit and later rejections while the global budget is still full. The alert fires at most once per UTC day: the day is recorded before the send, so a failed Telegram request is logged and not retried that day. The background send has its own 10-second timeout, runs outside the dictation path, and never changes or delays a dictation result. The plain-text message starts with a `SayIt Worker` prefix and contains only the UTC day, the used time and the limit (in minutes, or in seconds below one minute), the number of distinct devices and IPs charged that day, and the reset time (00:00 UTC, plus the `ALERT_TIME_ZONE` local time when set); it never contains IPs, hashes, device IDs, provider keys, or transcripts. Logs record one `budget_alert` event with `result` `sent`, `failed`, or `not_configured`, and never contain the bot token, chat id, or request URL. Without both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, nothing is sent.
 
 ## Provider behavior and maintenance
 

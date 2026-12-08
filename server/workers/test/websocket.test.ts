@@ -1,8 +1,8 @@
 import { createExecutionContext, waitOnExecutionContext, env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { CHANNELS, SAMPLE_RATE } from '../src/audio'
-import { handleRequest } from '../src/index'
-import type { WorkerEnv } from '../src/config'
+import { handleRequest, type RouterOverrides } from '../src/index'
+import type { WorkerConfig, WorkerEnv } from '../src/config'
 import { pcm, testConfig } from './helpers'
 
 function waitForMessage(
@@ -43,6 +43,7 @@ async function healthPayloadFor(workerEnvValue: WorkerEnv): Promise<Record<strin
 async function openWebSocket(
   workerEnvValue: WorkerEnv,
   fetchImpl: typeof fetch,
+  overrides: Partial<RouterOverrides> = {},
 ): Promise<{
   client: WebSocket
   messages: Record<string, unknown>[]
@@ -57,6 +58,7 @@ async function openWebSocket(
       fetchImpl,
       hash: async (kind) => `${kind}-hash`,
       charge: async () => ({ status: 'ok' as const }),
+      ...overrides,
     },
   )
   expect(response.status).toBe(101)
@@ -69,6 +71,48 @@ async function openWebSocket(
   })
   client.accept()
   return { client, messages, context }
+}
+
+function visibleMessages(messages: Record<string, unknown>[]): Record<string, unknown>[] {
+  return messages
+    .filter((message) => message.type !== undefined)
+    .map(({ connection_id: _connectionId, ...rest }) => rest)
+}
+
+const BUDGET_EXHAUSTED = {
+  day: '2026-12-08',
+  usedSeconds: 14400,
+  limitSeconds: 14400,
+  devices: 3,
+  ips: 2,
+}
+
+const TELEGRAM_TARGET = { botToken: '123456:fake-token', chatId: '555000111' }
+
+async function runAlertDictation(
+  config: WorkerConfig,
+  charge: NonNullable<RouterOverrides['charge']>,
+  alertFetch?: typeof fetch,
+): Promise<Record<string, unknown>[]> {
+  const { client, messages, context } = await openWebSocket(
+    env as WorkerEnv,
+    async () => new Response(''),
+    {
+      config,
+      charge,
+      ...(alertFetch === undefined ? {} : { alertFetch }),
+      transcribe: async () => ({ transcript: 'alert-run', asrMs: 2 }),
+    },
+  )
+
+  client.send(JSON.stringify({ cmd: 'start', language: 'de', client_meta: { device_id: 'device' } }))
+  client.send(pcm(0.5))
+  client.send(JSON.stringify({ cmd: 'stop' }))
+  await waitForMessage(messages, (message) => message.type === 'ready')
+  await waitForMessage(messages, (message) => message.type === 'done')
+  await waitOnExecutionContext(context)
+  client.close()
+  return messages
 }
 
 describe('WebSocket transport integration', () => {
@@ -459,5 +503,101 @@ describe('WebSocket transport integration', () => {
     expect(messages.filter((message) => message.type === 'final')).toHaveLength(0)
     expect(providerCalls).toBe(0)
     client.close()
+  })
+
+  it('keeps the dictation result unchanged when the background Telegram alert fails', async () => {
+    let alertCalls = 0
+    const alertFetch: typeof fetch = async () => {
+      alertCalls += 1
+      throw new Error('telegram down')
+    }
+
+    const control = await runAlertDictation(
+      testConfig(),
+      async () => ({ status: 'ok' as const }),
+    )
+    const alerted = await runAlertDictation(
+      testConfig({ telegramAlert: TELEGRAM_TARGET }),
+      async () => ({ status: 'ok' as const, budgetExhausted: BUDGET_EXHAUSTED }),
+      alertFetch,
+    )
+
+    expect(visibleMessages(alerted)).toEqual(visibleMessages(control))
+    expect(alertCalls).toBe(1)
+  })
+
+  it('sends final and done without waiting for a pending Telegram alert', async () => {
+    const control = await runAlertDictation(
+      testConfig(),
+      async () => ({ status: 'ok' as const }),
+    )
+
+    let alertCalls = 0
+    let release: (response: Response) => void = () => undefined
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    const alertFetch: typeof fetch = async () => {
+      alertCalls += 1
+      return pending
+    }
+
+    const { client, messages, context } = await openWebSocket(
+      env as WorkerEnv,
+      async () => new Response(''),
+      {
+        config: testConfig({ telegramAlert: TELEGRAM_TARGET }),
+        charge: async () => ({ status: 'ok' as const, budgetExhausted: BUDGET_EXHAUSTED }),
+        alertFetch,
+        transcribe: async () => ({ transcript: 'alert-run', asrMs: 2 }),
+      },
+    )
+
+    client.send(JSON.stringify({ cmd: 'start', language: 'de', client_meta: { device_id: 'device' } }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+    await waitForMessage(messages, (message) => message.type === 'done')
+
+    expect(visibleMessages(messages)).toEqual(visibleMessages(control))
+    expect(alertCalls).toBe(1)
+
+    release(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    await waitOnExecutionContext(context)
+    expect(alertCalls).toBe(1)
+    client.close()
+  })
+
+  it('does not call the alert fetch when both Telegram secrets are missing', async () => {
+    let alertCalls = 0
+    const alertFetch: typeof fetch = async () => {
+      alertCalls += 1
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+
+    const messages = await runAlertDictation(
+      testConfig(),
+      async () => ({ status: 'ok' as const, budgetExhausted: BUDGET_EXHAUSTED }),
+      alertFetch,
+    )
+
+    expect(messages.find((message) => message.type === 'final')).toBeDefined()
+    expect(alertCalls).toBe(0)
+  })
+
+  it('does not call the alert fetch when the budget is not exhausted', async () => {
+    let alertCalls = 0
+    const alertFetch: typeof fetch = async () => {
+      alertCalls += 1
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+
+    const messages = await runAlertDictation(
+      testConfig({ telegramAlert: TELEGRAM_TARGET }),
+      async () => ({ status: 'ok' as const }),
+      alertFetch,
+    )
+
+    expect(messages.find((message) => message.type === 'final')).toBeDefined()
+    expect(alertCalls).toBe(0)
   })
 })

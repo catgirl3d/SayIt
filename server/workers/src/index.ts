@@ -1,4 +1,5 @@
 import { AsrProviderError } from './asr'
+import { sendBudgetAlert } from './budget-alert'
 import { getConfig, type WorkerConfig, type WorkerEnv } from './config'
 import { jsonResponse, optionsResponse } from './cors'
 import { hashQuotaValue, normalizeQuotaIp } from './hash'
@@ -10,6 +11,7 @@ import { UsageGuard, type ChargeDecision, type ChargeInput } from './usage-guard
 export interface RouterOverrides {
   config?: WorkerConfig
   fetchImpl?: typeof fetch
+  alertFetch?: typeof fetch
   now?: () => number
   transcribe?: SessionDependencies['transcribe']
   charge?: SessionDependencies['charge']
@@ -63,6 +65,26 @@ function defaultCharge(env: WorkerEnv): SessionDependencies['charge'] {
   }
 }
 
+function withBudgetAlert(
+  charge: SessionDependencies['charge'],
+  config: WorkerConfig,
+  ctx: ExecutionContext,
+  alertFetch: typeof fetch | undefined,
+): SessionDependencies['charge'] {
+  return async (input: ChargeInput): Promise<ChargeDecision> => {
+    const decision = await charge(input)
+    if (decision.budgetExhausted !== undefined) {
+      ctx.waitUntil(sendBudgetAlert(
+        config.telegramAlert,
+        decision.budgetExhausted,
+        config.alertTimeZone,
+        alertFetch,
+      ))
+    }
+    return decision
+  }
+}
+
 export async function handleRequest(
   request: Request,
   env: WorkerEnv,
@@ -107,7 +129,12 @@ export async function handleRequest(
       transcribe: overrides.transcribe ?? ((input) => provider
         ? provider.transcribe(input)
         : Promise.reject(new AsrProviderError('config'))),
-      charge: overrides.charge ?? defaultCharge(env),
+      charge: withBudgetAlert(
+        overrides.charge ?? defaultCharge(env),
+        config,
+        ctx,
+        overrides.alertFetch,
+      ),
       hash: overrides.hash ?? defaultHash(config),
       waitUntil: (promise) => ctx.waitUntil(promise),
       now: overrides.now,
