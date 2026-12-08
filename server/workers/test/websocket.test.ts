@@ -94,6 +94,7 @@ async function runAlertDictation(
   config: WorkerConfig,
   charge: NonNullable<RouterOverrides['charge']>,
   alertFetch?: typeof fetch,
+  transcribe: NonNullable<RouterOverrides['transcribe']> = async () => ({ transcript: 'alert-run', asrMs: 2 }),
 ): Promise<Record<string, unknown>[]> {
   const { client, messages, context } = await openWebSocket(
     env as WorkerEnv,
@@ -102,7 +103,7 @@ async function runAlertDictation(
       config,
       charge,
       ...(alertFetch === undefined ? {} : { alertFetch }),
-      transcribe: async () => ({ transcript: 'alert-run', asrMs: 2 }),
+      transcribe,
     },
   )
 
@@ -714,6 +715,53 @@ describe('WebSocket transport integration', () => {
     await waitOnExecutionContext(context)
     expect(alertCalls).toBe(1)
     client.close()
+  })
+
+  it('rejects a globally exhausted dictation, alerts once, and skips the provider', async () => {
+    const charge = vi.fn()
+      .mockImplementationOnce(async () => ({
+        status: 'quota_exceeded' as const,
+        reason: 'global' as const,
+        budgetExhausted: BUDGET_EXHAUSTED,
+      }))
+      .mockImplementationOnce(async () => ({ status: 'ok' as const }))
+    const transcribe = vi.fn(async () => ({ transcript: 'alert-run', asrMs: 2 }))
+    const alertBodies: Array<{ chat_id: string; text: string }> = []
+    let alertCalls = 0
+    const alertFetch: typeof fetch = async (_input, init) => {
+      alertCalls += 1
+      alertBodies.push(JSON.parse(String(init?.body)) as { chat_id: string; text: string })
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    const config = testConfig({ telegramAlert: TELEGRAM_TARGET })
+
+    const rejected = await runAlertDictation(config, charge, alertFetch, transcribe)
+    expect(visibleMessages(rejected)).toEqual([
+      expect.objectContaining({ type: 'ready' }),
+      {
+        type: 'error',
+        code: 'quota_exceeded',
+        message: 'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',
+      },
+      { type: 'done' },
+    ])
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(charge).toHaveBeenCalledTimes(1)
+    expect(alertCalls).toBe(1)
+    expect(alertBodies).toHaveLength(1)
+    expect(alertBodies[0]?.text).toContain('Used: 240 min of 240 min')
+
+    const accepted = await runAlertDictation(config, charge, alertFetch, transcribe)
+    expect(visibleMessages(accepted)).toEqual([
+      expect.objectContaining({ type: 'ready' }),
+      expect.objectContaining({ type: 'asr', text: 'alert-run' }),
+      expect.objectContaining({ type: 'final', llm_text: 'alert-run' }),
+      { type: 'done' },
+    ])
+    expect(transcribe).toHaveBeenCalledTimes(1)
+    expect(charge).toHaveBeenCalledTimes(2)
+    expect(alertCalls).toBe(1)
+    expect(alertBodies).toHaveLength(1)
   })
 
   it('does not call the alert fetch when both Telegram secrets are missing', async () => {
