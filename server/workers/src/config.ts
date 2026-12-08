@@ -1,5 +1,5 @@
 import { writeLog } from './logger'
-import { parseNotice, type Notice } from './notice'
+import { applyNoticeProvider, parseNotice, type Notice } from './notice'
 import {
   getAsrProviderDefinition,
   readAsrProviderKey,
@@ -47,6 +47,7 @@ export interface QuotaLimits {
 
 export interface WorkerConfig extends QuotaLimits {
   asrProviderId: AsrProviderId | null
+  asrProviderLabel: string | null
   asrEngine: string | null
   asrModel: string | null
   asrApiKey: string
@@ -88,18 +89,24 @@ export function getQuotaLimits(env: WorkerEnv): QuotaLimits {
 }
 
 export function parseConfig(env: WorkerEnv): WorkerConfig {
-  const parsedNotice = parseNotice(env.NOTICE_JSON)
-  if (parsedNotice.reason) {
-    writeLog('warn', { event: 'notice_invalid', reason: parsedNotice.reason })
+  const rawNotice = parseNotice(env.NOTICE_JSON)
+  if (rawNotice.reason) {
+    writeLog('warn', { event: 'notice_invalid', reason: rawNotice.reason })
   }
 
   const definition = getAsrProviderDefinition(resolveAsrProviderId(env.ASR_PROVIDER))
+  const resolvedNotice = applyNoticeProvider(rawNotice.notice, definition?.label ?? null)
+  if (resolvedNotice.reason) {
+    writeLog('warn', { event: 'notice_invalid', reason: resolvedNotice.reason })
+  }
+
   const asrApiKey = definition ? readAsrProviderKey(definition, env) : ''
   const quotaHashSalt = typeof env.QUOTA_HASH_SALT === 'string' ? env.QUOTA_HASH_SALT : ''
 
   return {
     ...getQuotaLimits(env),
     asrProviderId: definition?.id ?? null,
+    asrProviderLabel: definition?.label ?? null,
     asrEngine: definition?.engine ?? null,
     asrModel: definition?.model ?? null,
     asrApiKey,
@@ -107,7 +114,7 @@ export function parseConfig(env: WorkerEnv): WorkerConfig {
     asrReady: definition !== null && asrApiKey.length > 0 && quotaHashSalt.trim().length > 0,
     serverDisabled: parseBoolean(env.SERVER_DISABLED, false),
     deepgramMipOptOut: parseBoolean(env.DEEPGRAM_MIP_OPT_OUT, false),
-    notice: parsedNotice.notice,
+    notice: resolvedNotice.notice,
   }
 }
 

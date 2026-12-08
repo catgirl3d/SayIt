@@ -372,18 +372,54 @@ describe('transcription session state machine', () => {
     expect(hash).toHaveBeenCalledWith('device', 'ip:ipv6:2001:db8:0:1/64')
   })
 
-  it('returns a quota error without calling Deepgram when charge is denied', async () => {
+  it.each([
+    ['deepgram', 'Deepgram'],
+    ['groq', 'Groq'],
+  ] as const)('returns a quota error naming %s without calling the provider', async (providerId, label) => {
     const charge = vi.fn(async () => ({ status: 'quota_exceeded' as const, reason: 'device' as const }))
     const transcribe = vi.fn(async () => ({ transcript: 'unexpected', asrMs: 1 }))
-    const { session, socket } = makeSession({ charge, transcribe })
+    const { session, socket } = makeSession({
+      config: testConfig({ asrProviderId: providerId }),
+      charge,
+      transcribe,
+    })
 
     start(session)
     session.handleMessage(pcm(0.5))
     session.handleMessage(jsonMessage({ cmd: 'stop' }))
     await session.waitForIdle()
 
-    expect(socket.messages.at(-2)).toMatchObject({ type: 'error', code: 'quota_exceeded' })
+    expect(socket.messages.at(-2)).toEqual({
+      type: 'error',
+      code: 'quota_exceeded',
+      message: `Free server quota is exhausted. Connect your own ${label} key in Cloud API for higher limits.`,
+    })
     expect(String(socket.messages.at(-2)?.message)).toContain('quota')
+    expect(transcribe).not.toHaveBeenCalled()
+  })
+
+  it('fails quota exhaustion closed when the provider label is missing', async () => {
+    const charge = vi.fn(async () => ({ status: 'quota_exceeded' as const, reason: 'device' as const }))
+    const transcribe = vi.fn(async () => ({ transcript: 'unexpected', asrMs: 1 }))
+    const { session, socket } = makeSession({
+      config: testConfig({ asrProviderId: 'deepgram', asrProviderLabel: null }),
+      charge,
+      transcribe,
+    })
+
+    start(session)
+    session.handleMessage(pcm(0.5))
+    session.handleMessage(jsonMessage({ cmd: 'stop' }))
+    await session.waitForIdle()
+
+    expect(socket.messages.slice(-2)).toEqual([
+      {
+        type: 'error',
+        code: 'server_disabled',
+        message: 'Server recognition is temporarily unavailable.',
+      },
+      { type: 'done' },
+    ])
     expect(transcribe).not.toHaveBeenCalled()
   })
 

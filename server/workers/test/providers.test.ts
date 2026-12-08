@@ -39,12 +39,14 @@ describe('ASR provider registry', () => {
     expect(ASR_PROVIDER_IDS).toEqual(['deepgram', 'groq'])
     expect(getAsrProviderDefinition('deepgram')).toMatchObject({
       id: 'deepgram',
+      label: 'Deepgram',
       engine: 'deepgram',
       model: 'nova-3',
       keyBinding: 'DEEPGRAM_API_KEY',
     })
     expect(getAsrProviderDefinition('groq')).toMatchObject({
       id: 'groq',
+      label: 'Groq',
       engine: 'groq',
       model: 'whisper-large-v3-turbo',
       keyBinding: 'GROQ_API_KEY',

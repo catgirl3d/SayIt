@@ -16,6 +16,9 @@ export function testConfig(overrides: Partial<WorkerConfig> = {}): WorkerConfig 
   const definition = getAsrProviderDefinition(providerId)
   const config = {
     asrProviderId: providerId,
+    asrProviderLabel: overrides.asrProviderLabel === undefined
+      ? definition?.label ?? null
+      : overrides.asrProviderLabel,
     asrEngine: overrides.asrEngine ?? definition?.engine ?? null,
     asrModel: overrides.asrModel ?? definition?.model ?? null,
     asrApiKey: 'test-key',
