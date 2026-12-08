@@ -19,16 +19,17 @@ Open-source voice typing for Windows. Press a shortcut and speak—SayIt transcr
 
 </div>
 
-**English, Ukrainian, Russian, German, and Chinese dictation:** built-in AI processing prompts are available in English and Ukrainian. Choose their instruction language separately in AI settings; on a fresh setup it starts out matching the UI language and changes only when you change it. Set the ASR recognition language independently and use a model that supports the language you speak.
+**Dictation languages:** you can explicitly pick English, Ukrainian, Russian, German, or Chinese, while Auto lets the model detect the language itself; actual coverage depends on the model — from a few languages in specialized models to 100 in Whisper. Built-in AI processing prompts are available in English and Ukrainian; choose the prompt language in AI settings. On a fresh setup it matches the UI language and then changes only manually. The recognition (ASR) language is set separately from the prompt and interface languages.
 
 ## Why SayIt?
 
 Typing is often the slowest part of working with AI. SayIt turns speech into text you can use immediately, while keeping the important choices in your hands:
 
 - **Voice typing anywhere** — dictate into editors, chat apps, browsers, and other Windows software.
-- **Live computer subtitles & translation (alpha)** — translate spoken audio from videos, calls (Zoom, Discord), and any app via native Windows WASAPI loopback, with no extra drivers needed. Includes a click-through overlay, dual-subtitle display (original speech alongside translation), and independent language controls.
-  - Captions appear after each short speech fragment is recognized and translated, so they lag behind the video.
-  - Live recognition of computer audio requires an active Deepgram profile in Cloud API mode. It streams audio continuously, silence and background sound included, so it may cost more; other engines transcribe the audio in segments.
+  - **Live computer subtitles & translation (alpha)** — subtitles and translation for videos without their own captions, calls in Zoom or Discord, and any other audio from this PC. The sound is captured natively through WASAPI loopback, with no drivers or virtual cables. The overlay stays on top of every window and lets clicks through, the original can be shown together with the translation, and the audio and translation languages are chosen separately.
+  - Streaming recognition requires an active Deepgram profile in Cloud API mode; it sends continuous audio, silence and background included, so it may cost more.
+  - Translation runs through an AI service — the active one or a separate service picked for subtitles — so a configured AI provider is required.
+  - Other engines work in fragments: captions appear after each short speech fragment is recognized and translated, and lag behind the video.
 - **Editable AI processing** — remove filler words, repair recognition errors, format ideas, or keep a faithful transcript. Every prompt is yours to change.
 - **Context-aware writing** (off by default) — reads the text around your cursor so new dictation matches its tone and terminology. Select text first and your speech becomes an editing instruction—translate, tighten, rewrite, or ask a question—replacing the selection directly. Password fields are skipped. Selection edits use your current AI model by default; choose a separate saved model in Settings → AI processing → Context awareness.
 - **Flexible speech recognition** — use a cloud ASR provider, run a local GGUF model on your own GPU, or connect to a SayIt backend you host or trust.
@@ -47,7 +48,7 @@ Typing is often the slowest part of working with AI. SayIt turns speech into tex
 | Mode | Best for | Data flow |
 | --- | --- | --- |
 | **Local mode** | Privacy and offline use | Speech recognition runs on your PC. Data leaves it only through what you turn on: AI processing, subtitle translation, or a cloud profile for file transcription. |
-| **Cloud API mode** | The best balance for personal use | Your PC talks directly to the ASR and AI providers you configure. No SayIt server is involved. |
+| **Cloud API mode** | Fast recognition without local models | Your PC talks directly to the ASR and AI providers you configure. No SayIt server is involved. |
 | **Server mode** | Teams and managed deployments | Audio is processed by a SayIt backend you run or trust. |
 
 Supported models and providers:
