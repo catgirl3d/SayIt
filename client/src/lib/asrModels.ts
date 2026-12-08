@@ -19,6 +19,7 @@ export type HotwordCapabilityNoteKey =
   | 'dict.note.doubao'
   | 'dict.note.qwenRealtime'
   | 'dict.note.deepgram'
+  | 'dict.note.groq'
   | 'dict.note.openai'
   | 'dict.note.openrouter'
   | 'dict.note.server'
@@ -28,6 +29,7 @@ const HOTWORD_CAPABILITY_NOTE_KEYS: Record<string, HotwordCapabilityNoteKey> = {
   doubao_v2: 'dict.note.doubao',
   qwen_realtime: 'dict.note.qwenRealtime',
   deepgram: 'dict.note.deepgram',
+  groq_whisper: 'dict.note.groq',
   openai_transcribe: 'dict.note.openai',
   openrouter_transcribe: 'dict.note.openrouter',
   server: 'dict.note.server',

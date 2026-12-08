@@ -354,6 +354,7 @@ describe('hotwordCapabilityNoteKey', () => {
     ['doubao_v2', 'dict.note.doubao'],
     ['qwen_realtime', 'dict.note.qwenRealtime'],
     ['deepgram', 'dict.note.deepgram'],
+    ['groq_whisper', 'dict.note.groq'],
     ['openai_transcribe', 'dict.note.openai'],
     ['openrouter_transcribe', 'dict.note.openrouter'],
     ['server', 'dict.note.server'],
@@ -368,6 +369,7 @@ describe('hotwordCapabilityNoteKey', () => {
       'doubao_v2',
       'qwen_realtime',
       'deepgram',
+      'groq_whisper',
       'openai_transcribe',
       'openrouter_transcribe',
       'server',
@@ -378,6 +380,15 @@ describe('hotwordCapabilityNoteKey', () => {
       if (noteKey === null) continue
       expect(Object.prototype.hasOwnProperty.call(en, noteKey), `${noteKey} missing from en`).toBe(true)
       expect(Object.prototype.hasOwnProperty.call(uk, noteKey), `${noteKey} missing from uk`).toBe(true)
+      expect(String(en[noteKey] ?? '').trim().length, `${noteKey} empty in en`).toBeGreaterThan(0)
+      expect(String(uk[noteKey] ?? '').trim().length, `${noteKey} empty in uk`).toBeGreaterThan(0)
+    }
+
+    for (const localeKey of ['hotwords.groqPromptLimit'] as const) {
+      expect(Object.prototype.hasOwnProperty.call(en, localeKey), `${localeKey} missing from en`).toBe(true)
+      expect(Object.prototype.hasOwnProperty.call(uk, localeKey), `${localeKey} missing from uk`).toBe(true)
+      expect(String(en[localeKey] ?? '').trim().length, `${localeKey} empty in en`).toBeGreaterThan(0)
+      expect(String(uk[localeKey] ?? '').trim().length, `${localeKey} empty in uk`).toBeGreaterThan(0)
     }
   })
 })

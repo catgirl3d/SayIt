@@ -28,7 +28,7 @@ const CLOUD_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
     ("qwen_audio_stream", HotwordDelivery::Vocabulary, Some(100)),
     ("qwen_omni", HotwordDelivery::Instruction, None),
     ("mimo", HotwordDelivery::NotWiredUp, None),
-    ("groq_whisper", HotwordDelivery::NotWiredUp, None),
+    ("groq_whisper", HotwordDelivery::Context, None),
     ("openai_transcribe", HotwordDelivery::Vocabulary, None),
     ("gemini_transcribe", HotwordDelivery::Vocabulary, Some(100)),
     (
@@ -213,6 +213,7 @@ pub async fn test_asr_connection() {}
             "qwen",
             "aliyun",
             "qwen_realtime",
+            "groq_whisper",
             "server",
         ] {
             assert_eq!(
@@ -232,7 +233,7 @@ pub async fn test_asr_connection() {}
                 "{provider}"
             );
         }
-        for provider in ["mimo", "groq_whisper", "local"] {
+        for provider in ["mimo", "local"] {
             assert_eq!(
                 hotword_capability(provider).delivery,
                 HotwordDelivery::NotWiredUp,
@@ -277,6 +278,7 @@ pub async fn test_asr_connection() {}
             Some(1000)
         );
         assert_eq!(hotword_capability("openai_transcribe").client_cap, None);
+        assert_eq!(hotword_capability("groq_whisper").client_cap, None);
 
         let matrix = asr_hotword_capability_matrix();
         let capped_providers: BTreeSet<_> = matrix
@@ -315,7 +317,7 @@ pub async fn test_asr_connection() {}
             ),
             ("qwen_omni", (HotwordDelivery::Instruction, None)),
             ("mimo", (HotwordDelivery::NotWiredUp, None)),
-            ("groq_whisper", (HotwordDelivery::NotWiredUp, None)),
+            ("groq_whisper", (HotwordDelivery::Context, None)),
             ("local", (HotwordDelivery::NotWiredUp, None)),
             ("openai_transcribe", (HotwordDelivery::Vocabulary, None)),
             (

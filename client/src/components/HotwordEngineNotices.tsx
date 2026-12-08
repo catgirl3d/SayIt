@@ -17,10 +17,11 @@ interface HotwordEngineNoticesProps {
 }
 
 /**
- * States when dictation will not apply the hotword list the way the user expects: the engine does
- * not send hotwords to speech recognition at all, or Deepgram is gated behind a profile opt-in or
- * over its token budget. Renders nothing while the engine or the matrix is unresolved, and for
- * engines the matrix does not know, so no verdict is ever claimed without evidence.
+ * States when dictation will not apply the hotword list exactly as the user expects: the engine
+ * does not send hotwords to speech recognition, Groq may skip terms from its prompt hint, or
+ * Deepgram is gated behind a profile opt-in or over its token budget. Renders nothing while the
+ * engine or the matrix is unresolved, and for engines the matrix does not know, so no verdict is
+ * ever claimed without evidence.
  */
 export default function HotwordEngineNotices({ engine, capabilities, hotwordTokens }: HotwordEngineNoticesProps) {
   const t = useT()
@@ -40,6 +41,9 @@ export default function HotwordEngineNotices({ engine, capabilities, hotwordToke
     keytermsEnabled: engine.deepgramKeytermsEnabled,
     tokenEstimate: hotwordTokens,
   })
+  const groqPromptLimitNotice = engine.capabilityKey === 'groq_whisper'
+    && engineDelivery === 'context'
+    && hotwordTokens > 0
 
   return (
     <>
@@ -56,6 +60,13 @@ export default function HotwordEngineNotices({ engine, capabilities, hotwordToke
               })}
             />
           )}
+        />
+      )}
+      {groqPromptLimitNotice && (
+        <Feedback
+          tone="warning"
+          className="mb-4"
+          message={t('hotwords.groqPromptLimit')}
         />
       )}
       {deepgramNotice === 'deepgramGate' && (

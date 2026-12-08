@@ -9,7 +9,7 @@ import type { DictationHotwordEngine } from '@/services/hotwords/activeEngine'
 const capabilities: Record<string, AsrHotwordCapability> = {
   server: { delivery: 'context', clientCap: null },
   local: { delivery: 'not_wired_up', clientCap: null },
-  groq_whisper: { delivery: 'not_wired_up', clientCap: null },
+  groq_whisper: { delivery: 'context', clientCap: null },
   deepgram: { delivery: 'vocabulary', clientCap: null },
 }
 
@@ -48,14 +48,20 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-export const CloudEngineIgnoresHotwords: Story = {
+export const GroqPromptLimit: Story = {
   args: { engine: cloudEngine('groq_whisper', 'Groq Whisper') },
   play: async ({ canvasElement }) => {
     const notice = within(canvasElement).getByRole('status')
 
-    await expect(notice).toHaveTextContent('Groq Whisper does not send hotwords to speech recognition')
-    await expect(notice).toHaveTextContent('Send hotwords to the AI prompt')
-    await expect(notice).toHaveTextContent('AI processing')
+    await expect(notice).toHaveTextContent('Groq accepts up to 224 prompt tokens')
+    await expect(notice).toHaveTextContent('does not guarantee it')
+  },
+}
+
+export const GroqWithoutHotwords: Story = {
+  args: { engine: cloudEngine('groq_whisper', 'Groq Whisper'), hotwordTokens: 0 },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).queryByRole('status')).toBeNull()
   },
 }
 

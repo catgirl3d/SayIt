@@ -174,6 +174,11 @@ export default function HotwordSection({
               })}
             </p>
           )}
+          {plan.notices.includes('groqPromptLimit') && (
+            <p className="text-xs leading-relaxed text-warning-strong">
+              {t('hotwords.groqPromptLimit')}
+            </p>
+          )}
           {plan.notices.includes('wordCap') && plan.wordCapLimit !== null && (
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t('hotwords.wordCap', { wordBudget: plan.wordCapLimit })}

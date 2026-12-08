@@ -25,6 +25,7 @@ const MODEL: &str = "whisper-large-v3-turbo";
 const SCOPE: &str = "groq/asr";
 const OPENAI_DEFAULT_MODEL: &str = "gpt-transcribe";
 const OPENAI_SCOPE: &str = "openai/asr";
+const GROQ_PROMPT_TOKEN_BUDGET: usize = 200;
 
 /// Punctuation guidance. This is not optional polishing: without it, short
 /// Chinese transcripts can contain no punctuation at all.
@@ -57,7 +58,8 @@ const OPENAI_SCOPE: &str = "openai/asr";
 /// and inserted into the user's document.
 ///
 /// OpenAI receives this prompt only for explicit Chinese and only for models
-/// that support prompting. Auto-detected and non-Chinese requests omit it.
+/// that support prompting. Groq uses it as the base for explicit Chinese;
+/// auto-detected and non-Chinese requests can still receive dictionary terms.
 const PUNCTUATION_PROMPT: &str = "以下是中文转写，使用全角标点，例如逗号、句号和问号。The following is an English transcript with half-width punctuation, such as commas, periods, and question marks.";
 
 /// Resolve the configured `auto|zh|en` language hint. Whisper accepts ISO-639-1.
@@ -162,12 +164,100 @@ fn openai_keyword_fields(model: &str, hotwords: &[String]) -> Vec<(&'static str,
         .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct GroqPrompt {
+    value: Option<String>,
+    valid_terms: usize,
+    kept_terms: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GroqFormDiagnostics {
+    prompt_attached: bool,
+    hotword_terms_attached: bool,
+    valid_terms: usize,
+}
+
+fn estimate_groq_prompt_tokens(prompt: &str) -> usize {
+    let (ascii_chars, non_ascii_chars) = prompt.chars().fold((0, 0), |(ascii, non_ascii), c| {
+        if c.is_ascii() {
+            (ascii + 1, non_ascii)
+        } else {
+            (ascii, non_ascii + 1)
+        }
+    });
+    // The provider tokenizer is not public, so this estimate is deliberately conservative.
+    ascii_chars / 2 + non_ascii_chars * 2
+}
+
+fn groq_prompt_terms(hotwords: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    hotwords
+        .iter()
+        .filter_map(|hotword| {
+            let term = hotword.trim();
+            if term.is_empty() {
+                return None;
+            }
+            if seen.insert(term.to_lowercase()) {
+                Some(term.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn build_groq_prompt(language: Option<&str>, hotwords: &[String]) -> GroqPrompt {
+    let terms = groq_prompt_terms(hotwords);
+    let valid_terms = terms.len();
+    let mut value = (language == Some("zh")).then(|| PUNCTUATION_PROMPT.to_string());
+
+    if value
+        .as_deref()
+        .is_some_and(|prompt| estimate_groq_prompt_tokens(prompt) > GROQ_PROMPT_TOKEN_BUDGET)
+    {
+        return GroqPrompt {
+            value,
+            valid_terms,
+            kept_terms: 0,
+        };
+    }
+
+    let mut kept_terms = 0;
+    for term in &terms {
+        let candidate = match value.as_deref() {
+            Some(prompt) if kept_terms == 0 => format!("{} {}", prompt, term),
+            Some(prompt) => format!("{}, {}", prompt, term),
+            None => term.clone(),
+        };
+        if estimate_groq_prompt_tokens(&candidate) <= GROQ_PROMPT_TOKEN_BUDGET {
+            value = Some(candidate);
+            kept_terms += 1;
+        }
+    }
+
+    GroqPrompt {
+        value,
+        valid_terms,
+        kept_terms,
+    }
+}
+
+fn groq_hotwords_ignored_reason(valid_terms: Option<usize>) -> &'static str {
+    match valid_terms {
+        Some(0) => "no_valid_keywords",
+        Some(_) => "prompt_budget_exhausted",
+        None => "",
+    }
+}
+
 fn build_form(
     wav: Vec<u8>,
     model: &str,
     language: Option<&str>,
     language_field: &'static str,
-    with_prompt: bool,
+    prompt: Option<&str>,
     scope: &str,
 ) -> Result<reqwest::multipart::Form, String> {
     let part = reqwest::multipart::Part::bytes(wav)
@@ -187,9 +277,9 @@ fn build_form(
         .text("response_format", "json");
     if let Some(lang) = language {
         form = form.text(language_field, lang.to_string());
-        if with_prompt {
-            form = form.text("prompt", PUNCTUATION_PROMPT);
-        }
+    }
+    if let Some(prompt) = prompt {
+        form = form.text("prompt", prompt.to_owned());
     }
     Ok(form)
 }
@@ -207,7 +297,7 @@ fn build_openai_form(
         model,
         language,
         openai_language_field(model),
-        with_prompt,
+        (with_prompt && language.is_some()).then_some(PUNCTUATION_PROMPT),
         scope,
     )?;
     let keyword_fields = openai_keyword_fields(model, hotwords);
@@ -222,12 +312,41 @@ fn build_groq_form(
     wav: Vec<u8>,
     config: &AsrProviderConfig,
     language: Option<&str>,
+    hotwords: &[String],
     scope: &str,
-) -> Result<(String, reqwest::multipart::Form, bool), String> {
+) -> Result<(String, reqwest::multipart::Form, GroqFormDiagnostics), String> {
     let model = resolve_groq_model(config);
-    let with_prompt = language == Some("zh");
-    let form = build_form(wav, &model, language, "language", with_prompt, scope)?;
-    Ok((model, form, with_prompt))
+    let groq_prompt = build_groq_prompt(language, hotwords);
+    if groq_prompt.valid_terms > groq_prompt.kept_terms {
+        diag::log(
+            scope,
+            "hotwords_prompt_truncated",
+            &format!(
+                "input={} valid={} kept={} dropped={}",
+                hotwords.len(),
+                groq_prompt.valid_terms,
+                groq_prompt.kept_terms,
+                groq_prompt.valid_terms - groq_prompt.kept_terms
+            ),
+        );
+    }
+    let form = build_form(
+        wav,
+        &model,
+        language,
+        "language",
+        groq_prompt.value.as_deref(),
+        scope,
+    )?;
+    Ok((
+        model,
+        form,
+        GroqFormDiagnostics {
+            prompt_attached: groq_prompt.value.is_some(),
+            hotword_terms_attached: groq_prompt.kept_terms > 0,
+            valid_terms: groq_prompt.valid_terms,
+        },
+    ))
 }
 
 fn request_builder(
@@ -377,41 +496,55 @@ pub async fn transcribe(
     let language = resolve_language(config);
     let wav = pcm_to_wav(&pcm, sample_rate);
     let wav_bytes = wav.len();
-    let (model, form, api_url, with_prompt, keywords_attached) = if is_openai {
-        let model = resolve_openai_model(config);
-        let with_prompt = openai_should_include_prompt(&model, language.as_deref());
-        if language.as_deref() == Some("zh") && !openai_supports_prompt(&model) {
-            diag::log(
+    let (model, form, api_url, prompt_attached, hotword_terms_attached, valid_groq_terms) =
+        if is_openai {
+            let model = resolve_openai_model(config);
+            let with_prompt = openai_should_include_prompt(&model, language.as_deref());
+            if language.as_deref() == Some("zh") && !openai_supports_prompt(&model) {
+                diag::log(
+                    scope,
+                    "prompt_omitted",
+                    &format!("model={} does not support the transcription prompt", model),
+                );
+            }
+            let (form, keywords_attached) = build_openai_form(
+                wav,
+                &model,
+                language.as_deref(),
+                with_prompt,
+                hotwords,
                 scope,
-                "prompt_omitted",
-                &format!("model={} does not support the transcription prompt", model),
-            );
-        }
-        let (form, keywords_attached) = build_openai_form(
-            wav,
-            &model,
-            language.as_deref(),
-            with_prompt,
-            hotwords,
-            scope,
-        )?;
-        (model, form, OPENAI_API_URL, with_prompt, keywords_attached)
-    } else {
-        let (model, form, with_prompt) = build_groq_form(wav, config, language.as_deref(), scope)?;
-        (model, form, API_URL, with_prompt, false)
-    };
+            )?;
+            (
+                model,
+                form,
+                OPENAI_API_URL,
+                with_prompt,
+                keywords_attached,
+                None,
+            )
+        } else {
+            let (model, form, groq_diagnostics) =
+                build_groq_form(wav, config, language.as_deref(), hotwords, scope)?;
+            (
+                model,
+                form,
+                API_URL,
+                groq_diagnostics.prompt_attached,
+                groq_diagnostics.hotword_terms_attached,
+                Some(groq_diagnostics.valid_terms),
+            )
+        };
 
-    if !hotwords.is_empty() && !keywords_attached {
+    if !hotwords.is_empty() && !hotword_terms_attached {
         let reason = if is_openai {
             if openai_supports_keywords(&model) {
                 "no_valid_keywords"
             } else {
                 "model_does_not_support_keywords"
             }
-        } else if with_prompt {
-            "prompt_field_used_for_punctuation"
         } else {
-            "not_wired_up"
+            groq_hotwords_ignored_reason(valid_groq_terms)
         };
         diag::log(
             scope,
@@ -424,12 +557,13 @@ pub async fn transcribe(
         scope,
         "start",
         &format!(
-            "model={} wav_bytes={} audio_sec={:.1} rate={} language={}",
+            "model={} wav_bytes={} audio_sec={:.1} rate={} language={} prompt={}",
             model,
             wav_bytes,
             audio_sec,
             sample_rate,
-            language.as_deref().unwrap_or("auto(omitted)")
+            language.as_deref().unwrap_or("auto(omitted)"),
+            if prompt_attached { "yes" } else { "no" }
         ),
     );
 
@@ -624,7 +758,7 @@ async fn test_groq_connection(config: &AsrProviderConfig, url: &str) -> TestResu
     let silence = super::connection::silence_pcm();
     let wav = pcm_to_wav(&silence, 16000);
 
-    let (_model, form, _) = match build_groq_form(wav, config, None, SCOPE) {
+    let (_model, form, _) = match build_groq_form(wav, config, None, &[], SCOPE) {
         Ok(form) => form,
         Err(e) => {
             return TestResult {
@@ -946,6 +1080,129 @@ mod tests {
         );
     }
 
+    #[test]
+    fn groq_prompt_token_estimator_uses_conservative_character_weights() {
+        assert_eq!(estimate_groq_prompt_tokens(""), 0);
+        assert_eq!(estimate_groq_prompt_tokens("abcd"), 2);
+        assert_eq!(estimate_groq_prompt_tokens("你好"), 4);
+        assert_eq!(estimate_groq_prompt_tokens(&"a".repeat(400)), 200);
+        assert_eq!(estimate_groq_prompt_tokens(&"a".repeat(401)), 200);
+        assert_eq!(estimate_groq_prompt_tokens(&"a".repeat(402)), 201);
+    }
+
+    #[test]
+    fn groq_prompt_uses_punctuation_only_for_zh_without_hotwords() {
+        assert_eq!(
+            build_groq_prompt(Some("zh"), &[]).value.as_deref(),
+            Some(PUNCTUATION_PROMPT)
+        );
+        assert_eq!(build_groq_prompt(None, &[]).value, None);
+        assert_eq!(build_groq_prompt(Some("auto"), &[]).value, None);
+    }
+
+    #[test]
+    fn groq_prompt_composes_terms_without_an_english_prefix() {
+        let auto = build_groq_prompt(Some("auto"), &["Alpha".to_string(), "Beta".to_string()]);
+        assert_eq!(auto.value.as_deref(), Some("Alpha, Beta"));
+
+        let chinese = build_groq_prompt(Some("zh"), &["Alpha".to_string(), "Beta".to_string()]);
+        let chinese_prompt = chinese.value.expect("Chinese prompt is missing");
+        assert_eq!(
+            chinese_prompt,
+            format!("{} Alpha, Beta", PUNCTUATION_PROMPT)
+        );
+        assert!(!chinese_prompt.contains("., "));
+        assert!(!chinese_prompt.contains("Terms:"));
+    }
+
+    #[test]
+    fn groq_prompt_trims_and_deduplicates_terms_case_insensitively() {
+        let hotwords = vec![
+            "  Alpha  ".to_string(),
+            "alpha".to_string(),
+            "   ".to_string(),
+            " BETA".to_string(),
+            "beta ".to_string(),
+            "Äpfel".to_string(),
+            "äPFEL".to_string(),
+        ];
+
+        let result = build_groq_prompt(None, &hotwords);
+
+        assert_eq!(result.value.as_deref(), Some("Alpha, BETA, Äpfel"));
+        assert_eq!(result.valid_terms, 3);
+        assert_eq!(result.kept_terms, 3);
+    }
+
+    #[test]
+    fn groq_prompt_skips_terms_that_do_not_fit_and_keeps_later_terms() {
+        let hotwords = vec!["a".repeat(402), "short".to_string(), "b".repeat(402)];
+
+        let result = build_groq_prompt(None, &hotwords);
+
+        assert_eq!(result.valid_terms, 3);
+        assert_eq!(result.kept_terms, 1);
+        assert_eq!(result.valid_terms - result.kept_terms, 2);
+        assert_eq!(result.value.as_deref(), Some("short"));
+    }
+
+    #[test]
+    fn groq_prompt_includes_exact_fit_but_rejects_an_over_budget_term() {
+        let exact = "a".repeat(400);
+        let exact_result = build_groq_prompt(None, std::slice::from_ref(&exact));
+        assert_eq!(exact_result.value.as_deref(), Some(exact.as_str()));
+        assert_eq!(exact_result.kept_terms, 1);
+
+        let over = "a".repeat(402);
+        let over_result = build_groq_prompt(None, std::slice::from_ref(&over));
+        assert_eq!(over_result.value, None);
+        assert_eq!(over_result.valid_terms, 1);
+        assert_eq!(over_result.kept_terms, 0);
+    }
+
+    #[test]
+    fn groq_prompt_budgets_the_complete_prompt_with_separators() {
+        let hotwords = vec!["a".repeat(399), "x".to_string()];
+
+        let result = build_groq_prompt(None, &hotwords);
+
+        assert_eq!(result.kept_terms, 1);
+        assert_eq!(result.value.as_deref(), Some(hotwords[0].as_str()));
+    }
+
+    #[test]
+    fn groq_hotwords_ignored_reason_distinguishes_invalid_and_budget_exhausted() {
+        assert_eq!(groq_hotwords_ignored_reason(Some(0)), "no_valid_keywords");
+        assert_eq!(
+            groq_hotwords_ignored_reason(Some(2)),
+            "prompt_budget_exhausted"
+        );
+    }
+
+    #[test]
+    fn groq_zh_prompt_skips_a_term_that_does_not_fit_but_keeps_a_later_short_term() {
+        let hotwords = vec!["a".repeat(200), "short".to_string()];
+
+        let result = build_groq_prompt(Some("zh"), &hotwords);
+
+        assert_eq!(result.valid_terms, 2);
+        assert_eq!(result.kept_terms, 1);
+        let prompt = result.value.expect("Chinese prompt is missing");
+        assert!(prompt.starts_with(PUNCTUATION_PROMPT));
+        assert!(prompt.ends_with("short"));
+        assert!(estimate_groq_prompt_tokens(&prompt) <= GROQ_PROMPT_TOKEN_BUDGET);
+    }
+
+    #[test]
+    fn groq_prompt_keeps_fitting_terms_after_an_over_budget_term() {
+        let hotwords = vec!["short".to_string(), "a".repeat(402), "tiny".to_string()];
+
+        let result = build_groq_prompt(None, &hotwords);
+
+        assert_eq!(result.kept_terms, 2);
+        assert_eq!(result.value.as_deref(), Some("short, tiny"));
+    }
+
     #[tokio::test]
     async fn openai_connection_test_uses_selected_model_and_requires_a_key() {
         let config = AsrProviderConfig {
@@ -961,17 +1218,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn groq_multipart_contract_is_unchanged_for_auto_chinese_and_english() {
+    async fn groq_multipart_delivers_prompt_terms_without_keywords_and_omits_auto_language() {
         let config = config_with_language(serde_json::json!({ "model": MODEL }));
-        for (language, expected_prompt) in [(None, false), (Some("zh"), true), (Some("en"), false)]
-        {
+        let cases = [
+            (
+                None,
+                vec![
+                    "  Alpha  ".to_string(),
+                    "alpha".to_string(),
+                    "Beta".to_string(),
+                ],
+                true,
+                true,
+            ),
+            (Some("zh"), vec!["Alpha".to_string()], true, true),
+            (Some("zh"), vec!["a".repeat(402)], true, false),
+            (None, Vec::new(), false, false),
+            (Some("en"), Vec::new(), false, false),
+        ];
+        for (language, hotwords, expected_prompt, expected_terms) in cases {
             let (url, server) = spawn_http_fixture();
             let client = reqwest::Client::new();
-            let (model, form, with_prompt) =
-                build_groq_form(pcm_to_wav(&[1, 2, 3, 4], 16000), &config, language, SCOPE)
-                    .unwrap();
+            let (model, form, groq_diagnostics) = build_groq_form(
+                pcm_to_wav(&[1, 2, 3, 4], 16000),
+                &config,
+                language,
+                &hotwords,
+                SCOPE,
+            )
+            .unwrap();
             assert_eq!(model, MODEL);
-            assert_eq!(with_prompt, expected_prompt);
+            assert_eq!(groq_diagnostics.prompt_attached, expected_prompt);
+            assert_eq!(groq_diagnostics.hotword_terms_attached, expected_terms);
             let request = request_builder(
                 &client,
                 &url,
@@ -1000,8 +1278,23 @@ mod tests {
                 assert!(wire.contains(&format!("name=\"language\"\r\n\r\n{language}\r\n")));
             }
             assert_eq!(wire.matches("name=\"keywords[]\"").count(), 0);
-            if expected_prompt {
-                assert!(wire.contains(&format!("name=\"prompt\"\r\n\r\n{}", PUNCTUATION_PROMPT)));
+            if language.is_none() && expected_terms {
+                assert!(wire.contains("name=\"prompt\"\r\n\r\nAlpha, Beta\r\n--"));
+                assert!(!wire.contains("name=\"language\""));
+            }
+            if language == Some("zh") {
+                if expected_terms {
+                    assert!(wire.contains(&format!(
+                        "name=\"prompt\"\r\n\r\n{} Alpha\r\n--",
+                        PUNCTUATION_PROMPT
+                    )));
+                } else {
+                    assert!(wire.contains(&format!(
+                        "name=\"prompt\"\r\n\r\n{}\r\n--",
+                        PUNCTUATION_PROMPT
+                    )));
+                }
+                assert!(!wire.contains("., "));
             }
         }
     }
@@ -1009,8 +1302,14 @@ mod tests {
     #[tokio::test]
     async fn groq_request_form_uses_the_selected_model_from_config() {
         let config = config_with_language(serde_json::json!({ "model": "whisper-large-v3" }));
-        let (model, form, _) =
-            build_groq_form(pcm_to_wav(&[1, 2, 3, 4], 16000), &config, Some("zh"), SCOPE).unwrap();
+        let (model, form, _) = build_groq_form(
+            pcm_to_wav(&[1, 2, 3, 4], 16000),
+            &config,
+            Some("zh"),
+            &[],
+            SCOPE,
+        )
+        .unwrap();
         let (url, server) = spawn_http_fixture();
         let client = reqwest::Client::new();
         let request = request_builder(

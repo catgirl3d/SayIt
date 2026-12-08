@@ -81,7 +81,7 @@ const meta = {
         asr_hotword_capability_matrix: () => ({
           deepgram: { delivery: 'vocabulary', clientCap: 100 },
           server: { delivery: 'context', clientCap: null },
-          groq_whisper: { delivery: 'not_wired_up', clientCap: null },
+          groq_whisper: { delivery: 'context', clientCap: null },
           gemini_transcribe: { delivery: 'vocabulary', clientCap: 100 },
           openai_transcribe: { delivery: 'vocabulary', clientCap: null },
           openrouter_transcribe: { delivery: 'vocabulary', clientCap: 1000 },
@@ -114,15 +114,19 @@ export const Loaded: Story = {
       const rows = Array.from(document.body.querySelectorAll('table tbody tr'))
       const rowFor = (label: string) => rows.find((row) => row.querySelector('td')?.textContent?.trim() === label)
       const supportFor = (label: string) => rowFor(label)?.querySelectorAll('td')[1]?.textContent?.trim()
+      const groqRow = rowFor('Groq Whisper')
       if (
         !canvasText.includes('SayIt')
         || !bodyText.includes('Deepgram')
         || !rowFor('Deepgram')
+        || !groqRow
         || supportFor('OpenAI') !== 'Depends on model'
         || supportFor('OpenRouter') !== 'Depends on model'
         || supportFor('Gemini') !== 'Yes'
         || supportFor('Deepgram') !== 'Yes'
+        || supportFor('Groq Whisper') !== 'Yes'
         || supportFor('Server mode') !== 'Yes'
+        || !groqRow.textContent?.includes('Prompt-based hints, up to 224 tokens; spelling is not guaranteed')
       ) {
         throw new Error('Dictionary did not render the seeded hotword and capability payload')
       }
@@ -388,7 +392,7 @@ async function restoreWorkMode() {
   if (modeBeforeStory !== null) await switchProvider(modeBeforeStory)
 }
 
-export const CloudEngineIgnoresHotwords: Story = {
+export const CloudEngineGroqPromptLimit: Story = {
   parameters: {
     tauri: {
       commands: providerSwitchCommands,
@@ -405,8 +409,8 @@ export const CloudEngineIgnoresHotwords: Story = {
     try {
       await waitFor(() => {
         const text = canvasElement.querySelector('[role="status"]')?.textContent ?? ''
-        if (!text.includes('does not send hotwords to speech recognition')) {
-          throw new Error('Dictionary did not warn that the active cloud provider ignores hotwords')
+        if (!text.includes('Groq accepts up to 224 prompt tokens')) {
+          throw new Error('Dictionary did not show the Groq prompt-limit warning')
         }
       })
     } finally {
@@ -522,11 +526,11 @@ export const CloudEngineWithoutWordCap: Story = {
       // This notice appears only after both the engine and the capability matrix have loaded.
       await waitFor(() => {
         const text = canvasElement.textContent ?? ''
-        if (!text.includes('does not send hotwords to speech recognition')) {
-          throw new Error('Dictionary did not finish loading the cloud engine and capability matrix')
+        if (!text.includes('Groq accepts up to 224 prompt tokens')) {
+          throw new Error('Dictionary did not finish loading the Groq engine and capability matrix')
         }
       })
-      if ((canvasElement.textContent ?? '').includes('use only the first')) {
+      if ((canvasElement.textContent ?? '').includes('uses only the first')) {
         throw new Error('Dictionary showed the word-cap warning for an engine without a word cap')
       }
     } finally {

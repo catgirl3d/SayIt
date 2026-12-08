@@ -194,6 +194,13 @@ export const WordCapReached: Story = {
   },
 }
 
+export const GroqPromptLimit: Story = {
+  args: { initialMode: 'active', provider: 'groq_whisper' },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByText(/Groq accepts up to 224 prompt tokens/)).toBeVisible()
+  },
+}
+
 export const HotwordsLoadError: Story = {
   args: { initialMode: 'active', catalog: null, catalogError: 'settings store unavailable' },
   play: async ({ canvasElement, args }) => {
