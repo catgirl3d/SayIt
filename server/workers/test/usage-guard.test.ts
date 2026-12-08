@@ -42,7 +42,7 @@ describe('UsageGuard', () => {
       .resolves.toEqual({ status: 'quota_exceeded', reason: 'ip' })
 
     const globalLimited = newStub()
-    await expect(charge(globalLimited, { seconds: 36000, ipHash: 'ip-a', deviceHash: 'device-a' }))
+    await expect(charge(globalLimited, { seconds: 14400, ipHash: 'ip-a', deviceHash: 'device-a' }))
       .resolves.toEqual({ status: 'ok' })
     await expect(charge(globalLimited, { seconds: 1, ipHash: 'ip-b', deviceHash: 'device-b' }))
       .resolves.toEqual({ status: 'quota_exceeded', reason: 'global' })
@@ -69,7 +69,7 @@ describe('UsageGuard', () => {
     expect(results.filter((result) => result.status === 'quota_exceeded')).toHaveLength(1)
 
     const rejected = newStub()
-    await expect(charge(rejected, { seconds: 35999, deviceHash: 'device-a', ipHash: 'ip-a' }))
+    await expect(charge(rejected, { seconds: 14399, deviceHash: 'device-a', ipHash: 'ip-a' }))
       .resolves.toEqual({ status: 'ok' })
     await expect(charge(rejected, { seconds: 1, deviceHash: 'device-a', ipHash: 'ip-b' }))
       .resolves.toEqual({ status: 'quota_exceeded', reason: 'device' })

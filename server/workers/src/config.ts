@@ -10,7 +10,7 @@ import type { UsageGuard } from './usage-guard'
 
 export const DEFAULT_DEVICE_QUOTA_SECONDS = 1_200
 export const DEFAULT_IP_QUOTA_SECONDS = 3_600
-export const DEFAULT_GLOBAL_QUOTA_SECONDS = 36_000
+export const DEFAULT_GLOBAL_QUOTA_SECONDS = 14_400
 
 export interface WorkerEnv extends Omit<
   Env,
