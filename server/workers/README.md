@@ -70,11 +70,10 @@ Public settings live in `wrangler.jsonc` and are replaced by the next deployment
 - `QUOTA_IP_SECONDS`: 3,600 seconds per IP per UTC day. IPv6 is counted by `/64`.
 - `QUOTA_GLOBAL_SECONDS`: 36,000 seconds per UTC day across the Worker, or 600 minutes.
 - `SERVER_DISABLED`: maintenance switch described below.
-- `DEEPGRAM_MIP_OPT_OUT`: controls whether the Worker sends `mip_opt_out=true` to Deepgram; account eligibility and membership must be checked separately.
+- `DEEPGRAM_MIP_OPT_OUT`: when `true`, as set in `wrangler.jsonc`, every Deepgram request carries `mip_opt_out=true`, excluding it from Deepgram's Model Improvement Program.
 - `NOTICE_JSON`: public privacy, quota, and BYOK notice. Invalid content becomes `{}` after startup validation.
 
-ASR readiness is local: the selector must be known, the selected key must be non-empty, and the quota salt must contain non-whitespace. The Worker does not probe the upstream provider. The current production configuration has `DEEPGRAM_MIP_OPT_OUT=false`, so it does not send `mip_opt_out=true`; MIP participation for the account is unknown.
-
+ASR readiness is local: the selector must be known, the selected key must be non-empty, and the quota salt must contain non-whitespace. The Worker does not probe the upstream provider.
 `SERVER_DISABLED` disables the normal non-silent provider path at `stop`. It does not close the WebSocket endpoint. Empty, short, and silent audio are handled before that check and do not call an upstream provider. A normal non-silent recording with the switch enabled, or with missing readiness secrets, returns the existing unavailable/server-disabled result before hashing, quota charging, or provider work.
 
 ## Verification and app setup
@@ -119,7 +118,7 @@ Audio is sent to the selected provider: Deepgram receives raw PCM, while Groq re
 
 The Worker implements no application authentication. A client-supplied device ID is a quota input, not an identity proof, and CORS is not access control. Deepgram's published [Terms](https://deepgram.com/terms), section 2.7, require adequate security and authentication controls. This README does not claim that the current account violates those terms, and it does not claim that an external WAF or effective authentication is in place.
 
-The current Deepgram request always includes `redact_usage=true`, but `DEEPGRAM_MIP_OPT_OUT=false` means the per-request MIP opt-out is not sent. Read Deepgram's [Model Improvement Partnership information](https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program) and [redact usage documentation](https://developers.deepgram.com/docs/redact-usage); `redact_usage` does not mean MIP opt-out, and account membership remains unknown.
+Every Deepgram request includes `redact_usage=true` and, with `DEEPGRAM_MIP_OPT_OUT=true`, `mip_opt_out=true`. Deepgram documents the MIP opt-out only as this per-request parameter, with no account-level switch; its [2026-03-05 changelog](https://developers.deepgram.com/changelog/2026/3/5) says Pay as you Go and Growth customers can opt out with no impact on listed pricing. See Deepgram's [Model Improvement Partnership information](https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program) and [redact usage documentation](https://developers.deepgram.com/docs/redact-usage); `redact_usage` alone does not opt out of MIP.
 
 Groq ignores hotwords. Provider support differs, and equivalent recognition quality has not been verified; documentation for one provider must not be treated as a guarantee for the other.
 
