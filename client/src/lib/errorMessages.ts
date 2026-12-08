@@ -8,7 +8,7 @@
  * 原始文本不丢弃：`detail` 保留原文给能看懂的人排查，UI 以次要字号展示。
  */
 
-import { t } from '@/i18n'
+import { t, type TranslationKey } from '@/i18n'
 
 export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'retry' | 'none'
 
@@ -18,6 +18,9 @@ export type FriendlyErrorCode =
   | 'server_forbidden'
   | 'server_not_sayit'
   | 'server_internal'
+  | 'server_quota_exceeded'
+  | 'server_busy'
+  | 'server_asr_unavailable'
   | 'provider_timeout'
   | 'provider_unreachable'
   | 'provider_bad_key'
@@ -67,6 +70,44 @@ function errorProtocolParts(error: unknown): { code: string; text: string } | nu
   }
 }
 
+/** Build the `sayit_error:<code>:<detail>` envelope that `decodeError` reads back. */
+export function encodeErrorProtocol(code: FriendlyErrorCode, detail: string): string {
+  return `${ERROR_PROTOCOL_PREFIX}${code}:${detail}`
+}
+
+interface TaggedServerError {
+  /** Error code sent by the SayIt server (the Cloudflare ASR Worker). */
+  serverCode: string
+  code: FriendlyErrorCode
+  messageKey: TranslationKey
+  action: ErrorActionHint
+}
+
+/** Server errors with a dedicated client message. This is the only such table. */
+const TAGGED_SERVER_ERRORS: readonly TaggedServerError[] = [
+  { serverCode: 'quota_exceeded', code: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded', action: 'none' },
+  { serverCode: 'provider_busy', code: 'server_busy', messageKey: 'err.server.busy', action: 'retry' },
+  { serverCode: 'server_disabled', code: 'server_asr_unavailable', messageKey: 'err.server.asrUnavailable', action: 'none' },
+]
+
+/**
+ * Tag a SayIt server error with its stable client code when the table has one.
+ * Every other error, including one without a string code, keeps its plain text for the
+ * legacy text classifiers.
+ */
+export function tagServerError(code: unknown, message: string): string {
+  const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.serverCode === code)
+  return tagged ? encodeErrorProtocol(tagged.code, message) : message
+}
+
+/** User-facing description for a tagged server code; null for every other error. */
+function describeTaggedServerError(stableCode: FriendlyErrorCode | null, text: string): FriendlyError | null {
+  const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.code === stableCode)
+  return tagged
+    ? { code: tagged.code, message: t(tagged.messageKey), detail: text, action: tagged.action }
+    : null
+}
+
 /**
  * Raw stable code from the `sayit_error:` envelope, without the friendly-code filter.
  * For callers that branch on their own Rust-side code before the UI translation layer.
@@ -81,6 +122,9 @@ const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
   'server_forbidden',
   'server_not_sayit',
   'server_internal',
+  'server_quota_exceeded',
+  'server_busy',
+  'server_asr_unavailable',
   'provider_timeout',
   'provider_unreachable',
   'provider_bad_key',
@@ -101,7 +145,8 @@ const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
 ])
 
 /**
- * Rust/Tauri errors use `sayit_error:<stable-code>:<diagnostic detail>`.
+ * Rust/Tauri errors use `sayit_error:<stable-code>:<diagnostic detail>`; so do server errors that the
+ * WebSocket layer tags with `encodeErrorProtocol`.
  * The code is the contract; the detail may change language and remains useful for diagnostics.
  * Unknown codes deliberately fall back to legacy text classification for forward compatibility.
  */
@@ -155,6 +200,9 @@ function isTimeout(text: string): boolean {
  */
 export function describeServerError(error: unknown, hasCustomUrl: boolean): FriendlyError {
   const { code: stableCode, text } = decodeError(error)
+  const taggedServerFailure = describeTaggedServerError(stableCode, text)
+  if (taggedServerFailure) return taggedServerFailure
+
   const status = extractHttpStatus(text)
 
   if (stableCode === 'server_timeout' || isTimeout(text)) {
@@ -210,6 +258,9 @@ export function describeProviderError(error: unknown): FriendlyError {
   const { code: stableCode, text } = decodeError(error)
   const status = extractHttpStatus(text)
   const hasGroqStableCode = stableCode !== null && text.startsWith('Groq ASR error ')
+
+  const taggedServerFailure = describeTaggedServerError(stableCode, text)
+  if (taggedServerFailure) return taggedServerFailure
 
   if (stableCode === 'provider_insufficient_balance') {
     return {

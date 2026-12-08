@@ -11,7 +11,7 @@ import { getEngineDraftDirty, subscribeEngineDraft } from '@/stores/engineDraft'
 import { resolveAsrDisplayModel, resolveQwenOmniModel } from '@/lib/asrModels'
 import { findAsrProvider } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
-import { describeProviderError, describeServerError } from '@/lib/errorMessages'
+import { describeProviderError, describeServerError, tagServerError } from '@/lib/errorMessages'
 import type { WorkMode } from '@/services/transcription'
 import { useT } from '@/i18n/useT'
 import { type SpeechInputLanguage } from '@/services/speechInputLanguage'
@@ -151,7 +151,7 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
                 sock.close()
               } else if (msg.type === 'error') {
                 clearTimeout(timeout)
-                reject(new Error(msg.message || t('asrTest.serverError')))
+                reject(new Error(tagServerError(msg.code, msg.message || t('asrTest.serverError'))))
                 sock.close()
               }
             } catch { /* Ignore malformed WebSocket messages and keep waiting. */ }

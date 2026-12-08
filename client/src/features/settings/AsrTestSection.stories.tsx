@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
+import { t } from '@/i18n'
+import { resetBackendBaseUrl, setBackendBaseUrl } from '@/services/runtimeConfig'
 import AsrTestSection from './AsrTestSection'
 
 function createTestWavBase64(): string {
@@ -87,6 +89,65 @@ export const LocalFailure: Story = {
     await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
     await waitFor(() => {
       expect(canvas.getByRole('alert')).toBeInTheDocument()
+    })
+  },
+}
+
+/** Rejects with the Worker's stable quota code, as the free server does when the day's limit is used up. */
+class ServerQuotaErrorWebSocket {
+  binaryType = ''
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: (() => void) | null = null
+  onclose: (() => void) | null = null
+
+  constructor(_url: string) {
+    queueMicrotask(() => {
+      this.onopen?.()
+      this.onmessage?.({
+        data: JSON.stringify({
+          type: 'error',
+          code: 'quota_exceeded',
+          message: 'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',
+        }),
+      })
+    })
+  }
+
+  send(): void {}
+  close(): void {}
+}
+
+function setGlobalWebSocket(value: unknown): void {
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value })
+}
+
+let originalWebSocket: typeof WebSocket | undefined
+
+export const ServerQuotaFailure: Story = {
+  args: { workMode: 'server', speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      commands: {
+        get_test_audio_b64: () => testAudioBase64,
+      },
+    },
+  },
+  beforeEach: async () => {
+    originalWebSocket = globalThis.WebSocket
+    setGlobalWebSocket(ServerQuotaErrorWebSocket)
+    await setBackendBaseUrl('https://storybook.invalid')
+  },
+  afterEach: async () => {
+    setGlobalWebSocket(originalWebSocket)
+    await resetBackendBaseUrl()
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
+    await waitFor(() => {
+      expect(canvas.getByText(t('asrTest.failed', { message: t('err.server.quotaExceeded') })))
+        .toBeInTheDocument()
     })
   },
 }

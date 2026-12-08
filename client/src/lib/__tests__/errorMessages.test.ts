@@ -1,16 +1,56 @@
 import { describe, expect, it } from 'vitest'
+import en from '@/i18n/locales/en.json'
 import {
   describeDownloadError,
   describeProviderError,
   describeServerError,
   errorProtocolCode,
+  tagServerError,
 } from '../errorMessages'
+
+const TAGGED_SERVER_ERROR_CASES = [
+  ['server_quota_exceeded', 'err.server.quotaExceeded', 'none'],
+  ['server_busy', 'err.server.busy', 'retry'],
+  ['server_asr_unavailable', 'err.server.asrUnavailable', 'none'],
+] as const
+
+describe('tagServerError', () => {
+  it.each([
+    ['quota_exceeded', 'server_quota_exceeded'],
+    ['provider_busy', 'server_busy'],
+    ['server_disabled', 'server_asr_unavailable'],
+  ] as const)('tags the Worker code %s as %s', (workerCode, stableCode) => {
+    expect(tagServerError(workerCode, 'server detail')).toBe(`sayit_error:${stableCode}:server detail`)
+  })
+
+  it.each([
+    ['another code', 'timeout'],
+    ['no code', undefined],
+    ['a non-string code', 429],
+    ['a built-in object key', 'constructor'],
+  ] as const)('passes %s through unchanged', (_label, code) => {
+    expect(tagServerError(code, 'server detail')).toBe('server detail')
+  })
+})
 
 /**
  * 这些断言守住一条规则：设置页里不再出现原始异常文本作为主文案。
  * 每条错误都必须给出「发生了什么 + 往哪查」，并把原文降级到 detail。
  */
 describe('describeServerError', () => {
+  it.each(TAGGED_SERVER_ERROR_CASES)(
+    'maps the tagged server code %s to its own message',
+    (stableCode, messageKey, action) => {
+      const result = describeServerError(`sayit_error:${stableCode}:server detail`, true)
+
+      expect(result.code).toBe(stableCode)
+      expect(result.message).toBe(en[messageKey])
+      expect(result.action).toBe(action)
+      expect(result.detail).toBe('server detail')
+      expect(result.detail).not.toContain('sayit_error:')
+    },
+  )
+
   it('把 Failed to fetch 翻译成可行动的提示，并建议恢复默认地址', () => {
     const result = describeServerError(new TypeError('Failed to fetch'), true)
     expect(result.message).not.toContain('Failed to fetch')
@@ -55,6 +95,27 @@ describe('describeProviderError', () => {
     expect(result.code).toBe('provider_bad_key')
     expect(result.action).toBe('check_key')
     expect(result.detail).toBe('HTTP 418 translated detail')
+  })
+
+  it.each(TAGGED_SERVER_ERROR_CASES)(
+    'maps the tagged server code %s to its own message',
+    (stableCode, messageKey, action) => {
+      const result = describeProviderError(`sayit_error:${stableCode}:server detail`)
+
+      expect(result.code).toBe(stableCode)
+      expect(result.message).toBe(en[messageKey])
+      expect(result.action).toBe(action)
+      expect(result.detail).toBe('server detail')
+      expect(result.detail).not.toContain('sayit_error:')
+    },
+  )
+
+  it('keeps the legacy quota and busy text classification when the envelope is absent', () => {
+    expect(describeProviderError(
+      'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',
+    ).code).toBe('provider_rate_limit')
+    expect(describeProviderError('Recognition rate limit reached. Please try again later.').code)
+      .toBe('provider_rate_limit')
   })
 
   it('密钥类失败指向密钥本身', () => {

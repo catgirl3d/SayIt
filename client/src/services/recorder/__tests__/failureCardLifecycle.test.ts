@@ -364,6 +364,37 @@ describe('recorder failure cards', () => {
     await flushMicrotasks()
   })
 
+  it.each([
+    { stableCode: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded' },
+    { stableCode: 'server_busy', messageKey: 'err.server.busy' },
+    { stableCode: 'server_asr_unavailable', messageKey: 'err.server.asrUnavailable' },
+  ] as const)('reports $stableCode with its own message and history code', async ({ stableCode, messageKey }) => {
+    const historyStarted = deferred<Record<string, unknown>>()
+    harness.addHistory.mockImplementation((record: Record<string, unknown>) => {
+      historyStarted.resolve(record)
+      return Promise.resolve()
+    })
+
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 43)
+    const detail = `Server error for ${stableCode}.`
+    callbacksFor(recorder).onError?.(`sayit_error:${stableCode}:${detail}`)
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'failure',
+      failureTitle: en['recorder.recognitionFailedTitle'],
+      failureDetail: en[messageKey],
+      cardToken: 43,
+    })
+
+    const archived = await historyStarted.promise
+    expect(archived).toMatchObject({
+      failReasonCode: stableCode,
+      failReason: detail,
+    })
+    await flushMicrotasks()
+  })
+
   it('adds the History retry hint only after persistence succeeds with a saved audio path', async () => {
     const archive = deferred<void>()
     const historyStarted = deferred<Record<string, unknown>>()

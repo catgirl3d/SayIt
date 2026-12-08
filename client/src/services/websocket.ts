@@ -12,6 +12,7 @@ import { getWSUrl, ServerNotConfiguredError, WebSocketConnectError } from './run
 import { withLegacyServerTextContext } from './contextAware'
 import { normalizeServerLlmDebug, type ServerLlmEvidence } from './transcription/aiOutcome'
 import { setConnectionStatus } from '../stores/connectionStatus'
+import { tagServerError } from '../lib/errorMessages'
 import type { ActiveAppContext, TextContext } from '../types/appContext'
 import type { ClientRuntimeInfo } from '../types/appApi'
 
@@ -301,11 +302,15 @@ export function connect(cbs: WSCallbacks): Promise<void> {
             endSessionIfNeeded()
             callbacks.onDone?.()
             break
-          case 'error':
-            addRuntimeEvent('error', 'backend', String(msg.message || 'unknown backend error'), msg)
+          case 'error': {
+            const message = String(msg.message || 'unknown backend error')
+            addRuntimeEvent('error', 'backend', message, msg)
             endSessionIfNeeded()
-            callbacks.onError?.(String(msg.message || 'unknown backend error'))
+            // Free-tier server errors carry stable codes that get their own messages;
+            // every other server error keeps its plain text.
+            callbacks.onError?.(tagServerError(msg.code, message))
             break
+          }
         }
       } catch (err) {
         addRuntimeEvent('error', 'websocket', 'Message parsing failed', {

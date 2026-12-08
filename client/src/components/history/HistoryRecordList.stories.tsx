@@ -61,6 +61,22 @@ const records: HistoryRecord[] = [
     asrProvider: 'server',
     aiStatus: 'failed',
   },
+  {
+    id: 'history-server-quota-failed',
+    timestamp: now - 3 * 24 * 60 * 60 * 1000,
+    asrText: '',
+    llmText: '',
+    asrMs: 0,
+    llmMs: 0,
+    durationSec: 4.6,
+    audioDurationSec: 4.4,
+    charCount: 0,
+    isEmpty: true,
+    failReasonCode: 'server_quota_exceeded',
+    failReason: 'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',
+    workMode: 'server',
+    asrProvider: 'server',
+  },
 ]
 
 const EMPTY_WAV_BASE64 = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAESsAAABAAgAZGF0YQAAAAA='
