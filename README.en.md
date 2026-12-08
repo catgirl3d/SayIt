@@ -118,6 +118,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+As an experimental alternative to this Docker/GPU backend, you can run the [Cloudflare Workers ASR server](server/workers/README.md). It performs speech recognition only and does not provide AI text post-processing.
+
 By default the container serves HTTPS on port 8443 with a self-signed certificate. Enter `https://<server-ip>:8443` in the desktop app: SayIt accepts a self-signed certificate, but only for the server address you saved.
 
 See the [server guide](server/README.md) for configuration (including `config.yaml` overrides), deployment, security, and API details. To run the server on Windows without Docker and connect the desktop app to it, see the [Windows server guide](docs/SERVER_GUIDE.md).

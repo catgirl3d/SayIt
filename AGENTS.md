@@ -43,6 +43,7 @@
 - `cargo clippy` runs with `continue-on-error` as a baseline measurement; do not treat its result as a merge gate until a baseline decision is made.
 - Before a PR, from the repo root run `npm --prefix client run ci` (after a clean checkout or a lockfile change, run `npm --prefix client ci` first).
 - For Rust changes, run `cargo fmt --all --check` in `client/src-tauri` locally; the full `cargo test --locked` runs in Windows CI (full local Rust builds are too heavy on this workstation) and can be run locally when needed.
+- The Worker check list is defined once in `server/workers/package.json` as `npm run ci` (typecheck, tests, `wrangler deploy --dry-run`). `ci-worker.yml` runs it for changes to `server/workers/**` and `.github/workflows/ci-worker.yml` itself; `npm run deploy` runs it before deploying. For Worker changes, run `npm --prefix server/workers run ci` before a PR.
 
 ## 8. Never Commit Plans or Working Notes
 - NEVER commit plan documents, drafts, internal reviews, or working notes (e.g. `docs/*PLAN*.md`, follow-ups, design notes) to this repository — not in normal commits, PRs, or history rewrites.

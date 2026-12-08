@@ -1,0 +1,463 @@
+import { createExecutionContext, waitOnExecutionContext, env } from 'cloudflare:test'
+import { describe, expect, it } from 'vitest'
+import { CHANNELS, SAMPLE_RATE } from '../src/audio'
+import { handleRequest } from '../src/index'
+import type { WorkerEnv } from '../src/config'
+import { pcm, testConfig } from './helpers'
+
+function waitForMessage(
+  messages: Record<string, unknown>[],
+  predicate: (message: Record<string, unknown>) => boolean,
+): Promise<Record<string, unknown>> {
+  const existing = messages.find(predicate)
+  if (existing) return Promise.resolve(existing)
+
+  return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      const message = messages.find(predicate)
+      if (message) {
+        clearInterval(timer)
+        resolve(message)
+      }
+    }, 1)
+  })
+}
+
+function makeWorkerEnv(values: Record<string, unknown>): WorkerEnv {
+  return {
+    USAGE_GUARD: {} as DurableObjectNamespace,
+    ...values,
+  } as unknown as WorkerEnv
+}
+
+async function healthPayloadFor(workerEnvValue: WorkerEnv): Promise<Record<string, unknown>> {
+  const response = await handleRequest(
+    new Request('https://worker.test/healthz'),
+    workerEnvValue,
+    createExecutionContext(),
+  )
+  expect(response.status).toBe(200)
+  return await response.json() as Record<string, unknown>
+}
+
+async function openWebSocket(
+  workerEnvValue: WorkerEnv,
+  fetchImpl: typeof fetch,
+): Promise<{
+  client: WebSocket
+  messages: Record<string, unknown>[]
+  context: ExecutionContext
+}> {
+  const context = createExecutionContext()
+  const response = await handleRequest(
+    new Request('https://worker.test/ws/transcribe', { headers: { Upgrade: 'websocket' } }),
+    workerEnvValue,
+    context,
+    {
+      fetchImpl,
+      hash: async (kind) => `${kind}-hash`,
+      charge: async () => ({ status: 'ok' as const }),
+    },
+  )
+  expect(response.status).toBe(101)
+  const client = response.webSocket
+  if (client === null) throw new Error('WebSocket handshake did not return a client socket')
+
+  const messages: Record<string, unknown>[] = []
+  client.addEventListener('message', (event) => {
+    messages.push(JSON.parse(String(event.data)) as Record<string, unknown>)
+  })
+  client.accept()
+  return { client, messages, context }
+}
+
+describe('WebSocket transport integration', () => {
+  it('handshakes, accepts start before ready, and completes a fake-provider run', async () => {
+    const context = createExecutionContext()
+    let runs = 0
+    const response = await handleRequest(
+      new Request('https://worker.test/ws/transcribe', {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env as WorkerEnv,
+      context,
+      {
+        config: testConfig(),
+        hash: async (kind) => `${kind}-hash`,
+        charge: async () => ({ status: 'ok' as const }),
+        transcribe: async () => {
+          runs += 1
+          return { transcript: `integration-${runs}`, asrMs: 2 }
+        },
+      },
+    )
+
+    expect(response.status).toBe(101)
+    const client = response.webSocket
+    expect(client).not.toBeNull()
+    if (client === null) throw new Error('WebSocket handshake did not return a client socket')
+
+    const messages: Record<string, unknown>[] = []
+    client.addEventListener('message', (event) => {
+      messages.push(JSON.parse(String(event.data)) as Record<string, unknown>)
+    })
+    client.accept()
+
+    client.send(JSON.stringify({ cmd: 'start', language: 'de', client_meta: { device_id: 'device' } }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    await waitForMessage(messages, (message) => message.type === 'done')
+    client.send(JSON.stringify({ cmd: 'start', language: 'de', client_meta: { device_id: 'device' } }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+    await waitForMessage(messages, (message) => messages.filter((item) => item.type === 'done').length === 2)
+    await waitOnExecutionContext(context)
+
+    expect(messages.filter((message) => message.type)).toEqual([
+      expect.objectContaining({ type: 'ready' }),
+      { type: 'asr', text: 'integration-1', asr_ms: 2, duration_sec: 0.5 },
+      expect.objectContaining({ type: 'final', llm_text: 'integration-1' }),
+      { type: 'done' },
+      { type: 'asr', text: 'integration-2', asr_ms: 2, duration_sec: 0.5 },
+      expect.objectContaining({ type: 'final', llm_text: 'integration-2' }),
+      { type: 'done' },
+    ])
+    client.close()
+  })
+
+  it('answers ping while the fake provider is pending', async () => {
+    const context = createExecutionContext()
+    let resolveProvider: ((value: { transcript: string; asrMs: number }) => void) | undefined
+    const provider = new Promise<{ transcript: string; asrMs: number }>((resolve) => {
+      resolveProvider = resolve
+    })
+    const response = await handleRequest(
+      new Request('https://worker.test/ws/transcribe', { headers: { Upgrade: 'websocket' } }),
+      env as WorkerEnv,
+      context,
+      {
+        config: testConfig(),
+        hash: async (kind) => `${kind}-hash`,
+        charge: async () => ({ status: 'ok' as const }),
+        transcribe: async () => provider,
+      },
+    )
+    const client = response.webSocket
+    expect(response.status).toBe(101)
+    expect(client).not.toBeNull()
+    if (client === null) throw new Error('WebSocket handshake did not return a client socket')
+
+    const messages: Record<string, unknown>[] = []
+    client.addEventListener('message', (event) => {
+      messages.push(JSON.parse(String(event.data)) as Record<string, unknown>)
+    })
+    client.accept()
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    client.send(JSON.stringify({ cmd: 'start' }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+    client.send(JSON.stringify({ cmd: 'ping' }))
+    await waitForMessage(messages, (message) => message.type === 'pong')
+    expect(messages.at(-1)?.type).toBe('pong')
+
+    resolveProvider?.({ transcript: 'pending', asrMs: 1 })
+    await waitForMessage(messages, (message) => message.type === 'done')
+    await waitOnExecutionContext(context)
+    client.close()
+  })
+
+  it('runs the deploy-selected Groq adapter through the production WebSocket path', async () => {
+    const context = createExecutionContext()
+    let requestUrl = ''
+    let requestInit: RequestInit | undefined
+    const workerEnv = {
+      ASR_PROVIDER: 'groq',
+      DEEPGRAM_API_KEY: 'deepgram-key',
+      GROQ_API_KEY: 'groq-key',
+      QUOTA_HASH_SALT: 'hash-salt',
+      USAGE_GUARD: {} as DurableObjectNamespace,
+    } as unknown as WorkerEnv
+
+    const response = await handleRequest(
+      new Request('https://worker.test/ws/transcribe', { headers: { Upgrade: 'websocket' } }),
+      workerEnv,
+      context,
+      {
+        fetchImpl: async (input, init) => {
+          requestUrl = String(input)
+          requestInit = init
+          return new Response(JSON.stringify({ text: 'groq integration' }), { status: 200 })
+        },
+        hash: async (kind) => `${kind}-hash`,
+        charge: async () => ({ status: 'ok' as const }),
+      },
+    )
+
+    expect(response.status).toBe(101)
+    const client = response.webSocket
+    if (client === null) throw new Error('WebSocket handshake did not return a client socket')
+
+    const messages: Record<string, unknown>[] = []
+    client.addEventListener('message', (event) => {
+      messages.push(JSON.parse(String(event.data)) as Record<string, unknown>)
+    })
+    client.accept()
+
+    client.send(JSON.stringify({ cmd: 'start', language: 'ru', client_meta: { device_id: 'device' } }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    await waitForMessage(messages, (message) => message.type === 'done')
+    await waitOnExecutionContext(context)
+
+    expect(requestUrl).toBe('https://api.groq.com/openai/v1/audio/transcriptions')
+    expect(new Headers(requestInit?.headers).get('Authorization')).toBe('Bearer groq-key')
+    expect(requestInit?.redirect).toBe('manual')
+    expect(messages.find((message) => message.type === 'final')).toMatchObject({
+      asr_text: 'groq integration',
+      asr_engine: 'groq',
+      asr_model: 'whisper-large-v3-turbo',
+    })
+    client.close()
+  })
+
+  it('uses production Deepgram by default and flips to Groq with the same secrets', async () => {
+    const secrets = {
+      DEEPGRAM_API_KEY: 'deepgram-ws-key',
+      GROQ_API_KEY: 'groq-ws-key',
+      QUOTA_HASH_SALT: 'hash-salt',
+    }
+    const deepgramEnv = makeWorkerEnv(secrets)
+    const deepgramHealth = await healthPayloadFor(deepgramEnv)
+    expect(deepgramHealth).toEqual({
+      status: 'ok',
+      asr: true,
+      asr_engine: 'deepgram',
+      asr_model: 'nova-3',
+      llm: false,
+    })
+
+    let deepgramUrl = ''
+    let deepgramInit: RequestInit | undefined
+    const deepgramRun = await openWebSocket(deepgramEnv, async (input, init) => {
+      deepgramUrl = String(input)
+      deepgramInit = init
+      return new Response(JSON.stringify({
+        results: { channels: [{ alternatives: [{ transcript: 'deepgram integration' }] }] },
+      }), { status: 200 })
+    })
+
+    deepgramRun.client.send(JSON.stringify({ cmd: 'start', language: 'de' }))
+    deepgramRun.client.send(pcm(0.5))
+    deepgramRun.client.send(JSON.stringify({ cmd: 'stop' }))
+    await waitForMessage(deepgramRun.messages, (message) => message.type === 'ready')
+    await waitForMessage(deepgramRun.messages, (message) => message.type === 'done')
+    await waitOnExecutionContext(deepgramRun.context)
+
+    const deepgramEndpoint = new URL(deepgramUrl)
+    expect(`${deepgramEndpoint.origin}${deepgramEndpoint.pathname}`)
+      .toBe('https://api.deepgram.com/v1/listen')
+    expect(deepgramEndpoint.searchParams.get('model')).toBe('nova-3')
+    expect(deepgramEndpoint.searchParams.get('sample_rate')).toBe(String(SAMPLE_RATE))
+    expect(deepgramEndpoint.searchParams.get('channels')).toBe(String(CHANNELS))
+    expect(new Headers(deepgramInit?.headers).get('Authorization')).toBe('Token deepgram-ws-key')
+    expect(deepgramRun.messages[0]).toMatchObject({ type: 'ready', asr: true })
+    expect(deepgramRun.messages.find((message) => message.type === 'final')).toMatchObject({
+      asr_text: 'deepgram integration',
+      asr_engine: 'deepgram',
+      asr_model: 'nova-3',
+    })
+    deepgramRun.client.close()
+
+    const groqEnv = makeWorkerEnv({ ...secrets, ASR_PROVIDER: 'groq' })
+    const groqHealth = await healthPayloadFor(groqEnv)
+    expect(groqHealth).toEqual({
+      status: 'ok',
+      asr: true,
+      asr_engine: 'groq',
+      asr_model: 'whisper-large-v3-turbo',
+      llm: false,
+    })
+
+    let groqUrl = ''
+    let groqInit: RequestInit | undefined
+    const groqRun = await openWebSocket(groqEnv, async (input, init) => {
+      groqUrl = String(input)
+      groqInit = init
+      return new Response(JSON.stringify({ text: 'groq integration' }), { status: 200 })
+    })
+
+    groqRun.client.send(JSON.stringify({ cmd: 'start', language: 'ru' }))
+    groqRun.client.send(pcm(0.5))
+    groqRun.client.send(JSON.stringify({ cmd: 'stop' }))
+    await waitForMessage(groqRun.messages, (message) => message.type === 'ready')
+    await waitForMessage(groqRun.messages, (message) => message.type === 'done')
+    await waitOnExecutionContext(groqRun.context)
+
+    expect(groqUrl).toBe('https://api.groq.com/openai/v1/audio/transcriptions')
+    expect(new Headers(groqInit?.headers).get('Authorization')).toBe('Bearer groq-ws-key')
+    expect(groqRun.messages[0]).toMatchObject({ type: 'ready', asr: true })
+    expect(groqRun.messages.find((message) => message.type === 'final')).toMatchObject({
+      asr_text: 'groq integration',
+      asr_engine: 'groq',
+      asr_model: 'whisper-large-v3-turbo',
+    })
+    groqRun.client.close()
+  })
+
+  it('does not call a provider for /healthz or a bare websocket upgrade', async () => {
+    let providerCalls = 0
+    const fetchImpl: typeof fetch = async () => {
+      providerCalls += 1
+      return new Response('', { status: 200 })
+    }
+    const workerEnvValue = makeWorkerEnv({
+      DEEPGRAM_API_KEY: 'deepgram-key',
+      GROQ_API_KEY: 'groq-key',
+      QUOTA_HASH_SALT: 'hash-salt',
+    })
+
+    const health = await handleRequest(
+      new Request('https://worker.test/healthz'),
+      workerEnvValue,
+      createExecutionContext(),
+      { fetchImpl },
+    )
+    expect(await health.json()).toMatchObject({ asr: true, asr_engine: 'deepgram' })
+
+    const { client, messages, context } = await openWebSocket(workerEnvValue, fetchImpl)
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    await waitOnExecutionContext(context)
+
+    expect(messages[0]).toMatchObject({ type: 'ready', asr: true })
+    expect(providerCalls).toBe(0)
+    client.close()
+  })
+
+  it('does not call Groq upstream for a bare production websocket upgrade', async () => {
+    let providerCalls = 0
+    const fetchImpl: typeof fetch = async () => {
+      providerCalls += 1
+      return new Response('', { status: 200 })
+    }
+    const workerEnvValue = makeWorkerEnv({
+      ASR_PROVIDER: 'groq',
+      DEEPGRAM_API_KEY: 'deepgram-key',
+      GROQ_API_KEY: 'groq-key',
+      QUOTA_HASH_SALT: 'hash-salt',
+    })
+
+    expect(await healthPayloadFor(workerEnvValue)).toMatchObject({
+      asr: true,
+      asr_engine: 'groq',
+      asr_model: 'whisper-large-v3-turbo',
+    })
+
+    const { client, messages, context } = await openWebSocket(workerEnvValue, fetchImpl)
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    await waitOnExecutionContext(context)
+
+    expect(messages[0]).toMatchObject({ type: 'ready', asr: true })
+    expect(providerCalls).toBe(0)
+    client.close()
+  })
+
+  it('fails a voiced Groq run closed when the quota salt is missing', async () => {
+    let providerCalls = 0
+    const fetchImpl: typeof fetch = async () => {
+      providerCalls += 1
+      return new Response('', { status: 200 })
+    }
+    const workerEnvValue = makeWorkerEnv({
+      ASR_PROVIDER: 'groq',
+      DEEPGRAM_API_KEY: 'deepgram-key',
+      GROQ_API_KEY: 'groq-key',
+    })
+
+    expect(await healthPayloadFor(workerEnvValue)).toEqual({
+      status: 'ok',
+      asr: false,
+      asr_engine: null,
+      asr_model: null,
+      llm: false,
+    })
+
+    const { client, messages, context } = await openWebSocket(workerEnvValue, fetchImpl)
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    expect(messages[0]).toMatchObject({ type: 'ready', asr: false })
+
+    client.send(JSON.stringify({ cmd: 'start', language: 'en' }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+    await waitForMessage(messages, (message) => message.type === 'done')
+    await waitOnExecutionContext(context)
+
+    expect(messages.slice(-2)).toEqual([
+      {
+        type: 'error',
+        code: 'server_disabled',
+        message: 'Server recognition is temporarily unavailable.',
+      },
+      { type: 'done' },
+    ])
+    expect(messages.filter((message) => message.type === 'final')).toHaveLength(0)
+    expect(providerCalls).toBe(0)
+    client.close()
+  })
+
+  it.each([
+    ['blank selector', { ASR_PROVIDER: '   ' }],
+    ['unknown selector', { ASR_PROVIDER: 'unknown' }],
+    ['prototype constructor selector', { ASR_PROVIDER: 'constructor' }],
+    ['prototype toString selector', { ASR_PROVIDER: 'toString' }],
+    ['prototype __proto__ selector', { ASR_PROVIDER: '__proto__' }],
+    ['missing selected key', { ASR_PROVIDER: 'groq' }],
+    ['whitespace-only selected key', { ASR_PROVIDER: 'groq', GROQ_API_KEY: '   ' }],
+    ['disabled server', { ASR_PROVIDER: 'groq', GROQ_API_KEY: 'groq-key', SERVER_DISABLED: 'true' }],
+  ])('keeps ready and health closed for %s', async (_label, overrides) => {
+    let providerCalls = 0
+    const fetchImpl: typeof fetch = async () => {
+      providerCalls += 1
+      return new Response('', { status: 200 })
+    }
+    const workerEnvValue = makeWorkerEnv({
+      DEEPGRAM_API_KEY: 'deepgram-key',
+      GROQ_API_KEY: '',
+      QUOTA_HASH_SALT: 'hash-salt',
+      ...overrides,
+    })
+
+    expect(await healthPayloadFor(workerEnvValue)).toEqual({
+      status: 'ok',
+      asr: false,
+      asr_engine: null,
+      asr_model: null,
+      llm: false,
+    })
+
+    const { client, messages, context } = await openWebSocket(workerEnvValue, fetchImpl)
+    await waitForMessage(messages, (message) => message.type === 'ready')
+    expect(messages[0]).toMatchObject({ type: 'ready', asr: false })
+
+    client.send(JSON.stringify({ cmd: 'start', language: 'en' }))
+    client.send(pcm(0.5))
+    client.send(JSON.stringify({ cmd: 'stop' }))
+    await waitForMessage(messages, (message) => message.type === 'done')
+    await waitOnExecutionContext(context)
+
+    expect(messages.slice(-2)).toEqual([
+      {
+        type: 'error',
+        code: 'server_disabled',
+        message: 'Server recognition is temporarily unavailable.',
+      },
+      { type: 'done' },
+    ])
+    expect(messages.filter((message) => message.type === 'final')).toHaveLength(0)
+    expect(providerCalls).toBe(0)
+    client.close()
+  })
+})

@@ -270,6 +270,19 @@
       },
       "group": "none",
       "problemMatcher": []
+    },
+    {
+      "label": "SayIt: Worker Deploy",
+      "type": "shell",
+      "command": "npm run deploy",
+      "options": {
+        "cwd": "${workspaceFolder}/server/workers"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "problemMatcher": []
     }
   ]
 }

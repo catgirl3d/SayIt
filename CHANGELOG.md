@@ -18,6 +18,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### AI Providers
 - Reasoning effort is now selectable for the generic OpenAI-compatible preset, OpenRouter, Groq, DeepSeek, and Qwen, in addition to OpenAI and OpenCode Go. No reasoning effort is sent until a level is chosen, so an untouched generic preset behaves as before; DeepSeek and Qwen enable thinking for a selected level and keep it off when "none" is chosen.
 
+#### Self-hosted Server
+- Added an optional experimental ASR-only Cloudflare Worker server with deploy-time selection of Deepgram or Groq.
+
 ### Changed
 #### Desktop Client
 - With the ready chime on, the first dictation after SayIt starts no longer waits up to about a second before the overlay appears and recording begins: the chime's audio output is now prepared in the background shortly after launch.
