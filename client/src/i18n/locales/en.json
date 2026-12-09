@@ -373,7 +373,6 @@
   "about.updateAvailable": "v{version} is available",
   "about.downloadAndInstall": "Download and install",
   "about.upToDate": "You're on the latest version",
-  "about.forkMarker": "Fork build · catgirl3d/SayIt",
   "about.viewReleases": "View all releases on GitHub",
   "about.downloadingShort": "Downloading…",
   "about.installingShort": "Installing…",

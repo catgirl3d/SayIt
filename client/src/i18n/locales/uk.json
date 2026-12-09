@@ -373,7 +373,6 @@
   "about.updateAvailable": "Доступна версія v{version}",
   "about.downloadAndInstall": "Завантажити та встановити",
   "about.upToDate": "У вас встановлено найновішу версію",
-  "about.forkMarker": "Збірка форку · catgirl3d/SayIt",
   "about.viewReleases": "Переглянути всі релізи на GitHub",
   "about.downloadingShort": "Завантаження…",
   "about.installingShort": "Встановлення…",

@@ -153,12 +153,6 @@ export default function About() {
                 >
                   <Github className="h-3.5 w-3.5" aria-hidden />
                 </button>
-                {/* Fork builds must be distinguishable at a glance: an install whose
-                    updates come from the fork's releases should never look identical
-                    to the upstream app. */}
-                <span className="flex h-6 items-center rounded-full bg-muted/50 px-2.5 text-xs text-muted-foreground">
-                  {t('about.forkMarker')}
-                </span>
               </div>
             </div>
           </div>
