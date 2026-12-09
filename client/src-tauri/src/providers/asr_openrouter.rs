@@ -6,7 +6,7 @@ const API_URL: &str = "https://openrouter.ai/api/v1/audio/transcriptions";
 const DEFAULT_MODEL: &str = "openai/gpt-transcribe";
 const SCOPE: &str = "openrouter/asr";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const GPT_TRANSCRIBE_KEYTERM_CAP: usize = 1000;
+const STANDARD_KEYTERM_CAP: usize = 1000;
 const NOVA_3_KEYTERM_CAP: usize = 100;
 
 fn resolve_model(config: &AsrProviderConfig) -> String {
@@ -33,7 +33,10 @@ fn resolve_language(config: &AsrProviderConfig) -> Option<String> {
 
 fn keyterm_cap(model: &str) -> Option<usize> {
     match model {
-        "openai/gpt-transcribe" => Some(GPT_TRANSCRIBE_KEYTERM_CAP),
+        "openai/gpt-transcribe"
+        | "x-ai/grok-stt-2.0"
+        | "nvidia/nemotron-3.5-transcribe"
+        | "google/gemini-3.5-transcribe" => Some(STANDARD_KEYTERM_CAP),
         "deepgram/nova-3" => Some(NOVA_3_KEYTERM_CAP),
         _ => None,
     }
@@ -435,7 +438,7 @@ mod tests {
         let hotwords = vec![term.clone()];
 
         assert_eq!(
-            sanitize_keyterms(&hotwords, Some(GPT_TRANSCRIBE_KEYTERM_CAP)),
+            sanitize_keyterms(&hotwords, Some(STANDARD_KEYTERM_CAP)),
             vec![term]
         );
     }
@@ -444,7 +447,7 @@ mod tests {
     fn keyterm_over_the_100_character_limit_is_dropped() {
         let hotwords = vec!["b".repeat(101)];
 
-        assert!(sanitize_keyterms(&hotwords, Some(GPT_TRANSCRIBE_KEYTERM_CAP)).is_empty());
+        assert!(sanitize_keyterms(&hotwords, Some(STANDARD_KEYTERM_CAP)).is_empty());
     }
 
     #[test]
@@ -464,6 +467,85 @@ mod tests {
     }
 
     #[test]
+    fn new_openrouter_keyterm_models_are_capped_at_1000() {
+        let hotwords = (0..=1000)
+            .map(|index| format!("term-{index}"))
+            .collect::<Vec<_>>();
+
+        for model in [
+            "x-ai/grok-stt-2.0",
+            "nvidia/nemotron-3.5-transcribe",
+            "google/gemini-3.5-transcribe",
+        ] {
+            let body = build_body(model, "QUJD".to_string(), None, &hotwords);
+            let keyterms = body["keyterms"].as_array().unwrap();
+
+            assert_eq!(keyterms.len(), 1000, "unexpected keyterm cap for {model}");
+            assert_eq!(keyterms[0].as_str(), Some("term-0"));
+            assert_eq!(keyterms[999].as_str(), Some("term-999"));
+        }
+    }
+
+    #[test]
+    fn ts_openrouter_hotword_allowlist_has_rust_keyterm_caps() {
+        let source = include_str!("../../../src/lib/asrModels.ts");
+        let map_start = source
+            .find("const MODEL_GATED_HOTWORD_MODELS")
+            .expect("TS hotword model map is missing");
+        let map_source = &source[map_start..];
+        let key = "openrouter_transcribe";
+        let key_start = map_source
+            .find(key)
+            .map(|offset| offset + key.len())
+            .expect("TS OpenRouter hotword allowlist is missing");
+        let after_key = map_source[key_start..].trim_start();
+        let after_colon = after_key
+            .strip_prefix(':')
+            .expect("TS OpenRouter hotword allowlist is missing its colon")
+            .trim_start();
+        let list = after_colon
+            .strip_prefix('[')
+            .expect("TS OpenRouter hotword allowlist is missing its opening bracket");
+        let list = &list[..list
+            .find(']')
+            .expect("TS OpenRouter hotword allowlist is missing its closing bracket")];
+        let models = list
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                let model = item
+                    .strip_prefix('\'')
+                    .and_then(|item| item.strip_suffix('\''))
+                    .expect("TS OpenRouter hotword model must use single quotes");
+                assert!(
+                    !model.is_empty(),
+                    "TS OpenRouter hotword model must not be empty"
+                );
+                model
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !models.is_empty(),
+            "TS OpenRouter hotword allowlist must not be empty"
+        );
+
+        for model in models {
+            let cap = keyterm_cap(model);
+            assert!(
+                cap.is_some(),
+                "TS allows keyterms for {model}, but Rust does not"
+            );
+            let expected = if model == "deepgram/nova-3" {
+                NOVA_3_KEYTERM_CAP
+            } else {
+                STANDARD_KEYTERM_CAP
+            };
+            assert_eq!(cap, Some(expected), "unexpected keyterm cap for {model}");
+        }
+    }
+
+    #[test]
     fn deepgram_nova_3_keyterms_are_capped_at_100() {
         let hotwords = (0..101)
             .map(|index| format!("term-{index}"))
@@ -479,6 +561,19 @@ mod tests {
     fn unsupported_model_omits_keyterms() {
         let hotwords = vec!["term".to_string()];
         let body = build_body("vendor/model-slug", "QUJD".to_string(), None, &hotwords);
+
+        assert!(body.get("keyterms").is_none());
+    }
+
+    #[test]
+    fn qwen_audio_model_omits_keyterms() {
+        let hotwords = vec!["term".to_string()];
+        let body = build_body(
+            "qwen/qwen-audio-3.1-asr-flash",
+            "QUJD".to_string(),
+            None,
+            &hotwords,
+        );
 
         assert!(body.get("keyterms").is_none());
     }

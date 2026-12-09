@@ -54,7 +54,13 @@ export function foldHotwordDelivery(delivery: HotwordDelivery): FoldedHotwordDel
 // These model allowlists mirror the Rust request gates.
 const MODEL_GATED_HOTWORD_MODELS: Record<string, readonly string[]> = {
   openai_transcribe: ['gpt-transcribe'],
-  openrouter_transcribe: ['openai/gpt-transcribe', 'deepgram/nova-3'],
+  openrouter_transcribe: [
+    'openai/gpt-transcribe',
+    'deepgram/nova-3',
+    'x-ai/grok-stt-2.0',
+    'nvidia/nemotron-3.5-transcribe',
+    'google/gemini-3.5-transcribe',
+  ],
 }
 
 export function hotwordDeliveryForModel(

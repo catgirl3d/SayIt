@@ -103,11 +103,12 @@ const GEMINI_TRANSCRIPTION_MODELS = ['gemini-3.5-transcribe'] as const
 // OpenRouter API slugs do not reliably match their display names.
 const OPENROUTER_TRANSCRIPTION_MODELS = [
   'openai/gpt-transcribe',
-  'qwen/qwen3-asr-flash-2026-02-10',
   'qwen/qwen3-asr-1.7b',
   'qwen/qwen3-asr-0.6b',
+  'qwen/qwen-audio-3.1-asr-flash',
   'microsoft/mai-transcribe-2',
   'google/chirp-3',
+  'google/gemini-3.5-transcribe',
   'microsoft/mai-transcribe-1.5',
   'openai/gpt-4o-transcribe',
   'openai/gpt-4o-mini-transcribe',
@@ -116,12 +117,13 @@ const OPENROUTER_TRANSCRIPTION_MODELS = [
   'openai/whisper-1',
   'deepgram/nova-3',
   'meta/muse-voice-transcribe-1.0',
-  'x-ai/grok-stt-1.0',
+  'x-ai/grok-stt-2.0',
   'mistralai/voxtral-mini-transcribe',
   'mistralai/voxtral-small-24b-2507-stt',
   'mistralai/voxtral-mini-3b-2507',
   'nvidia/parakeet-tdt-0.6b-v3',
   'nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b',
+  'nvidia/nemotron-3.5-transcribe',
   'fish-audio/transcribe-1',
 ] as const
 
