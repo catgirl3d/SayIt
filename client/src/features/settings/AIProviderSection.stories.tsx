@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
+import { t } from '@/i18n'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import AIProviderSection from './AIProviderSection'
 import type { AiProfile } from '@/services/settings/aiProviderCatalog'
@@ -50,6 +51,35 @@ const openRouterProfile = {
   apiUrl: 'https://openrouter.ai/api/v1',
   apiKey: 'sk-or-v1-storybook',
   model: 'google/gemma-4-26b-a4b-it:free',
+} satisfies AiProfile
+
+const groqProfile = {
+  id: 'ai-storybook-groq',
+  provider: 'groq',
+  apiUrl: 'https://api.groq.com/openai/v1',
+  apiKey: 'storybook-placeholder',
+  model: 'openai/gpt-oss-120b',
+  reasoningEffort: 'low',
+  check: {
+    ok: true,
+    at: Date.now() - 10 * 60 * 1000,
+    latencyMs: 220,
+  },
+} satisfies AiProfile
+
+const truncatedReplyProfile = {
+  id: 'ai-storybook-groq-truncated',
+  provider: 'groq',
+  apiUrl: 'https://api.groq.com/openai/v1',
+  apiKey: 'storybook-placeholder',
+  model: 'openai/gpt-oss-120b',
+  reasoningEffort: 'medium',
+  check: {
+    ok: false,
+    at: Date.now() - 5 * 60 * 1000,
+    code: 'truncated_completion',
+    reason: t('err.provider.truncatedCompletion'),
+  },
 } satisfies AiProfile
 
 const settingsFor = (nextProfiles: AiProfile[], activeId: string, workMode: string, serverAiSource: string) => ({
@@ -304,6 +334,64 @@ export const CompatibleServiceReasoning: Story = {
     await userEvent.click(effort)
     await userEvent.click(await body.findByRole('button', { name: 'minimal' }))
     await expect(effort).toHaveTextContent('minimal')
+  },
+}
+
+export const ReasoningLevelRejected: Story = {
+  parameters: {
+    tauri: {
+      settings: settingsFor([groqProfile], groqProfile.id, 'cloud_api', 'managed'),
+      commands: {
+        test_ai_connection: () => ({
+          ok: false,
+          message: 'sayit_error:connect_failed:API returned 400 [http=400]: reasoning_effort must be one of low, medium, or high',
+          elapsed_ms: 0,
+        }),
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const testButton = await canvas.findByLabelText(t('ai.testAria', { title: groqProfile.model }))
+    testButton.focus()
+    await userEvent.click(testButton)
+
+    const message = t('err.provider.reasoningEffortInvalid', { levels: 'low, medium, high' })
+    const notice = await canvas.findByText(message)
+    await expect(notice).toBeVisible()
+    // The dedicated message replaces the generic "isn't working" wrapper.
+    await expect(canvas.queryByText(t('ai.msg.modelFailed', {
+      model: groqProfile.model,
+      message,
+    }))).toBeNull()
+
+    // A rejected level is a configuration error, so the card stays red.
+    const chip = canvas.getByText(t('ai.status.unavailable'))
+    await expect(chip.className).toContain('text-destructive-strong')
+  },
+}
+
+export const TruncatedReplyWarning: Story = {
+  parameters: {
+    tauri: {
+      settings: settingsFor([truncatedReplyProfile], truncatedReplyProfile.id, 'cloud_api', 'managed'),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const body = bodyOf(canvasElement)
+    const canvas = within(canvasElement)
+
+    const chip = await canvas.findByText(t('ai.status.truncated'))
+    await expect(chip).toBeVisible()
+    await expect(chip.className).toContain('bg-warning/10')
+    await expect(chip.className).toContain('text-warning-strong')
+    // The connection is alive; the card must not claim the provider is unreachable.
+    await expect(canvas.queryByText(t('ai.status.unavailable'))).toBeNull()
+
+    // The short chip keeps the full explanation in its tooltip.
+    await userEvent.hover(chip.parentElement as HTMLElement)
+    const hint = await body.findByText((content) => content.includes(t('ai.status.verdictTruncated')))
+    await expect(hint).toBeVisible()
   },
 }
 

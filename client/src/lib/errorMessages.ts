@@ -9,6 +9,7 @@
  */
 
 import { t, type TranslationKey } from '@/i18n'
+import { REASONING_EFFORT_OPTIONS } from '@/services/settings/aiProviderCatalog'
 
 export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'retry' | 'none'
 
@@ -29,6 +30,9 @@ export type FriendlyErrorCode =
   | 'provider_rate_limit'
   | 'provider_no_model'
   | 'provider_model_list_unavailable'
+  | 'provider_reasoning_effort_invalid'
+  | 'truncated_completion'
+  | 'empty_completion'
   | 'deepgram_keyterm_retry_failed'
   | 'download_network'
   | 'download_busy'
@@ -133,6 +137,8 @@ const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
   'provider_rate_limit',
   'provider_no_model',
   'provider_model_list_unavailable',
+  'truncated_completion',
+  'empty_completion',
   'deepgram_keyterm_retry_failed',
   'download_network',
   'download_busy',
@@ -181,6 +187,29 @@ function extractHttpStatus(text: string): number | null {
   if (!match) return null
   const code = Number(match[1])
   return code >= 100 && code <= 599 ? code : null
+}
+
+/**
+ * A 400 that names `reasoning_effort` is a rejected tuning value, not a broken endpoint.
+ *
+ * The native side classifies a generic HTTP 400 as `connect_failed`, so this heuristic must
+ * also run for that fallback code; explicit semantic codes still win. The provider examples
+ * are `API returned 400 ...` (connection test) and `API returned error 400 ...` (cleanup).
+ */
+function isReasoningEffortBadRequest(text: string): boolean {
+  if (!/reasoning[_\s-]?effort/i.test(text)) return false
+  if (extractHttpStatus(text) === 400) return true
+  return /\bapi\s+returned(?:\s+error)?\s*400\b/i.test(text)
+}
+
+/** Levels listed after the provider's "must be one of" / "valid values" marker. */
+function extractReasoningLevels(text: string): string[] {
+  const marker = /must be one of|one of|valid values|supported/i.exec(text)
+  if (!marker) return []
+  const tail = text.slice(marker.index + marker[0].length)
+  return REASONING_EFFORT_OPTIONS.filter((level) =>
+    new RegExp(`\\b${level}\\b`, 'i').test(tail)
+  )
 }
 
 function isNetworkFailure(text: string): boolean {
@@ -261,6 +290,43 @@ export function describeProviderError(error: unknown): FriendlyError {
 
   const taggedServerFailure = describeTaggedServerError(stableCode, text)
   if (taggedServerFailure) return taggedServerFailure
+
+  // The probe reached the provider and got a 200; these are not transport or credential
+  // failures, so the dedicated codes must win over any HTTP-looking text in the detail.
+  if (stableCode === 'truncated_completion') {
+    return {
+      code: 'truncated_completion',
+      message: t('err.provider.truncatedCompletion'),
+      detail: text,
+      action: 'none',
+    }
+  }
+  if (stableCode === 'empty_completion') {
+    return {
+      code: 'empty_completion',
+      message: t('err.provider.emptyCompletion'),
+      detail: text,
+      action: 'retry',
+    }
+  }
+
+  // A configuration error, not a transport failure: the provider answered and explained
+  // which levels it accepts. Only the generic fallback (or no code) may be reclassified;
+  // an explicit semantic code from the native side stays authoritative.
+  if (
+    (stableCode === null || stableCode === 'connect_failed') &&
+    isReasoningEffortBadRequest(text)
+  ) {
+    const levels = extractReasoningLevels(text)
+    return {
+      code: 'provider_reasoning_effort_invalid',
+      message: levels.length > 0
+        ? t('err.provider.reasoningEffortInvalid', { levels: levels.join(', ') })
+        : t('err.provider.reasoningEffortInvalidGeneric'),
+      detail: text,
+      action: 'none',
+    }
+  }
 
   if (stableCode === 'provider_insufficient_balance') {
     return {

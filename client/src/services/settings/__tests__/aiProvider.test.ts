@@ -324,6 +324,34 @@ describe('parseProfiles', () => {
     expect(parseProfiles([{ ...profile(), check: 'ok' }])[0].check).toBeUndefined()
   })
 
+  it('preserves a stable check code and drops a non-string one', () => {
+    const coded = parseProfiles([profile({
+      check: { ok: false, at: 1000, reason: 'cut off', code: 'truncated_completion' },
+    })])[0].check
+    expect(coded).toEqual({
+      ok: false,
+      at: 1000,
+      latencyMs: undefined,
+      reason: 'cut off',
+      code: 'truncated_completion',
+    })
+
+    const noCode = parseProfiles([profile({
+      check: { ok: false, at: 1000, reason: 'old record' },
+    })])[0].check
+    expect(noCode?.code).toBeUndefined()
+
+    const junkCode = parseProfiles([{
+      id: 'junk-code',
+      provider: 'deepseek',
+      apiUrl: '',
+      apiKey: '',
+      model: '',
+      check: { ok: false, at: 1000, reason: 'junk', code: 42 },
+    }])[0].check
+    expect(junkCode?.code).toBeUndefined()
+  })
+
   it('更早版本平铺的 latencyMs 升级成"测通过"的结论（老版本只有测通才写这个数）', () => {
     const upgraded = parseProfiles([{ ...profile(), check: undefined, latencyMs: 1200 }])[0].check
     expect(upgraded).toEqual({ ok: true, latencyMs: 1200 })
@@ -983,5 +1011,24 @@ describe('OpenAI request tuning', () => {
     const blank = parseProfiles([profile({ provider: 'openai' })])[0]
     expect(blank.reasoningEffort).toBeUndefined()
     expect(blank.serviceTier).toBeUndefined()
+  })
+})
+
+describe('Groq reasoning level', () => {
+  it('offers the provider union and sends a selected level', () => {
+    expect(reasoningEffortOptions('groq')).toEqual(['none', 'low', 'medium', 'high', 'xhigh'])
+    expect(buildAiProviderConfig({
+      provider: 'groq',
+      apiUrl: 'https://api.groq.com/openai/v1',
+      apiKey: 'gsk-test',
+      model: 'openai/gpt-oss-120b',
+      reasoningEffort: 'low',
+    })).toEqual({
+      provider: 'groq',
+      api_url: 'https://api.groq.com/openai/v1',
+      api_key: 'gsk-test',
+      model: 'openai/gpt-oss-120b',
+      extra: { reasoning_effort: 'low' },
+    })
   })
 })
