@@ -110,6 +110,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       'Groq Whisper',
       'OpenAI',
       'OpenRouter',
+      'Soniox',
     ])
     expect(labelsOf(t('asrProvider.groupChina'))).toEqual([
       'Doubao ASR',
@@ -313,6 +314,31 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(elevenlabs).not.toHaveProperty('needsWorkspaceId')
     expect(elevenlabs).not.toHaveProperty('customEndpoint')
     expect(ASR_PLATFORMS.elevenlabs.consoleUrl).toBe('https://elevenlabs.io/app/settings/api-keys')
+  })
+
+  it('lists Soniox as a global batch provider with one fixed async model', () => {
+    expect(findAsrProvider('soniox')).toMatchObject({
+      platform: 'soniox',
+      model: 'stt-async-v6',
+      availability: 'global',
+    })
+    expect(findAsrProvider('soniox')?.streaming).toBeUndefined()
+    expect(ASR_PLATFORMS.soniox.consoleUrl).toContain('console.soniox.com')
+  })
+
+  it('round-trips a Soniox profile and sends only the selected language hint', () => {
+    const [soniox] = parseAsrProfiles([{ id: 'soniox-a', provider: 'soniox', apiKey: 'soniox-key' }])
+
+    expect(soniox).toMatchObject({
+      id: 'soniox-a', model: 'stt-async-v6', apiKey: 'soniox-key',
+    })
+    expect(buildAsrProviderConfig(soniox, 'uk')).toEqual({
+      provider: 'soniox',
+      api_key: 'soniox-key',
+      app_id: '',
+      extra: { language: 'uk' },
+    })
+    expect(buildAsrProviderConfig(soniox, 'auto').extra).toBeUndefined()
   })
 
   it('round-trips a Deepgram profile and sends the selected language with the model', () => {

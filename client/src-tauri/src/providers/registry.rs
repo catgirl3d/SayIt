@@ -4,7 +4,7 @@ use super::types::*;
 use super::{
     ai_ollama, ai_openai_compat, asr_deepgram, asr_deepgram_flux, asr_doubao, asr_doubao_stream,
     asr_elevenlabs, asr_gemini, asr_groq, asr_mimo, asr_openai_compat, asr_openrouter, asr_qwen,
-    asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime,
+    asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime, asr_soniox,
 };
 use crate::error_protocol;
 use tauri::Emitter;
@@ -271,6 +271,9 @@ pub(crate) async fn dispatch_cloud_transcribe(
             asr_openrouter::transcribe(audio_b64, sample_rate, config, hotwords, request_timeout)
                 .await
         }
+        "soniox" => {
+            asr_soniox::transcribe(audio_b64, sample_rate, config, hotwords, request_timeout).await
+        }
         "openai_compat" => {
             asr_openai_compat::transcribe(audio_b64, sample_rate, config, hotwords, request_timeout)
                 .await
@@ -300,6 +303,7 @@ pub async fn test_asr_connection(config: AsrProviderConfig) -> Result<TestResult
         "elevenlabs" => Ok(asr_elevenlabs::test_connection(&config).await),
         "gemini_live" => Ok(asr_gemini::test_connection(&config).await),
         "openrouter_transcribe" => Ok(asr_openrouter::test_connection(&config).await),
+        "soniox" => Ok(asr_soniox::test_connection(&config).await),
         "openai_compat" => Ok(asr_openai_compat::test_connection(&config).await),
         "deepgram" => Ok(asr_deepgram::test_connection(&config).await),
         "deepgram_flux" => Ok(asr_deepgram_flux::test_connection(&config).await),
@@ -464,6 +468,7 @@ mod tests {
                 "elevenlabs",
                 "ElevenLabs transcription is missing the API Key",
             ),
+            ("soniox", "Soniox ASR is missing the API Key"),
             ("deepgram", "Deepgram ASR is missing the API Key"),
         ] {
             let error = cloud_transcribe(CloudTranscribeRequest {
@@ -600,6 +605,7 @@ mod tests {
                 "elevenlabs",
                 "ElevenLabs transcription is missing the API Key",
             ),
+            ("soniox", "Soniox ASR is missing the API Key"),
             ("deepgram", "Deepgram ASR is missing the API Key"),
             ("qwen_realtime", "Qwen realtime ASR is missing the API Key"),
         ] {

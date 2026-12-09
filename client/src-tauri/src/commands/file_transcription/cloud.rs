@@ -45,6 +45,7 @@ const CLOUD_NON_RETRYABLE_ERROR_CODES: &[&str] = &[
     "provider_forbidden",
     "provider_no_model",
     "provider_insufficient_balance",
+    "provider_invalid_audio",
     "provider_timeout",
 ];
 

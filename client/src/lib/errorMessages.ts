@@ -26,6 +26,7 @@ export type FriendlyErrorCode =
   | 'provider_unreachable'
   | 'provider_bad_key'
   | 'provider_insufficient_balance'
+  | 'provider_invalid_audio'
   | 'provider_forbidden'
   | 'provider_rate_limit'
   | 'provider_no_model'
@@ -133,6 +134,7 @@ const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
   'provider_unreachable',
   'provider_bad_key',
   'provider_insufficient_balance',
+  'provider_invalid_audio',
   'provider_forbidden',
   'provider_rate_limit',
   'provider_no_model',
@@ -332,6 +334,14 @@ export function describeProviderError(error: unknown): FriendlyError {
     return {
       code: 'provider_insufficient_balance',
       message: t('err.provider.insufficientBalance'),
+      detail: text,
+      action: 'none',
+    }
+  }
+  if (stableCode === 'provider_invalid_audio') {
+    return {
+      code: 'provider_invalid_audio',
+      message: t('err.provider.invalidAudio'),
       detail: text,
       action: 'none',
     }

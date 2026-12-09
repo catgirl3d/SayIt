@@ -86,6 +86,23 @@ const configuredProfiles = [
     workspaceId: '',
     omniPrompt: '',
   },
+  {
+    id: 'asr-storybook-soniox',
+    provider: 'soniox',
+    model: 'stt-async-v6',
+    apiKey: 'storybook-placeholder',
+    appId: '',
+    console: 'new',
+    otherKey: '',
+    workspaceId: '',
+    omniPrompt: '',
+    check: {
+      ok: true,
+      at: Date.now() - 15 * 60 * 1000,
+      latencyMs: 780,
+      audioSec: 3.2,
+    },
+  },
 ] satisfies AsrProfile[]
 
 const emptyLegacyAsrSettings = {
@@ -105,6 +122,7 @@ const emptyLegacyAsrSettings = {
   'cloudAsr.gemini.apiKey': '',
   'cloudAsr.openrouter.apiKey': '',
   'cloudAsr.deepgram.apiKey': '',
+  'cloudAsr.soniox.apiKey': '',
   'cloudAsr.custom.apiKey': '',
 }
 
@@ -194,6 +212,25 @@ export const NewServiceProviderGroups: Story = {
     await userEvent.click(within(dialog).getByRole('button', { name: /^ElevenLabs Scribe/ }))
     await userEvent.click(body.getByRole('button', { name: /^OpenAI · / }))
     await expect(within(dialog).getByRole('button', { name: /^OpenAI · / })).toBeVisible()
+  },
+}
+
+export const SonioxKeyOnlyProvider: Story = {
+  args: { speechLanguage: 'uk' },
+  parameters: {
+    tauri: {
+      settings: settingsFor(configuredProfiles, 'asr-storybook-soniox'),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByRole('button', { name: 'Edit Soniox' }))
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog')
+
+    const keyLabel = dialog.querySelector('label[for="asr-api-key"]')
+    await expect(keyLabel?.textContent).toContain('API Key')
+    expect(dialog.querySelector('#asr-app-id')).toBeNull()
+    expect(within(dialog).queryByText('Console version')).toBeNull()
   },
 }
 
