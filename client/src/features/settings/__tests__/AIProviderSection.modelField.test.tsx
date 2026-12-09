@@ -38,7 +38,7 @@ const catalog = {
   ],
 }
 
-const saved: AiProfile = { ...blankProfile('deepseek'), id: 'p-saved', apiKey: 'sk-test' }
+const saved: AiProfile = { ...blankProfile('deepseek'), id: 'p-saved', apiKey: 'sk-test', model: 'deepseek-v4-flash' }
 
 beforeEach(() => {
   storeMocks.getSetting.mockReset()
@@ -267,7 +267,7 @@ describe('AIProviderSection model field: an existing card', () => {
 })
 
 describe('AIProviderSection model field: recommended models', () => {
-  const openrouter: AiProfile = { ...blankProfile('openrouter'), id: 'p-or', apiKey: 'sk-or-test' }
+  const openrouter: AiProfile = { ...blankProfile('openrouter'), id: 'p-or', apiKey: 'sk-or-test', model: 'deepseek/deepseek-v4.1-flash' }
   const recommended = ['deepseek/deepseek-v4.1-flash-1017', 'anthropic/claude-haiku-5.5']
   const pick = (id: string) => screen.getByRole('button', { name: id })
 

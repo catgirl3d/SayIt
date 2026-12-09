@@ -43,12 +43,14 @@ const openrouter: AiProfile = {
   ...blankProfile('openrouter'),
   id: 'p-openrouter',
   apiKey: 'sk-or-v1-test',
+  model: 'deepseek/deepseek-v4.1-flash',
 }
 
 const deepseek: AiProfile = {
   ...blankProfile('deepseek'),
   id: 'p-deepseek',
   apiKey: 'sk-test',
+  model: 'deepseek-v4-flash',
 }
 
 async function openEditor(profile: AiProfile, urlLabel: string): Promise<HTMLInputElement> {
@@ -212,6 +214,7 @@ describe('AIProviderSection optional API URL', () => {
 const ollama: AiProfile = {
   ...blankProfile('ollama'),
   id: 'p-ollama',
+  model: 'qwen2.5:7b',
 }
 
 // The editor warning is the product behavior these cases pin down: Feedback renders a warning

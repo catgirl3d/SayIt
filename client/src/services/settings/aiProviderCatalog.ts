@@ -4,13 +4,10 @@
 // and all of it is pure logic, which is worth locking down with tests. The component only handles rendering and side effects.
 
 /**
- * Provider catalog: the single source of truth.
+ * Provider catalog: the single source of truth for provider metadata and pure settings logic.
  *
- * Default URLs and candidate models used to live in three separate tables (DEFAULT_URLS / DEFAULT_MODELS / DEFAULT_MODEL_LISTS),
- * declared inside the component function body. As a result, the same provider drifted between its example text and its defaults:
- * Qwen's example wrote `qwen-plus` while the value actually seeded was `qwen3.6-flash`,
- * MiMo's example wrote `mimo-v2.5-pro` while the default selection was `mimo-v2.5`.
- * Merging everything into one table means examples are derived directly from defaultModels[0], so this drift can no longer happen.
+ * The component only handles rendering and side effects; provider presets, validation, migration,
+ * and switching behavior stay here so they cannot drift apart.
  */
 import { getLocale, t } from '@/i18n'
 
@@ -43,15 +40,9 @@ export interface AiProvider {
    */
   urlOptional?: boolean
   /**
-   * Example model ids for this provider. The first one is the placeholder of the editor's model
-   * field and the seed of blankProfile(); a new editor draft does not select it (see newDraftProfile),
-   * so an outdated id here costs a stale hint, never a saved card.
-   */
-  defaultModels: string[]
-  /**
-   * Models the editor offers as one-click picks, in the order given. Unlike `defaultModels` this is a
-   * deliberate recommendation, set only by presets whose catalog we curate (model ids are provider
-   * specific, so a list is never shared between presets).
+   * Models the editor offers as one-click picks, in the order given. This is a deliberate
+   * recommendation, set only by presets whose catalog we curate (model ids are provider specific,
+   * so a list is never shared between presets).
    */
   recommendedModels?: string[]
   /** No API key required (currently only local Ollama) */
@@ -68,7 +59,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     label: 'DeepSeek',
     region: 'china',
     defaultUrl: 'https://api.deepseek.com',
-    defaultModels: ['deepseek-v4-flash'],
     consoleUrl: 'https://platform.deepseek.com/api_keys',
   },
   {
@@ -76,7 +66,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     get label() { return t('aiProvider.qwen') },
     region: 'china',
     defaultUrl: 'https://dashscope.aliyuncs.com/compatible-mode',
-    defaultModels: ['qwen3.6-flash', 'qwen-plus'],
     consoleUrl: 'https://bailian.console.aliyun.com',
   },
   {
@@ -84,7 +73,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     get label() { return t('aiProvider.doubao') },
     region: 'china',
     defaultUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    defaultModels: ['doubao-seed-2-0-lite-260215'],
     consoleUrl: 'https://console.volcengine.com/ark',
   },
   {
@@ -92,7 +80,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     get label() { return t('aiProvider.mimo') },
     region: 'china',
     defaultUrl: 'https://api.xiaomimimo.com/v1',
-    defaultModels: ['mimo-v2.5', 'mimo-v2.5-pro'],
   },
   {
     value: 'groq',
@@ -101,7 +88,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     region: 'global',
     // The last segment is already /v1, so normalize_base_url keeps it as-is and does not append a version segment.
     defaultUrl: 'https://api.groq.com/openai/v1',
-    defaultModels: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'llama-3.3-70b-versatile'],
     consoleUrl: 'https://console.groq.com/keys',
     // Free tier is generous enough to run cleanup daily, so the help marks it as the
     // recommended starting point for users who have no provider configured yet.
@@ -114,7 +100,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     region: 'global',
     // Rust appends /chat/completions: -> https://opencode.ai/zen/go/v1/chat/completions
     defaultUrl: 'https://opencode.ai/zen/go/v1',
-    defaultModels: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k2.6'],
     consoleUrl: 'https://opencode.ai/auth',
   },
   {
@@ -127,7 +112,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     // The only provider that accepts a blank URL: the field starts prefilled, and
     // clearing it means "use the official endpoint" instead of blocking the save.
     urlOptional: true,
-    defaultModels: ['deepseek/deepseek-v4.1-flash'],
     recommendedModels: ['deepseek/deepseek-v4.1-flash-1017', 'anthropic/claude-haiku-5.5'],
     consoleUrl: 'https://openrouter.ai/settings/keys',
   },
@@ -136,7 +120,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     get label() { return t('aiProvider.openaiCompat') },
     region: 'local_custom',
     defaultUrl: 'https://api.openai.com',
-    defaultModels: ['gpt-4o-mini'],
   },
   {
     value: 'openai',
@@ -146,7 +129,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     label: 'OpenAI',
     region: 'global',
     defaultUrl: 'https://api.openai.com',
-    defaultModels: ['gpt-4o-mini', 'gpt-5-mini'],
     consoleUrl: 'https://platform.openai.com/api-keys',
   },
   {
@@ -154,7 +136,6 @@ export const AI_PROVIDERS: AiProvider[] = [
     get label() { return t('aiProvider.ollama') },
     region: 'local_custom',
     defaultUrl: 'http://127.0.0.1:11434',
-    defaultModels: ['qwen2.5:7b'],
     keyless: true,
   },
 ]
@@ -407,7 +388,7 @@ export function blankProfile(providerValue = preferredAiProviderValue()): AiProf
     provider: meta.value,
     apiUrl: meta.defaultUrl,
     apiKey: '',
-    model: meta.defaultModels[0] ?? '',
+    model: '',
   }
 }
 
@@ -620,13 +601,12 @@ export function resolveActiveProfile(profiles: AiProfile[], activeId: string): A
  *
  * It deliberately never looks like a copy of an existing card: URL and key always come from the
  * selected provider's own defaults, never from a saved profile. The model starts empty: a seeded
- * name would be saved next to whatever the user picks and goes stale as providers retire models,
- * so `defaultModels` only supplies the placeholder example. Several models can be entered in one
- * new draft; each becomes its own card sharing the URL and key.
+ * name would be saved next to whatever the user picks and go stale as providers retire models.
+ * Several models can be entered in one new draft; each becomes its own card sharing the URL and key.
  */
 export function newDraftProfile(profiles: AiProfile[], activeId: string): AiProfile {
   const active = resolveActiveProfile(profiles, activeId)
-  return { ...blankProfile(active?.provider), model: '' }
+  return blankProfile(active?.provider)
 }
 
 /**
@@ -693,9 +673,8 @@ export interface ProviderSwitchResult {
  * (when editing) and the provider's most recent saved profile, so values auto-filled by an earlier
  * switch also count: A -> B -> A must not leave B's key on A while the reuse hint disappears.
  *
- * Model names left over from the provider's own preset (its examples and its recommendations) are
- * dropped, not swapped for the target's preset: a model id of one provider is meaningless on another,
- * and no preset is seeded any more.
+ * Model ids are kept across a provider switch. A model is provider-specific, so the user must correct
+ * it if it does not exist on the target provider.
  *
  * The selected reasoning level follows the target provider's offered set: a value it rejects is
  * dropped, so the switch cannot leave an invisible invalid level behind.
@@ -714,13 +693,11 @@ export function applyProviderSwitch(
   const urlSeeded = seeds.some((s) => draft.apiUrl.trim() === s.apiUrl.trim())
   const keySeeded = seeds.some((s) => draft.apiKey === s.apiKey)
   const urlBoilerplate = draft.apiUrl.trim() === '' || draft.apiUrl.trim() === from.defaultUrl || urlSeeded
-  const modelsBoilerplate = models.length === 0
-    || models.every((m) => from.defaultModels.includes(m) || from.recommendedModels?.includes(m))
   return {
     provider: nextProvider,
     apiUrl: urlBoilerplate ? previous?.apiUrl || to.defaultUrl : draft.apiUrl,
     apiKey: draft.apiKey.trim() === '' || keySeeded ? previous?.apiKey ?? '' : draft.apiKey,
-    models: modelsBoilerplate ? [] : models,
+    models,
     reasoningEffort: normalizeReasoningEffort(nextProvider, draft.reasoningEffort),
   }
 }
