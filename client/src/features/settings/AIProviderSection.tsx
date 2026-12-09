@@ -105,6 +105,21 @@ interface TestOutcome {
   reply: string
   message: string
   detail?: string
+  /** Stable outcome code from describeProviderError, persisted for status rendering. */
+  code?: string
+}
+
+/** A 200 response whose visible answer was unusable, not a transport or credential failure. */
+function isIncompleteReplyCode(code: string | undefined): boolean {
+  return code === 'truncated_completion' || code === 'empty_completion'
+}
+
+/** Failure wording and tone: incomplete replies are a warning, everything else stays red. */
+function failureNotice(model: string, outcome: TestOutcome): { tone: FeedbackTone; message: string } {
+  if (isIncompleteReplyCode(outcome.code)) {
+    return { tone: 'warning', message: t('ai.msg.checkFailed', { model, message: outcome.message }) }
+  }
+  return { tone: 'error', message: t('ai.msg.modelFailed', { model, message: outcome.message }) }
 }
 
 /** Baseline snapshot for determining dirty state: model list is included, check outcome is excluded */
@@ -123,7 +138,12 @@ function draftSnapshot(draft: AiProfile, models: string[]): string {
 function outcomeToCheck(outcome: TestOutcome): AiProfileCheck {
   return outcome.ok
     ? { ok: true, at: Date.now(), latencyMs: outcome.elapsedMs }
-    : { ok: false, at: Date.now(), reason: outcome.message }
+    : {
+        ok: false,
+        at: Date.now(),
+        reason: outcome.message,
+        ...(outcome.code ? { code: outcome.code } : {}),
+      }
 }
 
 interface CardStatus {
@@ -202,6 +222,21 @@ function describeStatus(profile: AiProfile, checking: boolean): CardStatus {
   const staleNote = fresh ? '' : t('ai.status.staleNote')
 
   if (!check.ok) {
+    // The provider answered but produced no usable text: that is a different failure from
+    // an unreachable endpoint or a rejected key, and calling it "not working" hides the
+    // fact that the connection itself is alive. Older records without a code keep the
+    // red verdict they had before.
+    if (isIncompleteReplyCode(check.code)) {
+      const truncated = check.code === 'truncated_completion'
+      const text = t(truncated ? 'ai.status.truncated' : 'ai.status.empty')
+      const verdict = t(truncated ? 'ai.status.verdictTruncated' : 'ai.status.verdictEmpty')
+      return {
+        text,
+        tone: fresh ? 'warning' : 'neutral',
+        spoken: text,
+        hint: [when(verdict), check.reason, staleNote].filter(Boolean).join(' · '),
+      }
+    }
     return {
       text: t('ai.status.unavailable'),
       tone: fresh ? 'danger' : 'neutral',
@@ -587,10 +622,24 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
         return { ok: true, elapsedMs: result.elapsed_ms, reply: extractTestReply(result.detail), message: '' }
       }
       const friendly = describeProviderError(result.message)
-      return { ok: false, elapsedMs: 0, reply: '', message: friendly.message, detail: friendly.detail }
+      return {
+        ok: false,
+        elapsedMs: 0,
+        reply: '',
+        message: friendly.message,
+        detail: friendly.detail,
+        code: friendly.code,
+      }
     } catch (err) {
       const friendly = describeProviderError(err)
-      return { ok: false, elapsedMs: 0, reply: '', message: friendly.message, detail: friendly.detail }
+      return {
+        ok: false,
+        elapsedMs: 0,
+        reply: '',
+        message: friendly.message,
+        detail: friendly.detail,
+        code: friendly.code,
+      }
     }
   }
 
@@ -642,9 +691,8 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       })
     } else {
       setNotice({
-        tone: 'error',
+        ...failureNotice(testModel, outcome),
         scope: 'editor',
-        message: t('ai.msg.modelFailed', { model: testModel, message: outcome.message }),
         detail: outcome.detail,
       })
     }
@@ -772,9 +820,8 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
         })
       } else {
         setNotice({
-          tone: 'error',
+          ...failureNotice(profile.model, outcome),
           scope,
-          message: t('ai.msg.modelFailed', { model: profile.model, message: outcome.message }),
           detail: outcome.detail,
         })
       }
@@ -809,7 +856,9 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       }
       : {
         ok: false,
-        line: t('ai.msg.batchLineFail', { model: item.model, message: result.message }),
+        line: isIncompleteReplyCode(result.code)
+          ? t('ai.msg.checkFailed', { model: item.model, message: result.message })
+          : t('ai.msg.batchLineFail', { model: item.model, message: result.message }),
       })
 
     setNotice({

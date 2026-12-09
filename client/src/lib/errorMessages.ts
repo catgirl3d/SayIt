@@ -29,6 +29,9 @@ export type FriendlyErrorCode =
   | 'provider_rate_limit'
   | 'provider_no_model'
   | 'provider_model_list_unavailable'
+  | 'provider_reasoning_effort_invalid'
+  | 'truncated_completion'
+  | 'empty_completion'
   | 'deepgram_keyterm_retry_failed'
   | 'download_network'
   | 'download_busy'
@@ -133,6 +136,8 @@ const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
   'provider_rate_limit',
   'provider_no_model',
   'provider_model_list_unavailable',
+  'truncated_completion',
+  'empty_completion',
   'deepgram_keyterm_retry_failed',
   'download_network',
   'download_busy',
@@ -262,6 +267,24 @@ export function describeProviderError(error: unknown): FriendlyError {
   const taggedServerFailure = describeTaggedServerError(stableCode, text)
   if (taggedServerFailure) return taggedServerFailure
 
+  // The probe reached the provider and got a 200; these are not transport or credential
+  // failures, so the dedicated codes must win over any HTTP-looking text in the detail.
+  if (stableCode === 'truncated_completion') {
+    return {
+      code: 'truncated_completion',
+      message: t('err.provider.truncatedCompletion'),
+      detail: text,
+      action: 'none',
+    }
+  }
+  if (stableCode === 'empty_completion') {
+    return {
+      code: 'empty_completion',
+      message: t('err.provider.emptyCompletion'),
+      detail: text,
+      action: 'retry',
+    }
+  }
   if (stableCode === 'provider_insufficient_balance') {
     return {
       code: 'provider_insufficient_balance',

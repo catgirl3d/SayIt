@@ -253,6 +253,11 @@ export interface AiProfileCheck {
   latencyMs?: number
   /** One-sentence reason for a failure (already normalized by describeProviderError) */
   reason?: string
+  /**
+   * Stable failure code from describeProviderError, when the check produced one. Optional:
+   * records written before stable codes existed only carry the reason text.
+   */
+  code?: string
 }
 
 export interface AiProfile {
@@ -597,11 +602,13 @@ function parseCheck(
     const source = raw as Record<string, unknown>
     if (typeof source.ok === 'boolean') {
       const reason = typeof source.reason === 'string' ? source.reason.trim() : ''
+      const code = typeof source.code === 'string' ? source.code.trim() : ''
       return {
         ok: source.ok,
         at: finite(source.at),
         latencyMs: finite(source.latencyMs),
         reason: reason || undefined,
+        ...(code ? { code } : {}),
       }
     }
   }

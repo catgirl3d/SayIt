@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
@@ -60,6 +60,37 @@ const profile = {
 const saveFailure = new Error('disk full')
 const activationFailureText = t('ai.msg.activationFailed', { message: t('err.connectFailed') })
 const deleteFailureText = t('ai.msg.deleteFailed', { message: t('err.connectFailed') })
+
+const groqProfile = (over: Partial<AiProfile> = {}): AiProfile => ({
+  ...blankProfile('groq'),
+  id: 'p-groq',
+  model: 'openai/gpt-oss-120b',
+  apiKey: 'gsk-test',
+  reasoningEffort: 'low',
+  ...over,
+})
+
+function setupGroqChecks(): void {
+  storeMocks.getSetting.mockReset()
+  storeMocks.setSetting.mockReset()
+  profileStoreMocks.loadAiProfiles.mockReset()
+  profileStoreMocks.saveAiProfiles.mockReset()
+  coreMocks.invoke.mockReset()
+  storeMocks.getSetting.mockImplementation(async (key: string) =>
+    key === 'workMode' ? 'local' : 'managed',
+  )
+  profileStoreMocks.saveAiProfiles.mockResolvedValue(undefined)
+  coreMocks.invoke.mockImplementation(async (command: string) => command === 'test_ai_connection'
+    ? { ok: true, message: '', elapsed_ms: 120 }
+    : undefined)
+}
+
+async function openEdit(profile: AiProfile): Promise<HTMLElement> {
+  profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+  render(<AIProviderSection />)
+  fireEvent.click(await screen.findByLabelText(t('ai.editAria', { title: profile.model })))
+  return screen.findByRole('dialog', { name: t('ai.editorEdit') })
+}
 
 describe('AIProviderSection persistence failures', () => {
   beforeEach(() => {
@@ -404,6 +435,49 @@ describe('AIProviderSection batch test summary', () => {
     )).toEqual([okProfile.model, failProfile.model])
   })
 
+  it('words an incomplete reply as a check failure in the batch detail', async () => {
+    coreMocks.invoke.mockImplementation(async (command: string, payload: { config: { model: string } }) => {
+      if (command !== 'test_ai_connection') return undefined
+      if (payload.config.model === okProfile.model) {
+        return { ok: true, message: '', elapsed_ms: 120 }
+      }
+      return {
+        ok: false,
+        message: 'sayit_error:truncated_completion:Connection works, but the model was cut off',
+        elapsed_ms: 0,
+      }
+    })
+    render(<AIProviderSection />)
+
+    fireEvent.click(await screen.findByRole('button', { name: t('ai.testAll') }))
+
+    const expectedMessage = t('ai.msg.batchDone', {
+      parts: [
+        t('ai.msg.batchOk', { count: 1 }),
+        t('ai.msg.batchFail', { count: 1 }),
+        t('ai.msg.batchSkipped', { count: 1 }),
+      ].join(t('asr.listSeparator')),
+    })
+    const expectedDetail = [
+      t('ai.msg.batchLineOk', { model: okProfile.model, latency: formatLatency(120) }),
+      t('ai.msg.checkFailed', {
+        model: failProfile.model,
+        message: t('err.provider.truncatedCompletion'),
+      }),
+      '',
+      t('ai.msg.batchNote'),
+    ].join('\n')
+    const oldLine = t('ai.msg.batchLineFail', {
+      model: failProfile.model,
+      message: t('err.provider.truncatedCompletion'),
+    })
+
+    const messageNode = await screen.findByText(expectedMessage)
+    expect(messageNode.nextElementSibling?.textContent).toBe(expectedDetail)
+    expect(messageNode.nextElementSibling?.textContent).not.toContain(oldLine)
+    expect(messageNode.closest('[role="status"]')?.className).toContain('bg-warning/5')
+  })
+
   it('summarizes one working profile without the concurrent note', async () => {
     profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [okProfile], activeId: okProfile.id })
     coreMocks.invoke.mockResolvedValue({ ok: true, message: '', elapsed_ms: 120 })
@@ -457,6 +531,100 @@ describe('AIProviderSection batch test summary', () => {
   })
 })
 
+describe('AIProviderSection incomplete-reply and reasoning checks', () => {
+  beforeEach(setupGroqChecks)
+
+  it('shows an incomplete-reply editor notice as a warning, not "isn\'t working"', async () => {
+    coreMocks.invoke.mockResolvedValue({
+      ok: false,
+      message: 'sayit_error:truncated_completion:Connection works, but the model was cut off',
+      elapsed_ms: 45,
+    })
+    const profile = groqProfile()
+    const dialog = await openEdit(profile)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+
+    const expected = t('ai.msg.checkFailed', {
+      model: profile.model,
+      message: t('err.provider.truncatedCompletion'),
+    })
+    const message = await within(dialog).findByText(expected)
+    const feedback = message.closest('[role="status"]') as HTMLElement | null
+    expect(feedback).toBeTruthy()
+    expect(feedback?.className).toContain('bg-warning/5')
+    expect(within(dialog).queryByText(t('ai.msg.modelFailed', {
+      model: profile.model,
+      message: t('err.provider.truncatedCompletion'),
+    }))).toBeNull()
+  })
+
+  it('persists a truncated reply as a warning check instead of a connection failure', async () => {
+    coreMocks.invoke.mockResolvedValue({
+      ok: false,
+      message: 'sayit_error:truncated_completion:Connection works, but the model was cut off',
+      elapsed_ms: 45,
+    })
+    const profile = groqProfile()
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+    render(<AIProviderSection />)
+
+    fireEvent.click(await screen.findByLabelText(t('ai.testAria', { title: profile.model })))
+
+    const chip = await screen.findByText(t('ai.status.truncated'))
+    expect(chip.textContent).toBe(t('ai.status.truncated'))
+    expect(chip.className).toContain('bg-warning/10')
+    expect(chip.className).toContain('text-warning-strong')
+    expect(screen.queryByText(t('ai.status.unavailable'))).toBeNull()
+    expect(screen.queryByText(t('err.connectFailed'))).toBeNull()
+
+    fireEvent.mouseEnter(chip.parentElement as HTMLElement)
+    const hint = await screen.findByText((content) => content.includes(t('ai.status.verdictTruncated')))
+    expect(hint.textContent).toContain(t('ai.status.verdictTruncated'))
+
+    const notice = t('ai.msg.checkFailed', {
+      model: profile.model,
+      message: t('err.provider.truncatedCompletion'),
+    })
+    const noticeNode = await screen.findByText(notice)
+    expect(noticeNode.closest('[role="status"]')?.className).toContain('bg-warning/5')
+    expect(screen.queryByText(t('ai.msg.modelFailed', {
+      model: profile.model,
+      message: t('err.provider.truncatedCompletion'),
+    }))).toBeNull()
+
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+    const write = profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[] }
+    expect(write.profiles[0].check).toMatchObject({
+      ok: false,
+      code: 'truncated_completion',
+      reason: t('err.provider.truncatedCompletion'),
+    })
+  })
+
+  it('renders a persisted empty reply as a warning instead of an unavailable card', async () => {
+    const profile = groqProfile({
+      check: {
+        ok: false,
+        at: Date.now(),
+        code: 'empty_completion',
+        reason: t('err.provider.emptyCompletion'),
+      },
+    })
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+    render(<AIProviderSection />)
+
+    const chip = await screen.findByText(t('ai.status.empty'))
+    expect(chip.textContent).toBe(t('ai.status.empty'))
+    expect(chip.className).toContain('bg-warning/10')
+    expect(chip.className).toContain('text-warning-strong')
+    expect(screen.queryByText(t('ai.status.unavailable'))).toBeNull()
+
+    fireEvent.mouseEnter(chip.parentElement as HTMLElement)
+    const hint = await screen.findByText((content) => content.includes(t('ai.status.verdictEmpty')))
+    expect(hint.textContent).toContain(t('ai.status.verdictEmpty'))
+  })
+})
 describe('AIProviderSection status chip colors', () => {
   const completeProfile: AiProfile = {
     ...blankProfile('deepseek'),
@@ -513,6 +681,17 @@ describe('AIProviderSection status chip colors', () => {
     )
   })
 
+  it.each(['provider_unreachable', 'provider_bad_key'])(
+    'keeps a persisted %s failure red instead of the incomplete-reply warning',
+    async (code) => {
+      await expectChip(
+        { ...completeProfile, check: { ok: false, at: Date.now(), reason: 'boom', code } },
+        t('ai.status.unavailable'),
+        ['bg-destructive/10', 'text-destructive-strong'],
+      )
+    },
+  )
+
   it('shows a stale failure as neutral', async () => {
     await expectChip(
       { ...completeProfile, check: { ok: false, at: staleAt(), reason: 'boom' } },
@@ -520,6 +699,17 @@ describe('AIProviderSection status chip colors', () => {
       ['bg-muted', 'text-muted-foreground'],
     )
   })
+
+  it.each(['truncated_completion', 'empty_completion'])(
+    'shows a stale %s check as neutral, not warning',
+    async (code) => {
+      await expectChip(
+        { ...completeProfile, check: { ok: false, at: staleAt(), reason: 'stale', code } },
+        t(code === 'truncated_completion' ? 'ai.status.truncated' : 'ai.status.empty'),
+        ['bg-muted', 'text-muted-foreground'],
+      )
+    },
+  )
 
   it('shows a fresh successful check without latency as success', async () => {
     await expectChip(
