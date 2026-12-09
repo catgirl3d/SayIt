@@ -39,19 +39,18 @@ import {
 import { setLocale } from '@/i18n'
 
 /**
- * 这组断言守住「AI 服务」页最容易回归的几件事：
- * 1. 供应商清单是唯一真相 —— 每家都必须有默认地址和至少一个候选模型，
- *    否则选中它就会落到"两个空框 + 两个灰按钮 + 零说明"的死角。
- * 2. 格式校验只做几乎不会误报的判断 —— 对合法密钥报警的代价高于漏报。
- * 3. 服务列表的读取与启用项解析永不抛异常 —— 这个值会经过导入导出和手改数据库，
- *    一条脏数据不该让整页白屏，启用项失效也不该变成"什么都没启用"。
+ * These assertions protect the most regression-prone parts of the AI services page:
+ * 1. The provider catalog is the single source of truth, and every provider must have a default URL
+ *    so selecting one never creates an unusable configuration.
+ * 2. Format validation only performs checks that are unlikely to produce false positives; warning on
+ *    a valid key costs more than missing a warning.
+ * 3. Service-list parsing never throws; imported, exported, or manually edited data must not blank
+ *    the page, and an invalid active id must not become "nothing enabled".
  */
 describe('AI_PROVIDERS 清单', () => {
-  it('每家都有默认地址和至少一个候选模型', () => {
+  it('every provider has a default URL', () => {
     for (const p of AI_PROVIDERS) {
-      expect(p.defaultUrl, `${p.value} 缺默认地址`).toMatch(/^https?:\/\//)
-      expect(p.defaultModels.length, `${p.value} 缺候选模型`).toBeGreaterThan(0)
-      for (const m of p.defaultModels) expect(m.trim()).not.toBe('')
+      expect(p.defaultUrl, `${p.value} is missing a default URL`).toMatch(/^https?:\/\//)
     }
   })
 
@@ -66,15 +65,15 @@ describe('AI_PROVIDERS 清单', () => {
 })
 
 describe('OpenCode Go provider preset', () => {
-  it('uses the Go endpoint, default model, and no key format rule', () => {
+  it('uses the Go endpoint, starts with an empty model, and has no key format rule', () => {
     expect(findProvider('opencode_go').defaultUrl).toBe('https://opencode.ai/zen/go/v1')
-    expect(blankProfile('opencode_go')).toMatchObject({ provider: 'opencode_go', model: 'deepseek-v4.1-flash' })
+    expect(blankProfile('opencode_go')).toMatchObject({ provider: 'opencode_go', model: '' })
     expect(checkAiKeyFormat('opencode_go', 'anything')).toBe('')
   })
 })
 
 describe('OpenRouter provider preset', () => {
-  it('uses the official endpoint, the V4.1 Flash default, the console link, and an optional URL', () => {
+  it('uses the official endpoint, the console link, and an optional URL', () => {
     const openrouter = findProvider('openrouter')
     expect(openrouter.defaultUrl).toBe('https://openrouter.ai/api/v1')
     expect(openrouter.urlOptional).toBe(true)
@@ -82,7 +81,6 @@ describe('OpenRouter provider preset', () => {
     expect(blankProfile('openrouter')).toMatchObject({
       provider: 'openrouter',
       apiUrl: 'https://openrouter.ai/api/v1',
-      model: 'deepseek/deepseek-v4.1-flash',
     })
   })
 
@@ -418,7 +416,7 @@ describe('resolveActiveProfile', () => {
 })
 
 describe('newDraftProfile', () => {
-  it('starts without a model, whatever the provider seeds', () => {
+  it('starts without a model for any provider', () => {
     expect(newDraftProfile([], '').model).toBe('')
     expect(newDraftProfile([profile({ id: 'a', provider: 'groq' })], 'a')).toMatchObject({ provider: 'groq', model: '' })
   })
@@ -448,7 +446,7 @@ describe('applyProviderSwitch', () => {
       provider: 'deepseek',
       apiUrl: 'https://deepseek.example/v1',
       apiKey: 'sk-ds',
-      models: [],
+      models: ['qwen3.6-flash'],
     })
   })
 
@@ -487,17 +485,16 @@ describe('applyProviderSwitch', () => {
     expect(next.apiKey).toBe('')
   })
 
-  it('drops model names left over from the provider preset instead of seeding the target preset', () => {
+  it('keeps model names from the provider being left', () => {
     const qwen = profile({ id: 'q', provider: 'qwen', model: 'qwen3.6-flash' })
     const next = applyProviderSwitch(qwen, ['qwen3.6-flash', 'qwen-plus'], 'deepseek', [qwen])
-    expect(next.models).toEqual([])
-    expect(applyProviderSwitch(qwen, [], 'deepseek', [qwen]).models).toEqual([])
+    expect(next.models).toEqual(['qwen3.6-flash', 'qwen-plus'])
   })
 
-  it('drops a recommended model of the provider being left, like any other preset leftover', () => {
+  it('keeps a recommended model from the provider being left', () => {
     const draft = { ...blankProfile('openrouter'), apiUrl: '' }
     const next = applyProviderSwitch(draft, ['anthropic/claude-haiku-5.5'], 'groq', [])
-    expect(next.models).toEqual([])
+    expect(next.models).toEqual(['anthropic/claude-haiku-5.5'])
   })
 
   it('keeps a URL, key, and model names the user typed', () => {
@@ -508,11 +505,11 @@ describe('applyProviderSwitch', () => {
     expect(next.models).toEqual(['my-local-model'])
   })
 
-  it('seeds the target provider default when the optional URL was cleared', () => {
+  it('uses the target provider default URL when the optional URL was cleared', () => {
     const draft = { ...blankProfile('openrouter'), apiUrl: '' }
     const next = applyProviderSwitch(draft, ['deepseek/deepseek-v4.1-flash'], 'deepseek', [])
     expect(next.apiUrl).toBe(findProvider('deepseek').defaultUrl)
-    expect(next.models).toEqual([])
+    expect(next.models).toEqual(['deepseek/deepseek-v4.1-flash'])
   })
 
   it('switches into and out of OpenRouter without leaking a URL or key', () => {
@@ -530,7 +527,7 @@ describe('applyProviderSwitch', () => {
     )
     expect(back.apiUrl).toBe(findProvider('openrouter').defaultUrl)
     expect(back.apiKey).toBe('sk-or-test')
-    expect(back.models).toEqual([])
+    expect(back.models).toEqual(['deepseek/deepseek-v4.1-flash'])
   })
 
   it('normalizes the selected reasoning level to the target provider', () => {
@@ -741,9 +738,9 @@ describe('isChatModelId', () => {
     expect(isChatModelId('Whisper-Large-V3')).toBe(false)
   })
 
-  it('never hides a suggested default model of any provider', () => {
+  it('keeps every curated recommended model as a chat model', () => {
     for (const provider of AI_PROVIDERS) {
-      for (const model of provider.defaultModels) {
+      for (const model of provider.recommendedModels ?? []) {
         expect(isChatModelId(model), `${provider.value}: ${model}`).toBe(true)
       }
     }
@@ -751,11 +748,10 @@ describe('isChatModelId', () => {
 })
 
 describe('OpenAI provider preset', () => {
-  it('is a first-class provider: official endpoint, seed models, console link', () => {
+  it('is a first-class provider: official endpoint and console link', () => {
     const provider = findProvider('openai')
     expect(provider.value).toBe('openai')
     expect(provider.defaultUrl).toBe('https://api.openai.com')
-    expect(provider.defaultModels.length).toBeGreaterThan(0)
     expect(provider.consoleUrl).toBe('https://platform.openai.com/api-keys')
     expect(blankProfile('openai')).toMatchObject({ provider: 'openai' })
   })
