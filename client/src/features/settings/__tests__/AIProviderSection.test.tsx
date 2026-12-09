@@ -625,6 +625,36 @@ describe('AIProviderSection incomplete-reply and reasoning checks', () => {
     expect(hint.textContent).toContain(t('ai.status.verdictEmpty'))
   })
 })
+
+describe('AIProviderSection reasoning level rejection', () => {
+  beforeEach(setupGroqChecks)
+
+  it('shows a rejected reasoning level as a red configuration error, not "isn\'t working"', async () => {
+    coreMocks.invoke.mockResolvedValue({
+      ok: false,
+      message: 'sayit_error:connect_failed:API returned error 400 [http=400]: reasoning_effort must be one of low, medium, or high',
+      elapsed_ms: 0,
+    })
+    const profile = groqProfile()
+    const dialog = await openEdit(profile)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+
+    const expected = t('err.provider.reasoningEffortInvalid', {
+      levels: 'low, medium, high',
+    })
+    const message = await within(dialog).findByText(expected)
+    const feedback = message.closest('[role="alert"]') as HTMLElement | null
+    expect(feedback).toBeTruthy()
+    expect(feedback?.className).toContain('bg-destructive/5')
+    expect(within(dialog).queryByText(t('ai.msg.modelFailed', {
+      model: profile.model,
+      message: expected,
+    }))).toBeNull()
+    expect(within(dialog).queryByText(t('err.connectFailed'))).toBeNull()
+  })
+})
+
 describe('AIProviderSection status chip colors', () => {
   const completeProfile: AiProfile = {
     ...blankProfile('deepseek'),

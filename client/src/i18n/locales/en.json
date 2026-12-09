@@ -1160,6 +1160,8 @@
   "err.provider.modelListUnavailable": "This provider does not expose a model list at the expected endpoint. The chat endpoint may still work; enter the model ID manually.",
   "err.provider.truncatedCompletion": "The connection works, but the provider cut the answer off at the output token limit. Lower the reasoning level, shorten the prompt, or choose another model.",
   "err.provider.emptyCompletion": "The connection works, but the provider returned no visible answer. Try again, or choose another model or reasoning level.",
+  "err.provider.reasoningEffortInvalid": "The selected reasoning level isn't supported by this model. The provider accepts: {levels}. Choose one of them, or another model.",
+  "err.provider.reasoningEffortInvalidGeneric": "The selected reasoning level isn't supported by this model. Choose another level or model; the provider's error lists the valid ones.",
   "err.download.network": "The download stopped — couldn't reach the source. Try another download source, or download manually.",
   "err.download.noSpace": "Not enough disk space, so the model didn't finish writing. Free up space, or pick another drive under Model storage location.",
   "err.download.permission": "No write permission. Check whether the model directory is locked or protected.",

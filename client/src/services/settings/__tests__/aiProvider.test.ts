@@ -1017,3 +1017,22 @@ describe('OpenAI request tuning', () => {
     expect(blank.serviceTier).toBeUndefined()
   })
 })
+
+describe('Groq reasoning level', () => {
+  it('offers the provider union and sends a selected level', () => {
+    expect(reasoningEffortOptions('groq')).toEqual(['none', 'low', 'medium', 'high', 'xhigh'])
+    expect(buildAiProviderConfig({
+      provider: 'groq',
+      apiUrl: 'https://api.groq.com/openai/v1',
+      apiKey: 'gsk-test',
+      model: 'openai/gpt-oss-120b',
+      reasoningEffort: 'low',
+    })).toEqual({
+      provider: 'groq',
+      api_url: 'https://api.groq.com/openai/v1',
+      api_key: 'gsk-test',
+      model: 'openai/gpt-oss-120b',
+      extra: { reasoning_effort: 'low' },
+    })
+  })
+})

@@ -137,6 +137,33 @@ describe('describeProviderError', () => {
     // A record or provider without the stable code keeps the old fallback.
     expect(describeProviderError('Connection works, but the model was cut off').code).toBe('connect_failed')
   })
+
+  it('maps a 400 that rejects reasoning_effort to a dedicated configuration message', () => {
+    const withLevels = describeProviderError(
+      'sayit_error:connect_failed:API returned 400 [http=400]: reasoning_effort must be one of low, medium, or high',
+    )
+    expect(withLevels.code).toBe('provider_reasoning_effort_invalid')
+    expect(withLevels.message).toBe(
+      en['err.provider.reasoningEffortInvalid'].replace('{levels}', 'low, medium, high'),
+    )
+    expect(withLevels.message).toContain('low, medium, high')
+    expect(withLevels.action).toBe('none')
+    expect(withLevels.detail).toContain('reasoning_effort')
+
+    const generic = describeProviderError(
+      'sayit_error:connect_failed:API returned error 400: reasoning_effort is not supported by this model',
+    )
+    expect(generic.code).toBe('provider_reasoning_effort_invalid')
+    expect(generic.message).toBe(en['err.provider.reasoningEffortInvalidGeneric'])
+    expect(generic.action).toBe('none')
+
+    const unrelated = describeProviderError(
+      'sayit_error:connect_failed:API returned error 400: invalid request body',
+    )
+    expect(unrelated.code).toBe('connect_failed')
+    expect(unrelated.message).toBe(en['err.connectFailed'])
+  })
+
   it('keeps the legacy quota and busy text classification when the envelope is absent', () => {
     expect(describeProviderError(
       'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',

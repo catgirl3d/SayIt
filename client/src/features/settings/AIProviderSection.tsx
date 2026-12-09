@@ -119,6 +119,11 @@ function failureNotice(model: string, outcome: TestOutcome): { tone: FeedbackTon
   if (isIncompleteReplyCode(outcome.code)) {
     return { tone: 'warning', message: t('ai.msg.checkFailed', { model, message: outcome.message }) }
   }
+  // The connection worked; only the selected level was rejected. The dedicated message
+  // already explains that, so it must not be wrapped in "isn't working".
+  if (outcome.code === 'provider_reasoning_effort_invalid') {
+    return { tone: 'error', message: outcome.message }
+  }
   return { tone: 'error', message: t('ai.msg.modelFailed', { model, message: outcome.message }) }
 }
 
