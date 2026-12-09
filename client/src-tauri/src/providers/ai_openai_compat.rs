@@ -6,26 +6,31 @@ use super::line_stream::LineStep;
 use super::prompt::{DEFAULT_SYSTEM_PROMPT, wrap_user_text};
 use super::reasoning::strip_thinking;
 use super::types::{AiProviderConfig, AiResult, RemoteModelInfo, TestResult, TextContext};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const SCOPE: &str = "ai/openai-compat";
 
-/// Output budget for one cleanup request when the profile does not select a reasoning level.
-/// This is the historical budget, so untouched profiles keep the same request.
-const POLISH_DEFAULT_MAX_TOKENS: u64 = 1024;
+/// Output budget for one cleanup request, shared by every profile regardless of the selected
+/// reasoning level. Reasoning tokens are charged to the same budget on most providers, so 8K
+/// leaves room for a high-effort thought plus the cleaned text; a response that reaches it
+/// without a clean stop is still treated as truncated.
+const POLISH_MAX_TOKENS: u64 = 8192;
 
-/// Output budget when the profile selects a reasoning level. Reasoning tokens share this
-/// budget on most providers, so 8K leaves room for a high-effort thought plus the short
-/// cleaned text; a response that reaches it without a clean stop is still treated as truncated.
-const POLISH_REASONING_MAX_TOKENS: u64 = 8192;
+/// Connection-test budget, shared by every profile, using the same 8K ceiling as cleanup.
+/// It is large enough for gateways that enforce a minimum and for reasoning models whose
+/// hidden thinking is charged to the same output budget, so the visible "OK" reply still has
+/// room even when a model needs more than the previous 2K probe.
+const TEST_MAX_TOKENS: u64 = 8192;
 
-/// Connection-test budget for profiles without a selected reasoning level: large enough for
-/// gateways that enforce a minimum and for the short "OK" answer.
-const TEST_MAX_TOKENS: u64 = 64;
+/// Lower output-token budgets tried only after a provider explicitly rejects the requested
+/// cap as too large. Cleanup and the connection probe share the same ladder.
+const TOKEN_CAP_FALLBACKS: &[u64] = &[4096, 1024];
 
-/// Connection-test budget with reasoning enabled. Thinking tokens share the output budget, so
-/// the visible reply needs room beyond the small probe.
-const TEST_REASONING_MAX_TOKENS: u64 = 2048;
+/// Token budget fields used by OpenAI-compatible chat requests. A request must carry exactly
+/// one of them; the fallback rewrites whichever field the body already uses.
+const TOKEN_CAP_FIELDS: [&str; 2] = ["max_tokens", "max_completion_tokens"];
 
 /// 共享客户端（带 User-Agent，缺了会被 nginx/WAF 网关拦成 403，见 `http_client`）
 fn http() -> &'static reqwest::Client {
@@ -87,16 +92,6 @@ fn requested_reasoning_effort(config: &AiProviderConfig) -> Option<&str> {
 /// (see [`configure_request_tuning`]).
 fn reasoning_requested(config: &AiProviderConfig) -> bool {
     requested_reasoning_effort(config).is_some_and(|effort| !effort.eq_ignore_ascii_case("none"))
-}
-
-/// Output budget for a cleanup request: the larger budget is used only when the profile asks
-/// the model to reason, so profiles without a selected level keep the historical request.
-fn polish_max_tokens(config: &AiProviderConfig) -> u64 {
-    if reasoning_requested(config) {
-        POLISH_REASONING_MAX_TOKENS
-    } else {
-        POLISH_DEFAULT_MAX_TOKENS
-    }
 }
 
 /// Keep proofreading fast by turning provider-specific thinking off unless the profile
@@ -202,6 +197,220 @@ fn configure_request_tuning(body: &mut serde_json::Value, config: &AiProviderCon
     }
 }
 
+/// Accepted output-token cap per endpoint and model, learned from a rejected-cap response.
+/// Memory only: provider limits change with upgrades and account tiers.
+fn token_cap_memo() -> &'static Mutex<HashMap<String, u64>> {
+    static MEMO: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    MEMO.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn token_cap_key(endpoint: &str, model: &str) -> String {
+    format!("{endpoint}\n{model}")
+}
+
+fn initial_token_cap(endpoint: &str, model: &str, default_cap: u64) -> u64 {
+    token_cap_memo()
+        .lock()
+        .ok()
+        .and_then(|memo| memo.get(&token_cap_key(endpoint, model)).copied())
+        .unwrap_or(default_cap)
+}
+
+fn remember_token_cap(endpoint: &str, model: &str, cap: u64) {
+    if let Ok(mut memo) = token_cap_memo().lock() {
+        memo.insert(token_cap_key(endpoint, model), cap);
+    }
+}
+
+/// The token budget field already present in the request body, if any.
+fn token_cap_field(body: &serde_json::Value) -> Option<&'static str> {
+    TOKEN_CAP_FIELDS
+        .iter()
+        .copied()
+        .find(|field| body.get(*field).is_some())
+}
+
+fn token_cap(body: &serde_json::Value) -> Option<u64> {
+    token_cap_field(body).and_then(|field| body.get(field)?.as_u64())
+}
+
+/// Return a copy of the request with the token budget lowered to `cap`. Whichever token field
+/// the body already uses is rewritten and the other alias is removed, so a request can never
+/// carry both `max_tokens` and `max_completion_tokens`.
+fn with_token_cap(body: &serde_json::Value, cap: u64) -> serde_json::Value {
+    let mut body = body.clone();
+    if let Some(object) = body.as_object_mut() {
+        if let Some(field) = TOKEN_CAP_FIELDS
+            .iter()
+            .copied()
+            .find(|field| object.contains_key(*field))
+        {
+            for other in TOKEN_CAP_FIELDS {
+                if other != field {
+                    object.remove(other);
+                }
+            }
+            object.insert(field.to_string(), serde_json::json!(cap));
+        }
+    }
+    body
+}
+
+/// The first fallback cap below the one that was just rejected.
+fn next_lower_cap(current: u64, fallbacks: &[u64]) -> Option<u64> {
+    fallbacks.iter().copied().filter(|cap| *cap < current).max()
+}
+
+/// Whether an error body rejects the requested output token budget because it is too large.
+///
+/// Deliberately strict: the body must name a token field and carry a size or value complaint.
+/// Auth failures, missing models, and unrelated 400s must not trigger a retry, and a
+/// "parameter not supported" error belongs to the field-name migration, not the cap fallback.
+fn is_max_token_size_error(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains("max_tokens") && !lower.contains("max_completion_tokens") {
+        return false;
+    }
+    [
+        "too large",
+        "too many tokens",
+        "exceed",
+        "at most",
+        "less than or equal",
+        "maximum",
+        "max allowed",
+        "max value",
+        "out of range",
+        "invalid value",
+        "invalid max_tokens",
+        "invalid max_completion_tokens",
+        "max_tokens is invalid",
+        "max_completion_tokens is invalid",
+        "max_tokens: invalid",
+        "max_completion_tokens: invalid",
+        "not valid",
+        "must be <=",
+        "must be less than",
+        "must be between",
+        "range of max_tokens",
+        "range of max_completion_tokens",
+        "expected a value between",
+        "greater than the maximum",
+        "above the maximum",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// One request attempt that settled without a usable success response.
+enum ChatSendError {
+    /// Transport-level failure; the caller formats it for its own scope.
+    Send(reqwest::Error),
+    /// Non-success HTTP response with the body already read for token-cap detection.
+    Http {
+        status: reqwest::StatusCode,
+        summary: String,
+        body: String,
+    },
+}
+
+/// Format a settled send failure as the cleanup error string. Cleanup and the streamed
+/// cleanup share the same transport and HTTP failure messages.
+fn chat_send_failure(error: ChatSendError) -> String {
+    match error {
+        ChatSendError::Send(e) => diag::fail(
+            SCOPE,
+            "http_send",
+            format!("HTTP request failed: {}", describe_reqwest_error(&e)),
+        ),
+        ChatSendError::Http {
+            status,
+            summary,
+            body,
+        } => diag::fail(
+            SCOPE,
+            "http_status",
+            format!(
+                "API returned error {} [{}]: {}",
+                status,
+                summary,
+                diag::truncate(&body, 200)
+            ),
+        ),
+    }
+}
+
+/// A successful chat response and the output-token cap this request actually sent.
+struct ChatResponse {
+    response: reqwest::Response,
+    max_tokens: u64,
+}
+
+/// Send one chat/completions request, lowering the output budget only when the provider
+/// explicitly rejects the requested token cap as too large. The accepted cap is remembered per
+/// endpoint and model so later requests start there instead of repeating the rejection.
+async fn send_chat_with_token_fallback(
+    url: &str,
+    config: &AiProviderConfig,
+    body: &serde_json::Value,
+    fallback_caps: &[u64],
+    timeout: std::time::Duration,
+) -> Result<ChatResponse, ChatSendError> {
+    let mut cap = initial_token_cap(url, &config.model, token_cap(body).unwrap_or(0));
+    let mut adjusted = false;
+    loop {
+        let attempt_body = with_token_cap(body, cap);
+        let req = apply_provider_headers(
+            http().post(url).header("Content-Type", "application/json"),
+            config,
+            url,
+        );
+        let resp = req
+            .json(&attempt_body)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(ChatSendError::Send)?;
+
+        if resp.status().is_success() {
+            if adjusted {
+                remember_token_cap(url, &config.model, cap);
+            }
+            return Ok(ChatResponse {
+                response: resp,
+                max_tokens: cap,
+            });
+        }
+
+        let status = resp.status();
+        let summary = diag::http_summary(status, resp.headers());
+        let body_text = resp.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::BAD_REQUEST && is_max_token_size_error(&body_text) {
+            if let Some(next) = next_lower_cap(cap, fallback_caps) {
+                diag::log(
+                    SCOPE,
+                    "token_cap_rejected",
+                    &format!(
+                        "Provider rejected the output token budget; retrying status={} model={} from={} to={}",
+                        status.as_u16(),
+                        config.model,
+                        cap,
+                        next
+                    ),
+                );
+                cap = next;
+                adjusted = true;
+                continue;
+            }
+        }
+        return Err(ChatSendError::Http {
+            status,
+            summary,
+            body: body_text,
+        });
+    }
+}
+
 /// A response that hit the output cap without a clean stop is incomplete even when the
 /// provider omits `finish_reason` — some gateways return null on a length stop. The cap is
 /// the budget this request actually sent, not a global constant.
@@ -233,12 +442,11 @@ pub async fn polish(
 
     let sys_prompt = system_prompt.unwrap_or(DEFAULT_SYSTEM_PROMPT);
     let user_content = wrap_user_text(text, text_context);
-    let max_tokens = polish_max_tokens(config);
 
     let mut body = serde_json::json!({
         "model": config.model,
         "temperature": 0.2,
-        "max_tokens": max_tokens,
+        "max_tokens": POLISH_MAX_TOKENS,
         "messages": [
             { "role": "system", "content": sys_prompt },
             { "role": "user", "content": user_content },
@@ -262,41 +470,20 @@ pub async fn polish(
         ),
     );
 
-    let req = apply_provider_headers(
-        http().post(&url).header("Content-Type", "application/json"),
-        config,
+    let sent = send_chat_with_token_fallback(
         &url,
-    );
-    let resp = req
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(|e| {
-            diag::fail(
-                SCOPE,
-                "http_send",
-                format!("HTTP request failed: {}", describe_reqwest_error(&e)),
-            )
-        })?;
+        config,
+        &body,
+        TOKEN_CAP_FALLBACKS,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .map_err(chat_send_failure)?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
-    let http_summary = diag::http_summary(resp.status(), resp.headers());
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
-            SCOPE,
-            "http_status",
-            format!(
-                "API returned error {} [{}]: {}",
-                status,
-                http_summary,
-                diag::truncate(&body_text, 200)
-            ),
-        ));
-    }
+    let max_tokens = sent.max_tokens;
+    let http_summary = diag::http_summary(sent.response.status(), sent.response.headers());
+    let resp = sent.response;
 
     let (_, data) = super::connection::read_json_body(resp, SCOPE, &http_summary).await?;
 
@@ -358,12 +545,11 @@ pub async fn polish_stream(
     let url = chat_completion_url(&config.api_url);
     let sys_prompt = system_prompt.unwrap_or(DEFAULT_SYSTEM_PROMPT);
     let user_content = wrap_user_text(text, text_context);
-    let max_tokens = polish_max_tokens(config);
 
     let mut body = serde_json::json!({
         "model": config.model,
         "temperature": 0.2,
-        "max_tokens": max_tokens,
+        "max_tokens": POLISH_MAX_TOKENS,
         "stream": true,
         "messages": [
             { "role": "system", "content": sys_prompt },
@@ -387,40 +573,19 @@ pub async fn polish_stream(
         ),
     );
 
-    let req = apply_provider_headers(
-        http().post(&url).header("Content-Type", "application/json"),
-        config,
+    let sent = send_chat_with_token_fallback(
         &url,
-    );
-    let resp = req
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(|e| {
-            diag::fail(
-                SCOPE,
-                "http_send",
-                format!("HTTP request failed: {}", describe_reqwest_error(&e)),
-            )
-        })?;
+        config,
+        &body,
+        TOKEN_CAP_FALLBACKS,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .map_err(chat_send_failure)?;
 
-    let http_summary = diag::http_summary(resp.status(), resp.headers());
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
-            SCOPE,
-            "http_status",
-            format!(
-                "API returned error {} [{}]: {}",
-                status,
-                http_summary,
-                diag::truncate(&body_text, 200)
-            ),
-        ));
-    }
+    let max_tokens = sent.max_tokens;
+    let http_summary = diag::http_summary(sent.response.status(), sent.response.headers());
+    let resp = sent.response;
 
     let event_stream = resp
         .headers()
@@ -495,20 +660,16 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
     //      gateway returned HTTP 500 `integer_below_min_value ... Expected a value >= 16`
     //      for a value of 10, which looks like a broken service but is actually our cap
     //      being too low;
-    //   2) Reasoning models spend part of the output budget thinking first, so a tiny cap
-    //      leaves content empty and the test shows "connection successful, reply: (empty)",
-    //      which tests nothing.
-    // 64 covers both cases at a negligible cost; a profile with a reasoning level gets a
-    // larger budget so the visible answer is not lost to thinking tokens.
-    let max_tokens = if reasoning_requested(config) {
-        TEST_REASONING_MAX_TOKENS
-    } else {
-        TEST_MAX_TOKENS
-    };
+    //   2) Reasoning models spend part of the output budget thinking first (GPT-OSS always
+    //      reasons, even with no selected level), so a tiny cap leaves content empty or cut
+    //      off and the test shows "connection successful, reply: (empty)", which tests
+    //      nothing.
+    // One shared 8192 budget covers both cases for every profile, the same ceiling as
+    // cleanup; the selected reasoning level no longer changes the probe cap.
     let mut body = serde_json::json!({
         "model": config.model,
         "temperature": 0,
-        "max_tokens": max_tokens,
+        "max_tokens": TEST_MAX_TOKENS,
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
@@ -519,22 +680,20 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
 
     let start = Instant::now();
 
-    let req = apply_provider_headers(
-        http().post(&url).header("Content-Type", "application/json"),
-        config,
+    match send_chat_with_token_fallback(
         &url,
-    );
-    let result = req
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
-        .await;
-
-    let elapsed_ms = start.elapsed().as_millis() as u64;
-
-    match result {
-        Ok(resp) if resp.status().is_success() => {
-            let data: serde_json::Value = resp.json().await.unwrap_or_default();
+        config,
+        &body,
+        TOKEN_CAP_FALLBACKS,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    {
+        Ok(sent) => {
+            // The elapsed time must include reading the body: a slow completion is still
+            // connection latency, and the header-only measure understated it.
+            let data: serde_json::Value = sent.response.json().await.unwrap_or_default();
+            let elapsed_ms = start.elapsed().as_millis() as u64;
             let choice = data.get("choices").and_then(|c| c.get(0));
             let raw_reply = choice
                 .and_then(|c| c.get("message"))
@@ -583,10 +742,12 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
             }
             super::connection::success_result(elapsed_ms, detail)
         }
-        Ok(resp) => {
-            let status = resp.status();
-            let summary = diag::http_summary(status, resp.headers());
-            let body = resp.text().await.unwrap_or_default();
+        Err(ChatSendError::Http {
+            status,
+            summary,
+            body,
+        }) => {
+            let elapsed_ms = start.elapsed().as_millis() as u64;
             TestResult {
                 ok: false,
                 message: diag::fail(
@@ -603,16 +764,19 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
                 detail: format!("Model: {}\nRequest URL: {}", config.model, url),
             }
         }
-        Err(e) => TestResult {
-            ok: false,
-            message: diag::fail(
-                "ai/openai-compat-test",
-                "http_send",
-                format!("Connection failed: {}", describe_reqwest_error(&e)),
-            ),
-            elapsed_ms,
-            detail: format!("Model: {}\nRequest URL: {}", config.model, url),
-        },
+        Err(ChatSendError::Send(e)) => {
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            TestResult {
+                ok: false,
+                message: diag::fail(
+                    "ai/openai-compat-test",
+                    "http_send",
+                    format!("Connection failed: {}", describe_reqwest_error(&e)),
+                ),
+                elapsed_ms,
+                detail: format!("Model: {}\nRequest URL: {}", config.model, url),
+            }
+        }
     }
 }
 
@@ -1114,7 +1278,7 @@ mod tests {
     async fn streamed_fallback_rejects_truncated_json_completions() {
         for (label, finish_reason, completion_tokens) in [
             ("length", Some("length"), None),
-            ("null at cap", None, Some(POLISH_DEFAULT_MAX_TOKENS)),
+            ("null at cap", None, Some(POLISH_MAX_TOKENS)),
         ] {
             let mut response = serde_json::json!({
                 "choices": [{
@@ -1270,11 +1434,11 @@ mod tests {
         }
     }
 
-    /// Without a selected level every reasoning-capable provider keeps the historical 1024
+    /// Without a selected level every reasoning-capable provider gets the shared 8192 cleanup
     /// budget. DeepSeek and Qwen disable their native thinking toggle; the other providers
     /// receive no thinking field at all.
     #[tokio::test]
-    async fn no_reasoning_level_keeps_the_default_budget_and_disables_thinking() {
+    async fn no_reasoning_level_uses_the_shared_budget_and_disables_thinking() {
         let response_body = format!(
             r#"{{"choices":[{{"message":{{"content":"{}"}}}}]}}"#,
             RESPONSE_MARKER
@@ -1304,8 +1468,8 @@ mod tests {
                 String::from_utf8_lossy(&server.join().expect("loopback server completed"))
                     .to_string();
             assert!(
-                request.contains(r#""max_tokens":1024"#),
-                "{provider} default budget mismatch: {request}"
+                request.contains(r#""max_tokens":8192"#),
+                "{provider} cleanup budget mismatch: {request}"
             );
             assert!(
                 !request.contains(r#""reasoning_effort""#),
@@ -1334,9 +1498,10 @@ mod tests {
         }
     }
 
-    /// A selected level opts into the larger budget shared with reasoning tokens.
+    /// A selected level uses the same shared cleanup budget as an unset level; the level no
+    /// longer changes the cap.
     #[tokio::test]
-    async fn selected_reasoning_level_uses_the_larger_budget() {
+    async fn selected_reasoning_level_uses_the_shared_budget() {
         let response_body = format!(
             r#"{{"choices":[{{"message":{{"content":"{}"}}}}]}}"#,
             RESPONSE_MARKER
@@ -1418,10 +1583,10 @@ mod tests {
         );
     }
 
-    /// A non-reasoning probe keeps the small 64-token budget and still succeeds on a visible
-    /// reply.
+    /// A probe without a selected level sends the shared 8192-token budget and no reasoning
+    /// effort, so the provider default applies.
     #[tokio::test]
-    async fn connection_test_without_reasoning_uses_the_small_budget() {
+    async fn connection_test_without_reasoning_uses_the_probe_budget() {
         let (api_url, server) = super::super::http_client::test_support::spawn_response_server(
             200,
             r#"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#.to_string(),
@@ -1433,8 +1598,12 @@ mod tests {
         let request =
             String::from_utf8_lossy(&server.join().expect("loopback server completed")).to_string();
         assert!(
-            request.contains(r#""max_tokens":64"#),
-            "default probe budget missing: {request}"
+            request.contains(r#""max_tokens":8192"#),
+            "probe budget missing: {request}"
+        );
+        assert!(
+            !request.contains(r#""reasoning_effort""#),
+            "probe sent reasoning effort without a selected level: {request}"
         );
     }
 
@@ -1462,10 +1631,10 @@ mod tests {
         server.join().expect("loopback server completed");
     }
 
-    /// A reasoning profile gets the larger probe budget, and a reported length stop is a
-    /// failure even when the body contains text.
+    /// A reported length stop is a probe failure even when the body contains text, and a
+    /// selected level does not change the shared probe budget.
     #[tokio::test]
-    async fn connection_test_with_reasoning_rejects_a_length_stop_and_uses_the_larger_budget() {
+    async fn connection_test_with_reasoning_rejects_a_length_stop() {
         let response_body = format!(
             r#"{{"choices":[{{"message":{{"content":"{}"}},"finish_reason":"length"}}]}}"#,
             RESPONSE_MARKER
@@ -1494,9 +1663,424 @@ mod tests {
         let request =
             String::from_utf8_lossy(&server.join().expect("loopback server completed")).to_string();
         assert!(
-            request.contains(r#""max_tokens":2048"#),
-            "reasoning probe budget missing: {request}"
+            request.contains(r#""max_tokens":8192"#),
+            "probe budget missing: {request}"
         );
+        assert!(
+            request.contains(r#""reasoning_effort":"low""#),
+            "selected reasoning effort was not sent: {request}"
+        );
+    }
+
+    fn accept_within(
+        listener: &std::net::TcpListener,
+        timeout: std::time::Duration,
+    ) -> Option<std::net::TcpStream> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return Some(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Scripted loopback server for the token-cap fallback. It answers requests in order and
+    /// keeps every request it saw. When the client stops early (the expected no-retry case),
+    /// the remaining script is dropped and the collected requests are returned.
+    fn spawn_scripted_chat_server(
+        responses: Vec<(u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let Some(mut stream) = accept_within(&listener, Duration::from_secs(10)) else {
+                    break;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let request = super::super::http_client::test_support::read_request(&mut stream)
+                    .expect("scripted server reads a request");
+                requests.push(String::from_utf8_lossy(&request).to_string());
+                let response = format!(
+                    "HTTP/1.1 {} Scripted Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                stream
+                    .write_all(response.as_bytes())
+                    .expect("scripted server writes a response");
+            }
+            requests
+        });
+        (format!("http://{}/response", address), handle)
+    }
+
+    fn success_body() -> String {
+        format!(
+            r#"{{"choices":[{{"message":{{"content":"{}"}},"finish_reason":"stop"}}]}}"#,
+            RESPONSE_MARKER
+        )
+    }
+
+    fn assert_request_cap(request: &str, cap: u64) {
+        assert!(
+            request.contains(&format!(r#""max_tokens":{cap}"#)),
+            "expected max_tokens {cap}: {request}"
+        );
+    }
+
+    const TOKEN_SIZE_ERROR: &str = r#"{"error":{"message":"max_tokens must be less than or equal to 4096","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}"#;
+
+    /// A cleanup request lowers the output budget step by step (8192 -> 4096 -> 1024) only
+    /// when the provider explicitly rejects the cap as too large.
+    #[tokio::test]
+    async fn polish_lowers_the_token_cap_step_by_step_on_a_size_error() {
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (200, success_body()),
+        ]);
+
+        let result = polish(TEST_INPUT, &polish_config(&api_url), None, None)
+            .await
+            .expect("the third attempt fits the provider limit");
+        assert_eq!(result.text, RESPONSE_MARKER);
+
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        for (request, cap) in requests.iter().zip([8192, 4096, 1024]) {
+            assert_request_cap(request, cap);
+        }
+    }
+
+    /// The connection probe starts at the shared 8192 ceiling and follows the same
+    /// 8192 -> 4096 -> 1024 ladder as cleanup. The errors may name either token field alias.
+    #[tokio::test]
+    async fn connection_probe_follows_the_shared_token_cap_ladder() {
+        let error = r#"{"error":{"message":"max_completion_tokens must be at most 4096","type":"invalid_request_error","param":"max_completion_tokens"}}"#;
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (400, error.to_string()),
+            (
+                200,
+                r#"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#.to_string(),
+            ),
+        ]);
+
+        let result = test_connection(&polish_config(&api_url)).await;
+        assert!(result.ok, "connection test failed: {}", result.message);
+
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        for (request, cap) in requests.iter().zip([8192, 4096, 1024]) {
+            assert_request_cap(request, cap);
+        }
+    }
+
+    /// The cap that succeeded is remembered per endpoint and model, so the next cleanup on the
+    /// same endpoint starts there instead of repeating the rejected 8192 request.
+    #[tokio::test]
+    async fn accepted_token_cap_is_remembered_for_the_same_endpoint_and_model() {
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (200, success_body()),
+            (200, success_body()),
+        ]);
+        let config = polish_config(&api_url);
+
+        polish(TEST_INPUT, &config, None, None)
+            .await
+            .expect("the first cleanup settles on a lower cap");
+        polish(TEST_INPUT, &config, None, None)
+            .await
+            .expect("the second cleanup reuses the remembered cap");
+
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 4, "{requests:?}");
+        assert_request_cap(&requests[3], 1024);
+    }
+
+    /// The cap memo is scoped to one endpoint and model: a learned cap must not leak to
+    /// another endpoint or to another model on the same endpoint.
+    #[tokio::test]
+    async fn accepted_token_cap_is_isolated_by_endpoint_and_model() {
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (200, success_body()),
+            (200, success_body()),
+        ]);
+        let mut config_x = polish_config(&api_url);
+        config_x.model = "model-x".to_string();
+        let mut config_y = polish_config(&api_url);
+        config_y.model = "model-y".to_string();
+
+        polish(TEST_INPUT, &config_x, None, None)
+            .await
+            .expect("model x learns the lower cap");
+        polish(TEST_INPUT, &config_y, None, None)
+            .await
+            .expect("model y starts at the shared default cap");
+
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 4, "{requests:?}");
+        assert_request_cap(&requests[2], 1024);
+        assert_request_cap(&requests[3], 8192);
+
+        let (other_api_url, other_server) = spawn_scripted_chat_server(vec![(200, success_body())]);
+        let mut other_x = polish_config(&other_api_url);
+        other_x.model = "model-x".to_string();
+
+        polish(TEST_INPUT, &other_x, None, None)
+            .await
+            .expect("another endpoint starts at the shared default cap");
+
+        let other_requests = other_server.join().expect("scripted server completed");
+        assert_eq!(other_requests.len(), 1, "{other_requests:?}");
+        assert_request_cap(&other_requests[0], 8192);
+    }
+
+    fn truncated_json_body(completion_tokens: u64) -> String {
+        serde_json::json!({
+            "choices": [{
+                "message": { "content": RESPONSE_MARKER },
+                "finish_reason": null,
+            }],
+            "usage": { "completion_tokens": completion_tokens },
+        })
+        .to_string()
+    }
+
+    /// After a fallback the truncation check must use the cap this request actually sent, not
+    /// the original 8192: a null stop that used the 4096 fallback cap is truncated.
+    #[tokio::test]
+    async fn fallback_truncation_uses_the_intermediate_fallback_cap() {
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (200, truncated_json_body(4096)),
+        ]);
+
+        let error = polish(TEST_INPUT, &polish_config(&api_url), None, None)
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.starts_with("sayit_error:truncated_completion:"),
+            "{error}"
+        );
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_request_cap(&requests[0], 8192);
+        assert_request_cap(&requests[1], 4096);
+    }
+
+    /// The same check at the end of the ladder: the final request sends 1024 and a null stop
+    /// that used all 1024 tokens is truncated.
+    #[tokio::test]
+    async fn fallback_truncation_uses_the_actual_final_cap() {
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (200, truncated_json_body(1024)),
+        ]);
+
+        let error = polish(TEST_INPUT, &polish_config(&api_url), None, None)
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.starts_with("sayit_error:truncated_completion:"),
+            "{error}"
+        );
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        for (request, cap) in requests.iter().zip([8192, 4096, 1024]) {
+            assert_request_cap(request, cap);
+        }
+    }
+
+    /// The streamed caller accepts a plain JSON reply when the provider ignores `stream`; its
+    /// truncation check must also use the cap that the fallback settled on.
+    #[tokio::test]
+    async fn streamed_json_fallback_truncation_uses_the_actual_fallback_cap() {
+        let (api_url, server) = spawn_scripted_chat_server(vec![
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (400, TOKEN_SIZE_ERROR.to_string()),
+            (200, truncated_json_body(1024)),
+        ]);
+
+        let error = polish_stream(TEST_INPUT, &polish_config(&api_url), None, None, |_| {})
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.starts_with("sayit_error:truncated_completion:"),
+            "{error}"
+        );
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        for (request, cap) in requests.iter().zip([8192, 4096, 1024]) {
+            assert_request_cap(request, cap);
+        }
+    }
+
+    /// A failed streamed request reports the provider status and the body excerpt, using the
+    /// same mapping as the non-streamed cleanup.
+    #[tokio::test]
+    async fn streamed_polish_reports_the_provider_error_body() {
+        let error_body = r#"{"error":{"message":"stream-body-marker"}}"#;
+        let (api_url, server) = spawn_scripted_chat_server(vec![(400, error_body.to_string())]);
+
+        let error = polish_stream(TEST_INPUT, &polish_config(&api_url), None, None, |_| {})
+            .await
+            .unwrap_err();
+
+        assert!(error.contains("API returned error 400"), "{error}");
+        assert!(error.contains("stream-body-marker"), "{error}");
+        let requests = server.join().expect("scripted server completed");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+    }
+
+    /// Auth failures, missing models, rate limits, and unrelated 400s must not spend an extra
+    /// request on the fallback; a "parameter not supported" error is not a size error either.
+    #[tokio::test]
+    async fn auth_missing_model_and_unrelated_errors_are_not_retried() {
+        for (label, status, error_body) in [
+            ("401", 401, r#"{"error":{"message":"Invalid API key"}}"#),
+            ("403", 403, r#"{"error":{"message":"Access denied"}}"#),
+            (
+                "404",
+                404,
+                r#"{"error":{"message":"The model does not exist"}}"#,
+            ),
+            ("429", 429, r#"{"error":{"message":"Rate limit reached"}}"#),
+            (
+                "429 with a size-like body",
+                429,
+                r#"{"error":{"message":"max_tokens must be less than or equal to 4096"}}"#,
+            ),
+            (
+                "401 with a size-like body",
+                401,
+                r#"{"error":{"message":"max_tokens must be less than or equal to 4096"}}"#,
+            ),
+            (
+                "unrelated 400",
+                400,
+                r#"{"error":{"message":"Unsupported value: 'temperature'","param":"temperature"}}"#,
+            ),
+            (
+                "unsupported token parameter",
+                400,
+                r#"{"error":{"message":"max_tokens is not supported with this model","param":"max_tokens"}}"#,
+            ),
+        ] {
+            let (api_url, server) =
+                spawn_scripted_chat_server(vec![(status, error_body.to_string())]);
+
+            let error = polish(TEST_INPUT, &polish_config(&api_url), None, None)
+                .await
+                .unwrap_err();
+            // A wrongly retried request cannot reach the scripted response and surfaces as a
+            // transport failure instead of the provider status, so this also catches retries.
+            assert!(
+                error.contains(&format!("API returned error {status}")),
+                "{label}: {error}"
+            );
+
+            let requests = server.join().expect("scripted server completed");
+            assert_eq!(
+                requests.len(),
+                1,
+                "{label}: an unexpected extra request was sent: {requests:?}"
+            );
+        }
+    }
+
+    /// The token-size detector is strict: the field must be named together with a size or
+    /// value complaint.
+    #[test]
+    fn token_size_error_detection_requires_a_named_field_and_a_size_complaint() {
+        for body in [
+            r#"{"error":{"message":"max_tokens must be less than or equal to 4096"}}"#,
+            r#"{"error":{"message":"Invalid value for max_completion_tokens: maximum is 8192"}}"#,
+            r#"{"error":{"message":"max_tokens exceeds the model limit"}}"#,
+            r#"{"error":{"message":"max_completion_tokens must be at most 1024"}}"#,
+            "The parameter `max_tokens` specified in the request is not valid: expected a value between 1 and 4096, but got 8192",
+            "Range of max_tokens should be [1, 4096]",
+            "max_tokens must be <= 4096",
+        ] {
+            assert!(is_max_token_size_error(body), "{body}");
+        }
+        for body in [
+            r#"{"error":{"message":"Invalid API key"}}"#,
+            r#"{"error":{"message":"The model does not exist"}}"#,
+            r#"{"error":{"message":"Unsupported value: 'temperature'","param":"temperature"}}"#,
+            r#"{"error":{"message":"max_tokens is not supported with this model","param":"max_tokens"}}"#,
+        ] {
+            assert!(!is_max_token_size_error(body), "{body}");
+        }
+    }
+
+    /// The fallback rewrites whichever token-budget alias the body already carries and never
+    /// leaves both aliases in one request.
+    #[test]
+    fn token_cap_rewrite_keeps_exactly_one_token_field() {
+        let completion_alias = serde_json::json!({
+            "max_completion_tokens": 8192,
+            "messages": [],
+        });
+        let rewritten = with_token_cap(&completion_alias, 1024);
+        assert_eq!(rewritten["max_completion_tokens"], serde_json::json!(1024));
+        assert!(rewritten.get("max_tokens").is_none());
+
+        let both_aliases = serde_json::json!({
+            "max_tokens": 8192,
+            "max_completion_tokens": 8192,
+        });
+        let rewritten = with_token_cap(&both_aliases, 4096);
+        assert_eq!(rewritten["max_tokens"], serde_json::json!(4096));
+        assert!(rewritten.get("max_completion_tokens").is_none());
+    }
+
+    /// `elapsed_ms` must be measured after the response body is read, not after the headers:
+    /// a delayed body is part of the connection latency the user sees.
+    #[tokio::test]
+    async fn connection_probe_elapsed_includes_reading_the_response_body() {
+        let (api_url, server) =
+            super::super::http_client::test_support::spawn_response_server_with_delayed_body(
+                std::time::Duration::from_millis(300),
+                200,
+                r#"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#.to_string(),
+            );
+
+        let result = test_connection(&polish_config(&api_url)).await;
+
+        assert!(result.ok, "connection test failed: {}", result.message);
+        assert!(
+            result.elapsed_ms >= 250,
+            "elapsed_ms={} did not include the delayed body",
+            result.elapsed_ms
+        );
+        server.join().expect("loopback server completed");
     }
 
     async fn polish_response(response_body: &str, text: &str) -> Result<AiResult, String> {
@@ -1538,11 +2122,7 @@ mod tests {
     async fn truncated_completions_are_safe_failures() {
         for (label, finish_reason, completion_tokens) in [
             ("length", serde_json::json!("length"), 512),
-            (
-                "null at cap",
-                serde_json::json!(null),
-                POLISH_DEFAULT_MAX_TOKENS,
-            ),
+            ("null at cap", serde_json::json!(null), POLISH_MAX_TOKENS),
         ] {
             let response_body = serde_json::json!({
                 "choices": [{
@@ -1573,7 +2153,7 @@ mod tests {
                 "message": { "content": RESPONSE_MARKER },
                 "finish_reason": "stop",
             }],
-            "usage": { "completion_tokens": POLISH_DEFAULT_MAX_TOKENS },
+            "usage": { "completion_tokens": POLISH_MAX_TOKENS },
         })
         .to_string();
 

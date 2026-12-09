@@ -4,6 +4,13 @@ Release history and notable changes for SayIt.
 Sections are ordered by version, newest first.
 Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
+## v0.4.2 (unreleased)
+
+### Fixed
+#### AI Providers
+- Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
+- AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
+
 ## v0.4.1 — 2026-12-09
 
 ### Added
