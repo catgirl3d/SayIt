@@ -4,7 +4,7 @@ Release history and notable changes for SayIt.
 Sections are ordered by version, newest first.
 Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
-## v0.4.1 (unreleased)
+## v0.4.1 — 2026-12-09
 
 ### Added
 #### Desktop Client
@@ -18,17 +18,14 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### AI Providers
 - Reasoning effort is now selectable for the generic OpenAI-compatible preset, OpenRouter, Groq, DeepSeek, and Qwen, in addition to OpenAI and OpenCode Go. No reasoning effort is sent until a level is chosen, so an untouched generic preset behaves as before; DeepSeek and Qwen enable thinking for a selected level and keep it off when "none" is chosen.
 
-#### Self-hosted Server
-- Added an optional experimental ASR-only Cloudflare Worker server with deploy-time selection of Deepgram or Groq. The Worker accepts SayIt clients through a public client marker, rate-limits connections by IP, and strictly enforces a shared 240-minute daily budget. Older SayIt versions without the marker will stop connecting to the updated Worker, so update clients before deploying it. When its free daily quota is used up, the server is busy, or recognition on it is unavailable, the app says so instead of pointing to the provider's balance or a connection failure.
-
 ### Changed
 #### Desktop Client
 - With the ready chime on, the first dictation after SayIt starts no longer waits up to about a second before the overlay appears and recording begins: the chime's audio output is now prepared in the background shortly after launch.
 
 #### Hotwords
-- Dictionary terms now reach supported speech providers through their native vocabulary and keyword features: Gemini 3.5 Transcribe custom vocabulary, OpenAI `gpt-transcribe` keyword hints, and keyterms for supported OpenRouter models, instead of being added to an AI prompt.
-- Deepgram dictionary terms now respect both the provider's 100-term limit and 500-token limit, and the Dictionary support table lists both limits.
-- Groq Whisper now uses dictionary terms in a 224-token prompt hint that can improve spelling but does not guarantee it. Terms that do not fit are skipped.
+- Dictionary terms now reach supported speech providers through their native vocabulary and keyword features: Gemini 3.5 Transcribe custom vocabulary, OpenAI `gpt-transcribe` keyword hints, and keyterms for supported OpenRouter models, instead of relying on AI processing to correct them.
+- Deepgram dictionary terms are now capped at 100 terms, and the Dictionary blocks changes that would exceed the shared 500-token budget; its support table lists both limits.
+- Groq Whisper now sends dictionary terms in a prompt hint kept under Whisper's 224-token prompt limit; the hint can improve spelling but does not guarantee it, and terms that do not fit are skipped.
 
 ### Fixed
 #### Desktop Client
@@ -36,9 +33,11 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - The "Interface animations" switch now also turns off the fade-in of the overlay and the import-complete notice.
 - When a specific USB microphone is selected, or SayIt picks one instead of a virtual default input, and it is muted in Windows, the overlay now shows "Microphone is muted". The browser adds a hardware ID to such device names, so SayIt could not find the device and skipped the check.
 - The overlay no longer jumps up or to the side for a moment when the Live captions bubble or the microphone name appears, when recording stops, or when an error or recognized-text card replaces processing. The overlay window now keeps one size for the whole dictation.
+- Server announcements on Home are now shown only in Server mode, not in Local or Cloud API modes.
+- An existing Doubao profile now infers the correct console from its saved App ID during migration, so its key keeps working after the update.
 
 #### AI Providers
-- Custom AI cleanup and live subtitle translation now reject a response that the provider reports was cut off by the output token limit, instead of inserting or settling partial text. Reasoning tokens can consume the same output budget on providers that count them against it, so a truncated cleanup no longer replaces the raw recognition text: the truncation is reported and the original text is kept. Streamed live translation relies on the provider reporting the stop reason.
+- Custom AI cleanup and live subtitle translation now reject a response that the provider reports was cut off by the output token limit, instead of inserting or settling partial text. Reasoning tokens can consume the same output budget on providers that count them against it, so a truncated cleanup no longer replaces the raw recognition text: the truncation is reported and the original text is kept.
 
 #### Security
 - After an in-app update from an earlier version, SayIt no longer stops on its first start with an error about `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and `ignore-certificate-errors`. Earlier versions passed that switch on to the updated app; SayIt now recognizes this leftover and starts with certificate checks on. Any other value with that switch still stops SayIt with the error.

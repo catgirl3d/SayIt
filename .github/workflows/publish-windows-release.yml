@@ -242,7 +242,8 @@ jobs:
           # API/auth fails; only the explicit not-found message may mean "create fresh".
           $viewOutput = gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0) {
-            gh release delete "$env:TAG" --yes --cleanup-tag --repo "$env:GITHUB_REPOSITORY"
+            # The tag is deleted separately below; --cleanup-tag fails when it is already gone.
+            gh release delete "$env:TAG" --yes --repo "$env:GITHUB_REPOSITORY"
             if ($LASTEXITCODE -ne 0) {
               throw "Could not delete existing release '$env:TAG'"
             }
