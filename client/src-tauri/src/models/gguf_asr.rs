@@ -46,6 +46,9 @@ pub(crate) struct Loaded {
     /// model actually accepts. See `resolve_language`.
     languages: Vec<String>,
     session: Session,
+    /// Held for as long as the model is resident. Declared after `session` so the native
+    /// session is freed before the process affinity is restored.
+    _cpu_pin: InferenceCpuPin,
 }
 
 static CACHE: Mutex<Option<Loaded>> = Mutex::new(None);
@@ -222,6 +225,7 @@ static INIT: std::sync::Once = std::sync::Once::new();
 /// 用户可写目录，加速包也下到同一个目录，然后统一 init_backends(那个目录)。
 pub fn init_backends() {
     INIT.call_once(|| {
+        disable_gigaam_keep_warm();
         transcribe_cpp::init_logging();
         match transcribe_cpp::init_backends_default() {
             Ok(()) => log::info!("transcribe backends registered"),
@@ -318,6 +322,253 @@ pub fn process_memory_mb() -> u64 {
         0
     }
 }
+
+// Local inference CPU policy. Three settings work together, because each one alone was
+// measured to leave GigaAM v4 slow:
+//   1. one ggml worker per physical core (`inference_threads`);
+//   2. the process kept on one logical CPU per physical core while a model is resident
+//      (`InferenceCpuPin`);
+//   3. the GigaAM keep-warm spinner off (`disable_gigaam_keep_warm`).
+//
+// Why: ggml-cpu workers meet in a spin barrier after every graph node, so each step lasts as
+// long as its slowest worker. That matters for models that use the CPU pool during inference:
+// GigaAM v4 on Vulkan (its F32-precision RoPE matmuls fall back to the CPU, 19 splits per
+// encode), Parakeet's TDT decoder, and every model in CPU mode. transcribe.cpp defaults to
+// min(8, logical CPUs) workers, which counts hyper-threads. Models whose whole run stays on
+// the GPU (GigaAM v3, Canary) never touch the pool.
+//
+// Measured on a 4-core/8-thread CPU, GigaAM v4 on Vulkan:
+//   library defaults (8 workers, keep-warm on)   2.5 s of audio in 5-25 s
+//   4 workers                                    warmup (2 s of audio) in 4.7-11.6 s
+//   4 workers, keep-warm off                     2.6 s in 17 s, 5.2 s in 3.1 s
+//   4 workers, pinned, keep-warm on              10.6 s in 9.8 s
+//   4 workers, pinned, keep-warm off             3.6-6.1 s in 0.33-0.63 s, 8.9 s in 0.58 s
+// With all three: GigaAM v4 in CPU mode 5.8 s in 0.98 s and 9.2 s in 1.7 s (4.1 s in 4.6 s
+// with the defaults); Parakeet Ultra 7.8 s in 1.2 s (12 s for 2.9 s with the defaults);
+// GigaAM v3 8.5-9.7 s in 0.53-0.56 s (8.0 s in 3.7 s with the defaults), so turning the
+// keep-warm spinner off did not slow the fully GPU model down. Why workers that are free to
+// use every logical CPU stay slow (sibling hyper-threads, core parking, scheduler placement)
+// was not isolated.
+
+/// The same cap transcribe.cpp applies to its automatic thread count.
+const MAX_INFERENCE_THREADS: usize = 8;
+
+/// CPU threads for the session's ggml compute pool: one per physical core the process may
+/// run on, at most [`MAX_INFERENCE_THREADS`]. Returns 0 (the library default) when the
+/// topology cannot be read. See the CPU policy note above.
+fn inference_threads(topology: Option<&CpuTopology>) -> i32 {
+    topology
+        .map(|t| t.core_masks.len().clamp(1, MAX_INFERENCE_THREADS) as i32)
+        .unwrap_or(0)
+}
+
+/// Logical processors of the current processor group, grouped by physical core and limited
+/// to the process affinity mask.
+struct CpuTopology {
+    /// The process affinity mask the topology was read against.
+    process_mask: usize,
+    /// For each physical core with at least one allowed logical processor, the allowed ones.
+    core_masks: Vec<usize>,
+}
+
+impl CpuTopology {
+    /// The lowest allowed logical processor of every physical core.
+    fn one_per_core_mask(&self) -> usize {
+        self.core_masks
+            .iter()
+            .fold(0, |mask, core| mask | (core & core.wrapping_neg()))
+    }
+}
+
+/// Covers the current processor group only, like transcribe.cpp's own CPU count.
+#[cfg(windows)]
+fn read_cpu_topology() -> Option<CpuTopology> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformation, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+
+    let mut process_mask = 0usize;
+    let mut system_mask = 0usize;
+    if let Err(e) =
+        unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process_mask, &mut system_mask) }
+    {
+        log::warn!(
+            "GetProcessAffinityMask failed; using the library CPU defaults: {}",
+            e
+        );
+        return None;
+    }
+
+    // The sizing call is expected to fail with ERROR_INSUFFICIENT_BUFFER and report the length.
+    let mut len = 0u32;
+    match unsafe { GetLogicalProcessorInformation(None, &mut len) } {
+        Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {}
+        other => {
+            log::warn!(
+                "GetLogicalProcessorInformation sizing call returned {:?}; using the library CPU defaults",
+                other
+            );
+            return None;
+        }
+    }
+    let entry = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+    let mut info = vec![SYSTEM_LOGICAL_PROCESSOR_INFORMATION::default(); len as usize / entry];
+    if let Err(e) = unsafe { GetLogicalProcessorInformation(Some(info.as_mut_ptr()), &mut len) } {
+        log::warn!(
+            "GetLogicalProcessorInformation failed; using the library CPU defaults: {}",
+            e
+        );
+        return None;
+    }
+    info.truncate(len as usize / entry);
+
+    let core_masks: Vec<usize> = info
+        .iter()
+        .filter(|i| i.Relationship == RelationProcessorCore)
+        .map(|i| i.ProcessorMask & process_mask)
+        .filter(|mask| *mask != 0)
+        .collect();
+    (!core_masks.is_empty()).then_some(CpuTopology {
+        process_mask,
+        core_masks,
+    })
+}
+
+#[cfg(not(windows))]
+fn read_cpu_topology() -> Option<CpuTopology> {
+    None
+}
+
+/// Keeps the process on one logical CPU per physical core while a local model is resident,
+/// and restores the replaced affinity when dropped. See the CPU policy note above.
+///
+/// The mask is process-wide: the UI, audio capture, and child processes started meanwhile
+/// (ffmpeg for file transcription, the updater) run on the same CPUs. transcribe.cpp offers no
+/// way to pin only its own workers.
+struct InferenceCpuPin {
+    /// The affinity to restore; None when nothing was changed.
+    restore: Option<usize>,
+}
+
+impl InferenceCpuPin {
+    fn acquire(topology: Option<&CpuTopology>) -> Self {
+        Self {
+            restore: topology.and_then(pin_one_cpu_per_core),
+        }
+    }
+}
+
+impl Drop for InferenceCpuPin {
+    fn drop(&mut self) {
+        if let Some(mask) = self.restore.take() {
+            restore_process_affinity(mask);
+        }
+    }
+}
+
+/// Returns the replaced mask when the affinity changed.
+#[cfg(windows)]
+fn pin_one_cpu_per_core(topology: &CpuTopology) -> Option<usize> {
+    let mask = topology.one_per_core_mask();
+    if mask == topology.process_mask {
+        // No hyper-threaded siblings to drop.
+        return None;
+    }
+    match set_process_affinity(mask) {
+        Ok(()) => {
+            log::info!(
+                "Local ASR: process affinity {:#x} -> {:#x} (one logical CPU per physical core)",
+                topology.process_mask,
+                mask
+            );
+            Some(topology.process_mask)
+        }
+        Err(e) => {
+            log::warn!(
+                "Local ASR: could not set process affinity {:#x}, keeping {:#x}: {}",
+                mask,
+                topology.process_mask,
+                e
+            );
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn pin_one_cpu_per_core(_topology: &CpuTopology) -> Option<usize> {
+    None
+}
+
+#[cfg(windows)]
+fn restore_process_affinity(mask: usize) {
+    match set_process_affinity(mask) {
+        Ok(()) => log::info!("Local ASR: process affinity restored to {:#x}", mask),
+        Err(e) => log::warn!(
+            "Local ASR: could not restore process affinity {:#x}: {}",
+            mask,
+            e
+        ),
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_process_affinity(_mask: usize) {}
+
+#[cfg(windows)]
+fn set_process_affinity(mask: usize) -> windows::core::Result<()> {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessAffinityMask};
+    unsafe { SetProcessAffinityMask(GetCurrentProcess(), mask) }
+}
+
+/// transcribe.cpp's switch for the GigaAM keep-warm spinner (`arch/gigaam/model.cpp`).
+#[cfg(windows)]
+const GIGAAM_NO_KEEP_WARM: &std::ffi::CStr = c"TRANSCRIBE_GIGAAM_NO_KEEP_WARM";
+
+/// Turns off transcribe.cpp's GigaAM keep-warm spinner unless the environment already sets
+/// the switch (to any value, so `TRANSCRIBE_GIGAAM_NO_KEEP_WARM=0` keeps the spinner for A/B
+/// runs).
+///
+/// Upstream spins one host thread for the whole GPU encode so that macOS does not clock the
+/// calling core down; on Windows that thread takes a core GigaAM v4's CPU-side matmuls need.
+/// See the CPU policy note above.
+///
+/// transcribe.dll reads the switch with the CRT's getenv, which reads the CRT's own copy of
+/// the environment made at startup. `std::env::set_var` changes only the Win32 environment
+/// block, so the switch is set with `_putenv_s`, which updates both. sayit.exe and
+/// transcribe.dll both link the shared UCRT (ucrtbase.dll), so they share that copy. The
+/// switch is read on every encode, so setting it before the first model loads is enough.
+#[cfg(windows)]
+fn disable_gigaam_keep_warm() {
+    extern "C" {
+        fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
+    }
+
+    let name = GIGAAM_NO_KEEP_WARM.to_string_lossy();
+    if let Some(value) = std::env::var_os(&*name) {
+        log::info!(
+            "{}={:?} comes from the environment; leaving it",
+            name,
+            value
+        );
+        return;
+    }
+    let rc = unsafe { _putenv_s(GIGAAM_NO_KEEP_WARM.as_ptr(), c"1".as_ptr()) };
+    if rc == 0 {
+        log::info!("GigaAM keep-warm spinner disabled ({}=1)", name);
+    } else {
+        log::warn!(
+            "_putenv_s({}) failed with error {}; GigaAM keeps its keep-warm spinner",
+            name,
+            rc
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_gigaam_keep_warm() {}
 
 /// 列出已注册的计算设备，给诊断页 / 设置页用。
 pub fn describe_devices() -> Vec<GgufDevice> {
@@ -425,6 +676,13 @@ fn ensure_loaded_locked(
     log::info!("Loading GGUF ASR model: {} ({})", model_id, path.display());
     let start = Instant::now();
 
+    // See the CPU policy note at inference_threads(). The pin is taken before the model loads,
+    // as in the measured setup. The previous entry's pin was released by `*cache = None`
+    // above, so the topology is read against the unpinned mask. A failed load drops the pin.
+    let topology = read_cpu_topology();
+    let n_threads = inference_threads(topology.as_ref());
+    let cpu_pin = InferenceCpuPin::acquire(topology.as_ref());
+
     let options = ModelOptions {
         backend: resolve_backend(accelerator),
         device: None,
@@ -443,7 +701,10 @@ fn ensure_loaded_locked(
     let supports_itn = model.supports(Feature::Itn);
     let supports_pnc = model.supports(Feature::Pnc);
     let session = model
-        .session_with(&SessionOptions::default())
+        .session_with(&SessionOptions {
+            n_threads,
+            ..SessionOptions::default()
+        })
         .map_err(|e| format!("Failed to create session ({}): {}", model_id, e))?;
 
     let max_audio_ms = session
@@ -460,6 +721,7 @@ fn ensure_loaded_locked(
         supports_pnc,
         languages,
         session,
+        _cpu_pin: cpu_pin,
     };
     let load_ms = start.elapsed().as_millis();
 
@@ -468,13 +730,14 @@ fn ensure_loaded_locked(
     let warmup_ms = warmup(&mut entry);
 
     log::info!(
-        "GGUF ASR ready in {}ms (load {}ms + warmup {}ms): {} arch={} backend={} langs={} max_audio_ms={} itn={} pnc={}",
+        "GGUF ASR ready in {}ms (load {}ms + warmup {}ms): {} arch={} backend={} threads={} langs={} max_audio_ms={} itn={} pnc={}",
         start.elapsed().as_millis(),
         load_ms,
         warmup_ms,
         model_id,
         arch,
         entry.backend,
+        n_threads,
         n_langs,
         max_audio_ms,
         supports_itn,
