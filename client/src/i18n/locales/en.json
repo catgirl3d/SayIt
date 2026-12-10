@@ -478,8 +478,6 @@
   "workModeMigration.cloudApiHint": "Uses your own API key with a cloud recognition service.",
   "workModeMigration.ownServerHint": "Have your own SayIt server? Choose any mode, then enter its address in Settings → {section}.",
   "voiceEngine.subtitle": "Choose how speech is recognized, then configure that service.",
-  "voiceEngine.advanced": "Advanced",
-  "voiceEngine.advancedDesc": "Recognition language · Compute backend · Keeping the model loaded · Storage location",
   "aiService.subtitle": "Connect language models (DeepSeek, OpenAI, Ollama) and API keys for text processing. Click a card to make it active. Recognized text is sent to the service you choose.",
   "aiInstructions.subtitle": "AI fixes mistakes, removes filler words, and turns dictation into clean written text. Configure rules, presets, and shortcuts here. Models are set under AI Providers.",
   "aiInstructions.conflictPtt": "Same as the Push-to-talk shortcut. Pick another combination.",
