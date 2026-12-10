@@ -66,7 +66,6 @@ describe('buildModelFamilyGroups', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0].id).toBe('gigaam')
     expect(groups[0].title).toBe('GigaAM')
-    expect(groups[0].tagline).toBeTruthy()
     expect(groups[0].variants.map((variant) => variant.model.id)).toEqual([
       GIGAAM_V4,
       GIGAAM_V3,
@@ -89,7 +88,6 @@ describe('buildModelFamilyGroups', () => {
 
     expect(groups.map((group) => group.id)).toEqual(['single:custom-asr', 'single:another-asr'])
     expect(groups[0].title).toBe('Custom ASR')
-    expect(groups[0].tagline).toBeUndefined()
     expect(groups[0].variants[0].label).toBe('Custom ASR')
   })
 

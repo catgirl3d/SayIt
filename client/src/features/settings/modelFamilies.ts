@@ -14,7 +14,6 @@ export interface ModelVariantSpec {
 interface FamilyDefinition {
   id: string
   title: string
-  taglineKey: TranslationKey
   /** Ordered variant IDs inside this family (first entries represent preferred/flagship choices). */
   modelIds: readonly string[]
 }
@@ -23,7 +22,6 @@ const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
   {
     id: 'gigaam',
     title: 'GigaAM',
-    taglineKey: 'local.family.gigaam.tagline',
     modelIds: [
       'gigaam-v4-e2e-rnnt-gguf',
       'gigaam-v3-e2e-rnnt-gguf',
@@ -33,7 +31,6 @@ const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
   {
     id: 'parakeet',
     title: 'Parakeet',
-    taglineKey: 'local.family.parakeet.tagline',
     modelIds: [
       'parakeet-ultra-gguf',
       'parakeet-unified-en-0.6b-gguf',
@@ -44,7 +41,6 @@ const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
   {
     id: 'nemotron',
     title: 'Nemotron',
-    taglineKey: 'local.family.nemotron.tagline',
     modelIds: [
       'nemotron-asr-streaming-0.6b-gguf',
       'nemotron-labs-unified-asr-0.6b-gguf',
@@ -53,19 +49,16 @@ const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
   {
     id: 'cohere',
     title: 'Cohere Transcribe',
-    taglineKey: 'local.family.cohere.tagline',
     modelIds: ['cohere-transcribe-2-nano-gguf'],
   },
   {
     id: 'sensevoice',
     title: 'SenseVoice',
-    taglineKey: 'local.family.sensevoice.tagline',
     modelIds: ['sensevoice-small-gguf'],
   },
   {
     id: 'funasr',
     title: 'Fun-ASR',
-    taglineKey: 'local.family.funasr.tagline',
     modelIds: [
       'funasr-nano-2512-gguf',
       'funasr-mlt-nano-2512-gguf',
@@ -74,7 +67,6 @@ const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
   {
     id: 'qwen3',
     title: 'Qwen3-ASR',
-    taglineKey: 'local.family.qwen3.tagline',
     modelIds: [
       'qwen3-asr-0.6b-gguf',
       'qwen3-asr-1.7b-q4-gguf',
@@ -84,13 +76,11 @@ const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
   {
     id: 'canary',
     title: 'Canary',
-    taglineKey: 'local.family.canary.tagline',
     modelIds: ['canary-1b-v2-gguf'],
   },
   {
     id: 'whisper',
     title: 'Whisper',
-    taglineKey: 'local.family.whisper.tagline',
     modelIds: [
       'whisper-small-gguf',
       'whisper-large-v3-turbo-gguf',
@@ -155,7 +145,6 @@ export interface ModelVariantItem<T extends FilterableModel> {
 export interface ModelFamilyGroup<T extends FilterableModel> {
   id: string
   title: string
-  tagline?: string
   variants: ModelVariantItem<T>[]
   /** True when at least one visible variant supports (or may support) the active badge language. */
   supportsBadgeLanguage: boolean
@@ -241,7 +230,6 @@ export function buildModelFamilyGroups<T extends FilterableModel>({
   for (const [id, bucket] of grouped) {
     const def = bucket.def
     const title = def?.title ?? localModelDisplayName(bucket.models[0], locale)
-    const tagline = def ? tForLocale(def.taglineKey, locale) : undefined
 
     // Preserve the curated variant order defined on the family when available.
     const orderedModels = def
@@ -258,10 +246,7 @@ export function buildModelFamilyGroups<T extends FilterableModel>({
 
     if (tabFiltered.length === 0) continue
 
-    const familyMatchesQuery = trimmedQuery !== '' && (
-      title.toLowerCase().includes(trimmedQuery)
-      || (tagline?.toLowerCase().includes(trimmedQuery) ?? false)
-    )
+    const familyMatchesQuery = trimmedQuery !== '' && title.toLowerCase().includes(trimmedQuery)
 
     const matchingModels = trimmedQuery === '' || familyMatchesQuery
       ? tabFiltered
@@ -293,7 +278,6 @@ export function buildModelFamilyGroups<T extends FilterableModel>({
       group: {
         id,
         title,
-        tagline,
         variants,
         supportsBadgeLanguage,
       },
