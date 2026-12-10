@@ -883,6 +883,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
 
       expect(mocks.invoke.mock.calls.filter(([command]) => command === 'doubao_stream_finish')).toHaveLength(1)
       expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'streamed despite send failure' }))
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'doubao_stream_send')).toBe(true)
       expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
     })
 
@@ -908,7 +909,56 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
 
       expect(mocks.invoke.mock.calls.filter(([command]) => command === 'qwen_stream_finish')).toHaveLength(1)
       expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'streamed despite send failure' }))
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'qwen_stream_send')).toBe(true)
       expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    })
+
+    it('falls back to buffered upload when a Deepgram send started during the open fails after the open succeeds', async () => {
+      mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+        key === 'streamingDisplayEnabled' ? true : getDefault(key, fallback)
+      ))
+      mocks.loadActiveAsrProfile.mockResolvedValue(deepgramProfile)
+      let releaseOpen!: () => void
+      let rejectSend!: (reason: Error) => void
+      mocks.invoke.mockImplementation((command: string) => {
+        if (command === 'deepgram_stream_open') {
+          return new Promise<void>((resolve) => { releaseOpen = resolve })
+        }
+        if (command === 'deepgram_stream_send') {
+          return new Promise<void>((_resolve, reject) => { rejectSend = reject })
+        }
+        if (command === 'deepgram_stream_finish') return Promise.resolve('unexpected streamed result')
+        if (command === 'cloud_transcribe') return Promise.resolve({ text: 'buffered result', elapsed_ms: 42 })
+        return Promise.resolve(undefined)
+      })
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      const onError = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onError, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 87, language: 'ru' })).toBe(true)
+      provider.sendAudio(new ArrayBuffer(16000))
+      await vi.waitFor(() => {
+        expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_open')).toBe(true)
+      })
+      expect(provider.stop()).toBe(true)
+      await vi.waitFor(() => {
+        expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_send')).toBe(true)
+      })
+
+      releaseOpen()
+      await vi.waitFor(() => {
+        expect(mocks.addRuntimeEvent.mock.calls.some((call) => call[2] === 'Deepgram streaming: ready')).toBe(true)
+      })
+      rejectSend(new Error('socket is gone after the open'))
+      await done
+
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')).toHaveLength(1)
+      expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'buffered result' }))
+      expect(onError).not.toHaveBeenCalled()
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_finish')).toBe(false)
     })
 
     it('opens the Doubao stream with realtime disabled when live captions are off', async () => {
