@@ -77,6 +77,10 @@ fn http_status_error(scope: &str, status: reqwest::StatusCode, summary: &str) ->
             "provider_bad_key",
             format!("ElevenLabs rejected the API key ({})", summary),
         ),
+        402 => (
+            "provider_insufficient_balance",
+            format!("ElevenLabs account has insufficient credits ({})", summary),
+        ),
         403 => (
             "provider_forbidden",
             format!("ElevenLabs refused the transcription request ({})", summary),
@@ -366,6 +370,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::net::TcpListener;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -415,6 +420,25 @@ mod tests {
             }
         });
         (format!("http://{address}/fixture"), server)
+    }
+
+    fn spawn_trace_response_server(status: u16, body: String) -> (String, JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request =
+                super::super::http_client::test_support::read_request(&mut stream).unwrap();
+            let headers = format!(
+                "HTTP/1.1 {} Test Response\r\nContent-Type: application/json\r\nx-trace-id: elevenlabs-trace-marker\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                status,
+                body.len(),
+            );
+            stream.write_all(headers.as_bytes()).unwrap();
+            stream.write_all(body.as_bytes()).unwrap();
+            request
+        });
+        (format!("http://{address}/response"), server)
     }
 
     #[test]
@@ -676,6 +700,7 @@ mod tests {
             (401, "provider_bad_key"),
             (403, "provider_forbidden"),
             (422, "connect_failed"),
+            (402, "provider_insufficient_balance"),
             (429, "provider_rate_limit"),
             (500, "connect_failed"),
         ] {
@@ -707,7 +732,32 @@ mod tests {
             if status == 422 {
                 assert!(error.contains("validation"));
             }
+            if status == 402 {
+                assert!(error.contains("insufficient credits"));
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn status_errors_preserve_elevenlabs_trace_id_without_body_leakage() {
+        let body_marker = "private-elevenlabs-error-body-marker";
+        let (endpoint, server) = spawn_trace_response_server(500, body_marker.to_string());
+        let error = transcribe_to_endpoint(
+            &endpoint,
+            &audio_b64(3200),
+            16_000,
+            &config("fixture-api-key", serde_json::json!({})),
+            &[],
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.starts_with("sayit_error:connect_failed:"));
+        assert!(error.contains("http=500"));
+        assert!(error.contains("x-trace-id=elevenlabs-trace-marker"));
+        assert!(!error.contains(body_marker));
     }
 
     #[tokio::test]
@@ -743,9 +793,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_errors_redact_a_reflected_api_key_without_body_leakage() {
-        let fixture_api_key = "fixture-api-key-9f31";
         let body_marker = "private-error-body-marker";
-        let _ = fixture_api_key;
         let api_key = "response-header-marker";
         let (endpoint, server) = super::super::http_client::test_support::spawn_response_server(
             500,
