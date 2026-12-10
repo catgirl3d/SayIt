@@ -12,7 +12,13 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Speech Recognition and Models
 - ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
-- Local speech recognition now uses transcribe.cpp 0.6.0 and offers five more GGUF models: GigaAM v4, Parakeet Ultra, Nemotron Labs Unified 0.6B, Canary 1B v2, and Cohere Transcribe 2 Nano.
+- Local speech recognition now uses transcribe.cpp 0.6.0, which adds support for five newer GGUF model checkpoints.
+- GigaAM v4 is a newer Russian model than GigaAM v3: it also recognizes English, makes fewer errors, and keeps built-in punctuation.
+- Parakeet Ultra is a retrained Parakeet TDT v3 with lower error rates across the same 25 European languages; it is the better choice in the Parakeet family.
+- Nemotron Labs Unified 0.6B is a new NVIDIA model for 25 European languages with higher English accuracy than Nemotron 3.5. It is an addition rather than a replacement: Nemotron 3.5 still covers more languages.
+- Canary 1B v2 adds a new model family for 25 European languages.
+- Cohere Transcribe 2 Nano adds a compact 14-language model with strong English accuracy and support for Chinese, Japanese, and Korean.
+- The older GigaAM v3, Parakeet TDT v3, and Nemotron 3.5 models remain available.
 
 #### Desktop Client
 - Gemini Live is now available as a live-caption recognition option that shows text as you speak.
