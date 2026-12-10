@@ -12,6 +12,13 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Speech Recognition and Models
 - ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
+- Local speech recognition now uses transcribe.cpp 0.6.0, which adds support for five newer GGUF model checkpoints.
+- GigaAM v4 is a newer Russian model than GigaAM v3: it also recognizes English, makes fewer errors, and keeps built-in punctuation.
+- Parakeet Ultra is a retrained Parakeet TDT v3 with lower error rates across the same 25 European languages; it is the better choice in the Parakeet family.
+- Nemotron Labs Unified 0.6B is a new NVIDIA model for 25 European languages with higher English accuracy than Nemotron 3.5. It is an addition rather than a replacement: Nemotron 3.5 still covers more languages.
+- Canary 1B v2 adds a new model family for 25 European languages.
+- Cohere Transcribe 2 Nano adds a compact 14-language model with strong English accuracy and support for Chinese, Japanese, and Korean.
+- The older GigaAM v3, Parakeet TDT v3, and Nemotron 3.5 models remain available.
 
 #### Desktop Client
 - Gemini Live is now available as a live-caption recognition option that shows text as you speak.
@@ -19,6 +26,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Changed
 #### Speech Recognition and Models
 - OpenRouter transcription now offers xAI Grok STT 2.0 (`x-ai/grok-stt-2.0`), NVIDIA Nemotron 3.5 Transcribe (`nvidia/nemotron-3.5-transcribe`), Qwen Audio 3.1 ASR Flash (`qwen/qwen-audio-3.1-asr-flash`), and Google Gemini 3.5 Transcribe (`google/gemini-3.5-transcribe`). SayIt no longer lists Qwen ASR Flash 2026-02-10 (`qwen/qwen3-asr-flash-2026-02-10`) or xAI Grok STT 1.0 (`x-ai/grok-stt-1.0`) because OpenRouter no longer offers them.
+- Local speech recognition now uses one CPU thread per physical core, and while a local model is loaded SayIt runs on one logical processor per core. This speeds up local models that do part of their work on the CPU on processors with Hyper-Threading, such as 4-core/8-thread CPUs.
 
 #### Hotwords
 - Dictionary terms now reach Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe through OpenRouter. Qwen Audio 3.1 ASR Flash transcribes without dictionary terms.

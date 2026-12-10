@@ -1,5 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
 import { initProviderFromStore } from '@/services/transcription'
+import {
+  availableModels,
+  diagnosticsWithGpu,
+  downloadedModels,
+  primaryModelId,
+} from '@/storybook/localModelFixtures'
 import VoiceEnginePage from './VoiceEnginePage'
 import type { AsrProfile } from '@/services/settings/asrProviderCatalog'
 
@@ -62,3 +69,36 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Configured: Story = {}
+
+export const Local: Story = {
+  parameters: {
+    tauri: {
+      settings: {
+        workMode: 'local',
+        'speechInput.language': 'en',
+        'localAsr.modelId': primaryModelId,
+        'localAsr.downloadSource': 'HuggingFace',
+        'localAsr.accelerator': 'auto',
+        'localAsr.unloadIdleMinutes': 0,
+      },
+      commands: {
+        list_available_models: () => availableModels,
+        list_downloaded_models: () => downloadedModels,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+        get_models_dir: () => ({
+          current: 'C:/Users/Storybook/AppData/Local/SayIt/models',
+          default_dir: 'C:/Users/Storybook/AppData/Local/SayIt/models',
+          is_custom: false,
+        }),
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(await within(catalog).findByText('Nemotron 3.5 ASR', { exact: true })).toBeVisible()
+
+    const toggle = await canvas.findByRole('button', { name: /Engine & storage/ })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  },
+}

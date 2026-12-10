@@ -24,10 +24,8 @@ export const availableModels = [
     ],
     speed: 8,
     accuracy: 8,
-    recommended: true,
     memory_mb: 900,
     quant: 'Q4_K_M',
-    featured: true,
   },
   {
     id: secondaryModelId,
@@ -53,7 +51,6 @@ export const availableModels = [
     accuracy: 7,
     memory_mb: 650,
     quant: 'Q8_0',
-    featured: false,
   },
 ]
 
@@ -66,6 +63,102 @@ export const downloadedModels = [
     path: 'C:/Users/Storybook/AppData/Local/SayIt/models/nemotron',
     complete: true,
   },
+]
+
+export const gigaamVariantModels = [
+  {
+    id: 'gigaam-v4-e2e-rnnt-gguf',
+    name: 'GigaAM v4',
+    description: 'Russian and English dictation with built-in punctuation.',
+    model_type: 'gguf',
+    total_size_bytes: 700 * 1024 * 1024,
+    languages: ['ru', 'en'],
+    sources: [
+      {
+        source: 'HuggingFace',
+        files: [
+          {
+            name: 'gigaam-v4-e2e-rnnt-Q8_0.gguf',
+            url: 'https://models.example.test/gigaam-v4.gguf',
+            size_bytes: 700 * 1024 * 1024,
+            sha256: null,
+          },
+        ],
+      },
+    ],
+    speed: 9,
+    accuracy: 9,
+    memory_mb: 1200,
+    quant: 'Q8_0',
+  },
+  {
+    id: 'gigaam-v3-e2e-rnnt-gguf',
+    name: 'GigaAM v3',
+    description: 'Russian dictation with built-in punctuation.',
+    model_type: 'gguf',
+    total_size_bytes: 650 * 1024 * 1024,
+    languages: ['ru'],
+    sources: [
+      {
+        source: 'HuggingFace',
+        files: [
+          {
+            name: 'gigaam-v3-e2e-rnnt-Q8_0.gguf',
+            url: 'https://models.example.test/gigaam-v3-rnnt.gguf',
+            size_bytes: 650 * 1024 * 1024,
+            sha256: null,
+          },
+        ],
+      },
+    ],
+    speed: 8,
+    accuracy: 8,
+    memory_mb: 1100,
+    quant: 'Q8_0',
+  },
+  {
+    id: 'gigaam-v3-e2e-ctc-gguf',
+    name: 'GigaAM v3 CTC',
+    description: 'Faster Russian dictation with the CTC decoding head.',
+    model_type: 'gguf',
+    total_size_bytes: 620 * 1024 * 1024,
+    languages: ['ru'],
+    sources: [
+      {
+        source: 'HuggingFace',
+        files: [
+          {
+            name: 'gigaam-v3-e2e-ctc-Q8_0.gguf',
+            url: 'https://models.example.test/gigaam-v3-ctc.gguf',
+            size_bytes: 620 * 1024 * 1024,
+            sha256: null,
+          },
+        ],
+      },
+    ],
+    speed: 10,
+    accuracy: 7,
+    memory_mb: 1000,
+    quant: 'Q8_0',
+  },
+]
+
+export const gigaamDownloadedModels = [
+  {
+    id: 'gigaam-v3-e2e-rnnt-gguf',
+    name: 'GigaAM v3',
+    model_type: 'gguf',
+    total_size_bytes: 650 * 1024 * 1024,
+    path: 'C:/Users/Storybook/AppData/Local/SayIt/models/gigaam-v3',
+    complete: true,
+  },
+]
+
+export const mixedLanguageModels = [
+  availableModels[0],
+  gigaamVariantModels[0],
+  gigaamVariantModels[1],
+  availableModels[1],
 ]
 
 export const diagnosticsWithGpu = {

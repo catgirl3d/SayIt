@@ -106,6 +106,31 @@ const LOCAL_MODEL_KEYS: Record<
     description: 'localModel.whisperTurbo.description',
     languages: 'localModel.whisperTurbo.languages',
   },
+  'gigaam-v4-e2e-rnnt-gguf': {
+    name: 'localModel.gigaamV4.name',
+    description: 'localModel.gigaamV4.description',
+    languages: 'localModel.gigaamV4.languages',
+  },
+  'parakeet-ultra-gguf': {
+    name: 'localModel.parakeetUltra.name',
+    description: 'localModel.parakeetUltra.description',
+    languages: 'localModel.parakeetUltra.languages',
+  },
+  'nemotron-labs-unified-asr-0.6b-gguf': {
+    name: 'localModel.nemotronLabs.name',
+    description: 'localModel.nemotronLabs.description',
+    languages: 'localModel.nemotronLabs.languages',
+  },
+  'canary-1b-v2-gguf': {
+    name: 'localModel.canaryV2.name',
+    description: 'localModel.canaryV2.description',
+    languages: 'localModel.canaryV2.languages',
+  },
+  'cohere-transcribe-2-nano-gguf': {
+    name: 'localModel.cohereNano.name',
+    description: 'localModel.cohereNano.description',
+    languages: 'localModel.cohereNano.languages',
+  },
 }
 
 const HISTORY_FAILURE_KEYS: Record<HistoryFailReasonCode, TranslationKey> = {

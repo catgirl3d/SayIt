@@ -33,9 +33,6 @@ pub struct ModelInfo {
     /// Accuracy rating 0-10 (decimal allowed, 10 is most accurate).
     #[serde(default)]
     pub accuracy: f32,
-    /// Whether this is the recommended (default) model.
-    #[serde(default)]
-    pub recommended: bool,
     /// Resident memory after loading (MB, measured working set, not derived from weight size —
     /// beyond weights, autoregressive models like Qwen3 allocate KV cache and compute buffers
     /// adding ~700 MB to 1 GB. For measurement methods, see gguf_asr.rs `footprint_report`).
@@ -48,10 +45,6 @@ pub struct ModelInfo {
     /// Quantization tier ("Q8_0", "Q4_K_M", etc.). Kept as metadata for offline download guidance and tooltips.
     #[serde(default)]
     pub quant: String,
-    /// Whether the model is shown directly in the featured list.
-    /// Fast / balanced / accurate tiers are featured; others are collapsed under "More".
-    #[serde(default)]
-    pub featured: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,9 +85,13 @@ pub const NEMOTRON_LANGUAGES: &[&str] = &[
     "el", "lt", "lv", "mt", "sl", "he", "th", "nn",
 ];
 
-pub const PARAKEET_V3_LANGUAGES: &[&str] = &[
+pub const EUROPEAN_25_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
     "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+];
+
+pub const COHERE_LANGUAGES: &[&str] = &[
+    "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
 ];
 
 pub const FUNASR_MLT_LANGUAGES: &[&str] = &[
@@ -151,8 +148,9 @@ impl GgufWeight {
 /// Available local models. All models are GGUF (ggml / transcribe.cpp).
 /// Legacy ONNX models were removed alongside sherpa-onnx; legacy directories are reclaimed by `local_asr::reclaim_legacy_models`.
 ///
-/// List order = UI display order (frontend does not sort).
-/// Ordered from fastest to slowest.
+/// The settings UI groups models into families and orders them itself (see
+/// `client/src/features/settings/modelFamilies.ts`); list order only decides where models
+/// that belong to no family appear, and which model's sources the download-source selector reads.
 pub fn get_available_models() -> Vec<ModelInfo> {
     vec![
         // ── Parakeet Unified EN 0.6B GGUF (NVIDIA, parakeet family) ──
@@ -170,13 +168,42 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_UNIFIED_EN_Q4.size,
             speed: 9.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 900,
-            featured: true,
             languages_label: "English".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(&["en"]),
             sources: PARAKEET_UNIFIED_EN_Q4.sources(),
+        },
+        // GigaAM v4: high-accuracy Russian and English transcription with native punctuation.
+        ModelInfo {
+            id: "gigaam-v4-e2e-rnnt-gguf".into(),
+            name: "GigaAM v4".into(),
+            description: "Highest accuracy for Russian and English, with built-in punctuation"
+                .into(),
+            model_type: "gigaam-gguf".into(),
+            total_size_bytes: GIGAAM_V4_E2E_RNNT_Q8.size,
+            speed: 9.0,
+            accuracy: 9.2,
+            memory_mb: 650,
+            languages_label: "Russian and English".into(),
+            quant: "Q8_0".into(),
+            languages: lang_vec(&["ru", "en"]),
+            sources: GIGAAM_V4_E2E_RNNT_Q8.sources(),
+        },
+        // Cohere Transcribe 2 Nano: compact multilingual transcription with Asian language support.
+        ModelInfo {
+            id: "cohere-transcribe-2-nano-gguf".into(),
+            name: "Cohere Transcribe 2 Nano".into(),
+            description: "Compact multilingual dictation with Asian language support".into(),
+            model_type: "cohere-gguf".into(),
+            total_size_bytes: COHERE_TRANSCRIBE_2_NANO_Q4.size,
+            speed: 8.6,
+            accuracy: 8.8,
+            memory_mb: 1000,
+            languages_label: "14 languages (incl. zh, ja, ko)".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(COHERE_LANGUAGES),
+            sources: COHERE_TRANSCRIBE_2_NANO_Q4.sources(),
         },
         // ── SenseVoice Small GGUF (ggml engine) ──
         // Punctuation is controlled via RunOptions itn=on (default is <|woitn|> branch, without punctuation).
@@ -189,9 +216,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: SENSEVOICE.size,
             speed: 8.5,
             accuracy: 7.0,
-            recommended: false,
             memory_mb: 350,
-            featured: true,
             languages_label: "5 languages (zh, en, ja, ko, yue)".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["zh", "en", "ja", "ko", "yue"]),
@@ -206,13 +231,41 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_TDT_V3_Q8.size,
             speed: 8.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 900,
-            featured: true,
             languages_label: "25 European languages".into(),
             quant: "Q8_0".into(),
-            languages: lang_vec(PARAKEET_V3_LANGUAGES),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
             sources: PARAKEET_TDT_V3_Q8.sources(),
+        },
+        // Parakeet Ultra: fast European transcription with improved accuracy.
+        ModelInfo {
+            id: "parakeet-ultra-gguf".into(),
+            name: "Parakeet Ultra".into(),
+            description: "Fast European transcription with improved accuracy".into(),
+            model_type: "parakeet-gguf".into(),
+            total_size_bytes: PARAKEET_ULTRA_Q4.size,
+            speed: 8.2,
+            accuracy: 9.0,
+            memory_mb: 900,
+            languages_label: "25 European languages".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
+            sources: PARAKEET_ULTRA_Q4.sources(),
+        },
+        // Nemotron Labs Unified: accurate European dictation from NVIDIA.
+        ModelInfo {
+            id: "nemotron-labs-unified-asr-0.6b-gguf".into(),
+            name: "Nemotron Labs Unified 0.6B".into(),
+            description: "Accurate European dictation from NVIDIA".into(),
+            model_type: "parakeet-gguf".into(),
+            total_size_bytes: NEMOTRON_LABS_UNIFIED_Q4.size,
+            speed: 8.0,
+            accuracy: 8.8,
+            memory_mb: 1050,
+            languages_label: "25 European languages".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
+            sources: NEMOTRON_LABS_UNIFIED_Q4.sources(),
         },
         // ── Nemotron 3.5 ASR Streaming 0.6B GGUF (NVIDIA, parakeet family) ──
         // 40 language-locales across three tiers (19 transcription-ready, 13 broad-coverage, 8 adaptation-ready),
@@ -228,9 +281,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: NEMOTRON_STREAMING_Q4.size,
             speed: 8.0,
             accuracy: 7.5,
-            recommended: true,
             memory_mb: 1050,
-            featured: true,
             languages_label: "36 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(NEMOTRON_LANGUAGES),
@@ -247,9 +298,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: GIGAAM_V3_E2E_RNNT_Q8.size,
             speed: 8.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 650,
-            featured: true,
             languages_label: "Russian".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["ru"]),
@@ -264,9 +313,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: GIGAAM_V3_E2E_CTC_Q8.size,
             speed: 8.0,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 650,
-            featured: false,
             languages_label: "Russian".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["ru"]),
@@ -284,9 +331,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: FUNASR_NANO_Q8.size,
             speed: 7.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 1400,
-            featured: true,
             languages_label: "3 languages (zh, en, ja)".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["zh", "en", "ja"]),
@@ -301,9 +346,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: FUNASR_MLT_NANO_Q8.size,
             speed: 7.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 1400,
-            featured: false,
             languages_label: "31 languages".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(FUNASR_MLT_LANGUAGES),
@@ -320,9 +363,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: QWEN3_06B_Q8.size,
             speed: 7.0,
             accuracy: 8.5,
-            recommended: false,
             memory_mb: 1500,
-            featured: false,
             languages_label: "30 languages".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(QWEN3_LANGUAGES),
@@ -338,9 +379,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: WHISPER_SMALL_Q4.size,
             speed: 6.5,
             accuracy: 7.0,
-            recommended: false,
             memory_mb: 700,
-            featured: false,
             languages_label: "100 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(WHISPER_LANGUAGES),
@@ -355,13 +394,26 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_TDT_11B_Q8.size,
             speed: 6.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 1600,
-            featured: false,
             languages_label: "English".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["en"]),
             sources: PARAKEET_TDT_11B_Q8.sources(),
+        },
+        // Canary 1B v2: accurate European transcription.
+        ModelInfo {
+            id: "canary-1b-v2-gguf".into(),
+            name: "Canary 1B v2".into(),
+            description: "Accurate European transcription".into(),
+            model_type: "canary-gguf".into(),
+            total_size_bytes: CANARY_1B_V2_Q4.size,
+            speed: 5.8,
+            accuracy: 8.5,
+            memory_mb: 1700,
+            languages_label: "25 European languages".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
+            sources: CANARY_1B_V2_Q4.sources(),
         },
         // ── Qwen3-ASR 1.7B GGUF Q4_K_M (1.7B lightweight tier) ──
         // Upstream WER 1.81%, substantially better than 0.6B Q8_0 (2.11%), only 448 MB larger.
@@ -374,9 +426,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: QWEN3_17B_Q4.size,
             speed: 4.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 2300,
-            featured: false,
             languages_label: "30 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(QWEN3_LANGUAGES),
@@ -392,9 +442,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: QWEN3_17B_Q5.size,
             speed: 4.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 2600,
-            featured: true,
             languages_label: "30 languages".into(),
             quant: "Q5_K_M".into(),
             languages: lang_vec(QWEN3_LANGUAGES),
@@ -410,9 +458,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: WHISPER_LARGE_V3_TURBO_Q4.size,
             speed: 3.5,
             accuracy: 8.5,
-            recommended: false,
             memory_mb: 1800,
-            featured: false,
             languages_label: "100 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(WHISPER_LANGUAGES),
@@ -427,9 +473,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: WHISPER_LARGE_V3_Q4.size,
             speed: 3.0,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 2000,
-            featured: false,
             languages_label: "100 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(WHISPER_LANGUAGES),
@@ -554,6 +598,41 @@ const QWEN3_17B_Q5: GgufWeight = GgufWeight {
     sha256: "034c557fe92ff8fcd9a9c041cbdaad347be0a86a58d3a348f63cf3f0180879d0",
 };
 
+const GIGAAM_V4_E2E_RNNT_Q8: GgufWeight = GgufWeight {
+    repo: "handy-computer/gigaam-v4-e2e-rnnt-gguf",
+    file: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+    size: 255_076_352,
+    sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+};
+
+const PARAKEET_ULTRA_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/parakeet-ultra-gguf",
+    file: "parakeet-ultra-Q4_K_M.gguf",
+    size: 486_280_096,
+    sha256: "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
+};
+
+const NEMOTRON_LABS_UNIFIED_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/nemotron-labs-unified-asr-0.6b-gguf",
+    file: "nemotron-labs-unified-asr-0.6b-Q4_K_M.gguf",
+    size: 485_229_440,
+    sha256: "60135c7fea8cfcce6df60da3edfc2de7cd372238b6dc32f8308d1e1b78eb3e21",
+};
+
+const CANARY_1B_V2_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/canary-1b-v2-gguf",
+    file: "canary-1b-v2-Q4_K_M.gguf",
+    size: 735_476_448,
+    sha256: "49e0a67e219bec95a254c2348460b6350e75a7ac6f93a131e48244b4c7cb53b9",
+};
+
+const COHERE_TRANSCRIBE_2_NANO_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    file: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+    size: 334_728_224,
+    sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,29 +702,11 @@ mod tests {
                 }
             }
         }
-
-        // Exactly one recommended model: used as default highlight in UI.
-        assert_eq!(
-            models.iter().filter(|m| m.recommended).count(),
-            1,
-            "Exactly one model must be marked recommended"
-        );
-
-        // At least three featured models; recommended model must be featured.
-        assert!(
-            models.iter().filter(|m| m.featured).count() >= 3,
-            "Featured models must be at least three"
-        );
-        assert!(
-            models.iter().any(|m| m.recommended && m.featured),
-            "Recommended model must be featured"
-        );
     }
 
     /// The startup warm-up fallback must exist in the catalog, otherwise a fresh install
     /// preloads a model id that can never be downloaded. The catalog entry keeps its own id
-    /// literal on purpose, so this test cannot become circular; `recommended` is a separate
-    /// product rule and is intentionally not involved.
+    /// literal on purpose, so this test cannot become circular.
     #[test]
     fn default_local_model_exists_in_catalog() {
         let models = get_available_models();
@@ -707,7 +768,6 @@ mod tests {
             assert_eq!(model.model_type, "whisper-gguf");
             assert!(model.languages.iter().any(|language| language == "uk"));
             assert_eq!(model.quant, "Q4_K_M");
-            assert!(!model.featured);
             assert_eq!(model.total_size_bytes, size);
             assert_eq!(file.size_bytes, size);
             assert_eq!(file.sha256.as_deref(), Some(sha256));
@@ -752,9 +812,12 @@ mod tests {
             "uk", "pl", "sv", "cs", "nb", "da", "bg", "fi", "hr", "sk", "zh", "hu", "ro", "et",
             "el", "lt", "lv", "mt", "sl", "he", "th", "nn",
         ];
-        let parakeet_v3_25: &[&str] = &[
+        let european_25: &[&str] = &[
             "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv",
             "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+        ];
+        let cohere_14: &[&str] = &[
+            "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
         ];
         let funasr_mlt_31: &[&str] = &[
             "zh", "en", "yue", "ja", "ko", "vi", "id", "th", "ms", "tl", "ar", "hi", "bg", "hr",
@@ -769,13 +832,19 @@ mod tests {
         );
         assert_eq!(qwen3_30.len(), 30);
         assert_eq!(nemotron_36.len(), 36);
-        assert_eq!(parakeet_v3_25.len(), 25);
+        assert_eq!(european_25.len(), 25);
+        assert_eq!(cohere_14.len(), 14);
         assert_eq!(funasr_mlt_31.len(), 31);
 
         let expected: Vec<(&str, &[&str])> = vec![
             ("parakeet-unified-en-0.6b-gguf", &["en"]),
+            ("gigaam-v4-e2e-rnnt-gguf", &["ru", "en"]),
+            ("cohere-transcribe-2-nano-gguf", cohere_14),
             ("sensevoice-small-gguf", &["zh", "en", "ja", "ko", "yue"]),
-            ("parakeet-tdt-0.6b-v3-gguf", parakeet_v3_25),
+            ("parakeet-tdt-0.6b-v3-gguf", european_25),
+            ("parakeet-ultra-gguf", european_25),
+            ("nemotron-labs-unified-asr-0.6b-gguf", european_25),
+            ("canary-1b-v2-gguf", european_25),
             ("nemotron-asr-streaming-0.6b-gguf", nemotron_36),
             ("gigaam-v3-e2e-rnnt-gguf", &["ru"]),
             ("gigaam-v3-e2e-ctc-gguf", &["ru"]),
@@ -800,7 +869,85 @@ mod tests {
         }
     }
 
-    /// Ordering contract: list order defines UI order, monotonically decreasing in speed.
+    #[test]
+    fn new_gguf_models_match_upstream_coordinates() {
+        let models = get_available_models();
+        let expected = [
+            (
+                "gigaam-v4-e2e-rnnt-gguf",
+                "gigaam-gguf",
+                "Q8_0",
+                255_076_352,
+                "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+                "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+            ),
+            (
+                "parakeet-ultra-gguf",
+                "parakeet-gguf",
+                "Q4_K_M",
+                486_280_096,
+                "parakeet-ultra-Q4_K_M.gguf",
+                "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
+            ),
+            (
+                "nemotron-labs-unified-asr-0.6b-gguf",
+                "parakeet-gguf",
+                "Q4_K_M",
+                485_229_440,
+                "nemotron-labs-unified-asr-0.6b-Q4_K_M.gguf",
+                "60135c7fea8cfcce6df60da3edfc2de7cd372238b6dc32f8308d1e1b78eb3e21",
+            ),
+            (
+                "canary-1b-v2-gguf",
+                "canary-gguf",
+                "Q4_K_M",
+                735_476_448,
+                "canary-1b-v2-Q4_K_M.gguf",
+                "49e0a67e219bec95a254c2348460b6350e75a7ac6f93a131e48244b4c7cb53b9",
+            ),
+            (
+                "cohere-transcribe-2-nano-gguf",
+                "cohere-gguf",
+                "Q4_K_M",
+                334_728_224,
+                "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+                "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+            ),
+        ];
+
+        for (id, model_type, quant, size, file_name, sha256) in expected {
+            let model = models
+                .iter()
+                .find(|model| model.id == id)
+                .unwrap_or_else(|| panic!("{id} must be present in the catalog"));
+            assert_eq!(model.model_type, model_type, "{id} model type differs");
+            assert_eq!(model.quant, quant, "{id} quantization differs");
+            assert_eq!(model.total_size_bytes, size, "{id} total size differs");
+            assert_eq!(
+                model.sources.len(),
+                2,
+                "{id} must have two download sources"
+            );
+            assert_eq!(model.sources[0].source, "HuggingFace Mirror");
+            assert_eq!(model.sources[1].source, "HuggingFace");
+
+            for source in &model.sources {
+                assert_eq!(source.files.len(), 1, "{id} source must contain one file");
+                let file = &source.files[0];
+                assert_eq!(file.name, file_name, "{id} file name differs");
+                assert!(
+                    file.url.ends_with(file_name),
+                    "{id} URL does not end with file name"
+                );
+                assert_eq!(file.size_bytes, size, "{id} file size differs");
+                assert_eq!(file.sha256.as_deref(), Some(sha256), "{id} SHA-256 differs");
+            }
+        }
+    }
+
+    /// Catalog convention: entries are listed from fastest to slowest. The settings UI orders
+    /// families itself (see `get_available_models`), so list order only places models that
+    /// belong to no family.
     #[test]
     fn models_are_ordered_from_fast_to_slow() {
         let models = get_available_models();

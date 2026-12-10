@@ -1,4 +1,3 @@
-import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { getLocale } from '@/i18n'
 import {
   localModelDisplayDescription,
@@ -6,7 +5,6 @@ import {
   localModelDisplayName,
 } from '@/i18n/displayNames'
 import { getLanguageDisplayName } from '@/lib/languageNames'
-import { sortModelsBySpeechLanguageSupport } from '@/lib/asrModels'
 
 export type ModelFilterTab = 'all' | 'downloaded'
 
@@ -20,7 +18,6 @@ export interface FilterableModel {
   languages?: string[]
   languages_label?: string
   quant?: string
-  featured?: boolean
   speed?: number
   accuracy?: number
   memory_mb?: number
@@ -83,78 +80,4 @@ export function matchesModelSearch(
   }
 
   return false
-}
-
-export interface FilterCatalogOptions<T extends FilterableModel> {
-  models: readonly T[]
-  downloadedIds: ReadonlySet<string>
-  filterTab: ModelFilterTab
-  searchQuery: string
-  showMore: boolean
-  badgeLanguage?: Exclude<SpeechInputLanguage, 'auto'>
-  locale?: string
-  isRecommended?: (modelId: string) => boolean
-}
-
-export interface FilterCatalogResult<T> {
-  visibleModels: T[]
-  moreCount: number
-  isFiltering: boolean
-}
-
-/**
- * Pure catalog filtering and partitioning logic (Single Source of Truth):
- * 1. Partitions catalog into featured and more models.
- * 2. Filters by tab ('all' vs 'downloaded').
- * 3. Applies multi-language search matching.
- * 4. Preserves featured + showMore collapse logic when not searching/filtering.
- * 5. Sorts by speech-language compatibility and language recommendations.
- * 6. Returns visibleModels along with moreCount and isFiltering state.
- */
-export function filterCatalogModels<T extends FilterableModel>({
-  models,
-  downloadedIds,
-  filterTab,
-  searchQuery,
-  showMore,
-  badgeLanguage,
-  locale = getLocale(),
-  isRecommended,
-}: FilterCatalogOptions<T>): FilterCatalogResult<T> {
-  const trimmed = searchQuery.trim().toLowerCase()
-  const isFiltering = filterTab === 'downloaded' || trimmed !== ''
-
-  const featuredModels = models.some((m) => m.featured)
-    ? models.filter((m) => m.featured)
-    : models
-  const moreModels = models.filter((m) => !featuredModels.includes(m))
-  const moreCount = moreModels.length
-
-  const baseModels = isFiltering
-    ? (filterTab === 'downloaded'
-        ? models.filter((m) => downloadedIds.has(m.id))
-        : models)
-    : (showMore ? [...featuredModels, ...moreModels] : featuredModels)
-
-  const filtered = trimmed
-    ? baseModels.filter((m) => matchesModelSearch(m, trimmed, locale))
-    : baseModels
-
-  const sorted = badgeLanguage
-    ? sortModelsBySpeechLanguageSupport(filtered, badgeLanguage)
-    : [...filtered]
-
-  const visibleModels = isRecommended
-    ? [...sorted].sort((a, b) => {
-        const aRec = isRecommended(a.id) ? 1 : 0
-        const bRec = isRecommended(b.id) ? 1 : 0
-        return bRec - aRec
-      })
-    : sorted
-
-  return {
-    visibleModels,
-    moreCount,
-    isFiltering,
-  }
 }

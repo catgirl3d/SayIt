@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   matchesModelSearch,
-  filterCatalogModels,
   type FilterableModel,
 } from '../modelFilter'
 
@@ -12,7 +11,6 @@ const mockParakeetEn: FilterableModel = {
   languages: ['en'],
   languages_label: 'en',
   quant: 'q4_0',
-  featured: true,
   speed: 5,
   accuracy: 4,
   memory_mb: 600,
@@ -25,7 +23,6 @@ const mockWhisperLarge: FilterableModel = {
   languages: ['en', 'uk', 'ru', 'de', 'fr', 'es', 'pl'],
   languages_label: '100 languages',
   quant: 'q4_0',
-  featured: true,
   speed: 3,
   accuracy: 5,
   memory_mb: 1800,
@@ -38,13 +35,10 @@ const mockGigaamCtc: FilterableModel = {
   languages: ['ru'],
   languages_label: 'ru',
   quant: 'q8_0',
-  featured: false,
   speed: 4,
   accuracy: 4,
   memory_mb: 500,
 }
-
-const mockModels: FilterableModel[] = [mockParakeetEn, mockWhisperLarge, mockGigaamCtc]
 
 describe('matchesModelSearch', () => {
   it('returns true for empty or whitespace query', () => {
@@ -103,110 +97,5 @@ describe('matchesModelSearch', () => {
   it('returns false when query does not match any field or language', () => {
     expect(matchesModelSearch(mockParakeetEn, 'nonexistent-query-xyz')).toBe(false)
     expect(matchesModelSearch(mockGigaamCtc, 'japanese')).toBe(false)
-  })
-})
-
-describe('filterCatalogModels', () => {
-  const downloadedIds = new Set([mockWhisperLarge.id])
-
-  it('returns featured models and partitions more models when not filtering', () => {
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds,
-      filterTab: 'all',
-      searchQuery: '',
-      showMore: false,
-    })
-
-    expect(result.isFiltering).toBe(false)
-    expect(result.visibleModels).toEqual([mockParakeetEn, mockWhisperLarge])
-    expect(result.moreCount).toBe(1) // mockGigaamCtc is non-featured
-  })
-
-  it('expands all models when showMore is true and not filtering', () => {
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds,
-      filterTab: 'all',
-      searchQuery: '',
-      showMore: true,
-    })
-
-    expect(result.isFiltering).toBe(false)
-    expect(result.visibleModels).toHaveLength(3)
-    expect(result.moreCount).toBe(1)
-  })
-
-  it('filters by downloaded tab and disables partitioning', () => {
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds,
-      filterTab: 'downloaded',
-      searchQuery: '',
-      showMore: false,
-    })
-
-    expect(result.isFiltering).toBe(true)
-    expect(result.visibleModels).toEqual([mockWhisperLarge])
-    expect(result.moreCount).toBe(1)
-  })
-
-  it('returns empty list when downloaded tab is active and no models are downloaded', () => {
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds: new Set(),
-      filterTab: 'downloaded',
-      searchQuery: '',
-      showMore: false,
-    })
-
-    expect(result.isFiltering).toBe(true)
-    expect(result.visibleModels).toEqual([])
-    expect(result.moreCount).toBe(1)
-  })
-
-  it('filters by search query across tabs and shows all matches', () => {
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds,
-      filterTab: 'all',
-      searchQuery: 'GigaAM',
-      showMore: false, // Even if showMore is false, search shows matching non-featured models
-    })
-
-    expect(result.isFiltering).toBe(true)
-    expect(result.visibleModels).toEqual([mockGigaamCtc])
-    expect(result.moreCount).toBe(1)
-  })
-
-  it('combines downloaded tab and search query', () => {
-    // mockGigaamCtc is not downloaded, so search for GigaAM under downloaded tab yields 0
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds,
-      filterTab: 'downloaded',
-      searchQuery: 'GigaAM',
-      showMore: false,
-    })
-
-    expect(result.isFiltering).toBe(true)
-    expect(result.visibleModels).toEqual([])
-    expect(result.moreCount).toBe(1)
-  })
-
-  it('sorts models supporting active speech language to the top', () => {
-    // When badgeLanguage is 'ru', GigaAM and Whisper support 'ru', Parakeet does not
-    const result = filterCatalogModels({
-      models: mockModels,
-      downloadedIds,
-      filterTab: 'all',
-      searchQuery: '',
-      showMore: true,
-      badgeLanguage: 'ru',
-    })
-
-    const ids = result.visibleModels.map((m) => m.id)
-    expect(ids.indexOf('gigaam-v3-e2e-ctc-gguf')).toBeLessThan(ids.indexOf('parakeet-unified-en-0.6b-gguf'))
-    expect(ids.indexOf('whisper-large-v3-gguf')).toBeLessThan(ids.indexOf('parakeet-unified-en-0.6b-gguf'))
   })
 })
