@@ -225,6 +225,43 @@ export const AdvancedEngineSettings: Story = {
   },
 }
 
+export const AdvancedEngineSettingsCollapsed: Story = {
+  args: { speechLanguage: 'en' },
+  render: () => <LocalModeAdvancedSection collapsible />,
+  parameters: {
+    tauri: {
+      commands: {
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+        get_models_dir: () => ({
+          current: 'D:/Profiles/Storybook/Data/SayIt/models',
+          default_dir: 'C:/Users/Storybook/AppData/Local/SayIt/models',
+          is_custom: true,
+        }),
+      },
+      settings: {
+        'localAsr.modelId': primaryModelId,
+        'localAsr.accelerator': 'gpu',
+        'localAsr.unloadIdleMinutes': 30,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const toggle = await canvas.findByRole('button', { name: /Engine & storage/ })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await waitFor(() => expect(toggle).toHaveTextContent('…/SayIt/models'))
+    await expect(toggle).toHaveTextContent(/GPU · 30 minutes/)
+    await expect(canvas.queryByRole('heading', { name: 'Compute backend' })).toBeNull()
+
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'))
+    await expect(await canvas.findByRole('heading', { name: 'Compute backend' })).toBeVisible()
+    await expect(await canvas.findByRole('heading', { name: 'Keep the model loaded' })).toBeVisible()
+    await expect(await canvas.findByRole('heading', { name: 'Model storage location' })).toBeVisible()
+    await expect(await canvas.findByText('D:/Profiles/Storybook/Data/SayIt/models', { exact: true })).toBeVisible()
+  },
+}
+
 export const AdvancedEngineSettingsDiagnosticsError: Story = {
   args: { speechLanguage: 'en' },
   render: () => <LocalModeAdvancedSection />,

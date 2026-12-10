@@ -1,7 +1,6 @@
 // Voice engine settings page — work mode, ASR service configuration, and recognition test
 
 import { useEffect, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
 import { getSetting } from '@/services/store'
 import { getWorkMode, type WorkMode } from '@/services/transcription'
 import { applyWorkMode } from '@/services/transcription/applyWorkMode'
@@ -26,9 +25,6 @@ export default function VoiceEnginePage() {
   const t = useT()
   const [workMode, setWorkMode] = useState<WorkMode>(getWorkMode)
   const [speechLanguage, setSpeechLanguage] = useState<SpeechInputLanguage>('auto')
-  // Local-mode advanced settings start collapsed. The four cards used to have the same visual weight as
-  // "choose a model", leaving seven peer headings and 27 controls on one screen with no clear priority.
-  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [workModeError, setWorkModeError] = useState<string>('')
   const [workModeApplying, setWorkModeApplying] = useState(false)
 
@@ -95,31 +91,7 @@ export default function VoiceEnginePage() {
 
         <AsrTestSection workMode={workMode} speechLanguage={speechLanguage} />
 
-        {workMode === 'local' && (
-          <section className="space-y-6">
-            <button
-              type="button"
-              aria-expanded={advancedOpen}
-              aria-controls="local-advanced"
-              onClick={() => setAdvancedOpen(!advancedOpen)}
-              className="flex w-full items-center gap-2 rounded-md px-1 py-2 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ChevronDown
-                className={`h-4 w-4 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-                aria-hidden
-              />
-              <span className="font-medium">{t('voiceEngine.advanced')}</span>
-              <span className="text-xs">{t('voiceEngine.advancedDesc')}</span>
-              <span className="h-px flex-1 bg-border" aria-hidden />
-            </button>
-
-            {advancedOpen && (
-              <div id="local-advanced" className="space-y-6">
-                <LocalModeAdvancedSection />
-              </div>
-            )}
-          </section>
-        )}
+        {workMode === 'local' && <LocalModeAdvancedSection collapsible />}
       </div>
     </div>
   )

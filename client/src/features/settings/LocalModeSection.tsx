@@ -18,6 +18,7 @@ import {
   Crown,
   Mic,
   Cpu,
+  SlidersHorizontal,
   AlertCircle,
   Sparkles,
 } from 'lucide-react'
@@ -269,24 +270,33 @@ function OfflineGuideDialog({ models, onClose }: { models: ModelInfo[]; onClose:
   )
 }
 
+/** Shortens long filesystem paths to their trailing two segments for the collapsed summary line. */
+function formatCompactModelsDir(path: string): string {
+  const normalized = path.trim().replace(/[\\/]+$/, '')
+  if (!normalized) return ''
+  if (normalized.length <= 36) return normalized
+  const parts = normalized.split(/[\\/]+/).filter(Boolean)
+  if (parts.length <= 2) return normalized
+  const sep = normalized.includes('\\') && !normalized.includes('/') ? '\\' : '/'
+  return `…${sep}${parts.slice(-2).join(sep)}`
+}
+
 /** Model storage location: view / change / restore default. On change, downloaded models can optionally be migrated along. */
-function ModelsDirSection({ onChanged }: { onChanged: () => void }) {
-  const [info, setInfo] = useState<ModelsDirInfo | null>(null)
+function ModelsDirSection({
+  info,
+  onReload,
+  onChanged,
+  embedded = false,
+}: {
+  info: ModelsDirInfo | null
+  onReload: () => Promise<void>
+  onChanged: () => void
+  embedded?: boolean
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // Pending directory change: null = none; dir=null means restore the default.
   const [pending, setPending] = useState<{ dir: string | null } | null>(null)
-
-  const load = async () => {
-    try {
-      setInfo(await invoke<ModelsDirInfo>('get_models_dir'))
-    } catch {
-      /* ignore */
-    }
-  }
-  useEffect(() => {
-    void load()
-  }, [])
 
   async function pickDir() {
     setError('')
@@ -313,7 +323,7 @@ function ModelsDirSection({ onChanged }: { onChanged: () => void }) {
       // Always migrate downloaded models to the new directory automatically
       await invoke<string>('set_models_dir', { dir: pending.dir, moveExisting: true })
       setPending(null)
-      await load()
+      await onReload()
       onChanged() // Path changed; refresh the downloaded model list
     } catch (err) {
       setError(String(err))
@@ -322,83 +332,97 @@ function ModelsDirSection({ onChanged }: { onChanged: () => void }) {
     }
   }
 
-  return (
-    <Card>
-      <CardContent className="p-6">
-        <div className="mb-2 flex items-center gap-2">
-          <HardDrive className="h-4 w-4 text-muted-foreground" />
-          <h2 className="text-base font-semibold">{t('local.storageTitle')}</h2>
-          <Tooltip variant="light" content={t('local.storageHelp')}>
-            <Info className="h-3.5 w-3.5 cursor-help text-muted-foreground/50 transition-colors hover:text-muted-foreground" />
+  const body = (
+    <>
+      <div className="mb-2 flex items-center gap-2">
+        <HardDrive className="h-4 w-4 text-muted-foreground" />
+        <h2 className={embedded ? 'text-sm font-semibold' : 'text-base font-semibold'}>{t('local.storageTitle')}</h2>
+        <Tooltip variant="light" content={t('local.storageHelp')}>
+          <Info className="h-3.5 w-3.5 cursor-help text-muted-foreground/50 transition-colors hover:text-muted-foreground" />
+        </Tooltip>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-[12rem] flex-1 items-center gap-1.5 rounded-md bg-muted/30 px-3 py-2">
+          <code className="min-w-0 flex-1 select-all truncate text-xs text-muted-foreground" title={info?.current}>
+            {info?.current || t('common.loading')}
+          </code>
+          {info?.is_custom && (
+            <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+              {t('local.storageCustom')}
+            </span>
+          )}
+          <Tooltip content={t('local.openDir')}>
+            <button
+              type="button"
+              aria-label={t('local.openDirAria')}
+              onClick={() => void invoke<string>('open_models_folder')}
+              className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+            </button>
           </Tooltip>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex min-w-[12rem] flex-1 items-center gap-1.5 rounded-md bg-muted/30 px-3 py-2">
-            <code className="min-w-0 flex-1 select-all truncate text-xs text-muted-foreground" title={info?.current}>
-              {info?.current || t('common.loading')}
-            </code>
-            {info?.is_custom && (
-              <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                {t('local.storageCustom')}
-              </span>
-            )}
-            <Tooltip content={t('local.openDir')}>
-              <button
-                type="button"
-                aria-label={t('local.openDirAria')}
-                onClick={() => void invoke<string>('open_models_folder')}
-                className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden />
-              </button>
-            </Tooltip>
-          </div>
-          <Button size="sm" variant="outline" onClick={() => void pickDir()} disabled={busy}>
-            {t('local.changeLocation')}
+        <Button size="sm" variant="outline" onClick={() => void pickDir()} disabled={busy}>
+          {t('local.changeLocation')}
+        </Button>
+        {info?.is_custom && (
+          <Button size="sm" variant="ghost" onClick={requestResetDefault} disabled={busy}>
+            {t('local.restoreDefault')}
           </Button>
-          {info?.is_custom && (
-            <Button size="sm" variant="ghost" onClick={requestResetDefault} disabled={busy}>
-              {t('local.restoreDefault')}
-            </Button>
-          )}
+        )}
+      </div>
+
+      {error && <Feedback className="mt-3" tone="error" message={t('local.dirOpFailed')} detail={error} />}
+    </>
+  )
+
+  const modal = pending && (
+    <Modal
+      title={pending.dir === null ? t('local.restoreDefaultTitle') : t('local.changeLocationTitle')}
+      onClose={() => setPending(null)}
+      locked={busy}
+      panelClassName="w-[420px]"
+    >
+      <>
+        <p className="mt-2 break-all text-sm text-muted-foreground">
+          {t('local.newLocation', {
+            dir: pending.dir === null ? info?.default_dir || t('local.defaultDir') : pending.dir,
+          })}
+        </p>
+        <p className="mt-3 text-xs text-muted-foreground">{t('local.migrateNote')}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button size="sm" variant="outline" onClick={() => setPending(null)} disabled={busy}>
+            {t('common.cancel')}
+          </Button>
+          <Button size="sm" onClick={() => void applyChange()} disabled={busy}>
+            {busy ? (
+              <>
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+                {t('common.processing')}
+              </>
+            ) : (
+              t('common.confirm')
+            )}
+          </Button>
         </div>
+      </>
+    </Modal>
+  )
 
-        {error && <Feedback className="mt-3" tone="error" message={t('local.dirOpFailed')} detail={error} />}
-      </CardContent>
+  if (embedded) {
+    return (
+      <div className="p-6">
+        {body}
+        {modal}
+      </div>
+    )
+  }
 
-      {pending && (
-        <Modal
-          title={pending.dir === null ? t('local.restoreDefaultTitle') : t('local.changeLocationTitle')}
-          onClose={() => setPending(null)}
-          locked={busy}
-          panelClassName="w-[420px]"
-        >
-          <>
-            <p className="mt-2 break-all text-sm text-muted-foreground">
-              {t('local.newLocation', {
-                dir: pending.dir === null ? info?.default_dir || t('local.defaultDir') : pending.dir,
-              })}
-            </p>
-            <p className="mt-3 text-xs text-muted-foreground">{t('local.migrateNote')}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <Button size="sm" variant="outline" onClick={() => setPending(null)} disabled={busy}>
-                {t('common.cancel')}
-              </Button>
-              <Button size="sm" onClick={() => void applyChange()} disabled={busy}>
-                {busy ? (
-                  <>
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
-                    {t('common.processing')}
-                  </>
-                ) : (
-                  t('common.confirm')
-                )}
-              </Button>
-            </div>
-          </>
-        </Modal>
-      )}
+  return (
+    <Card>
+      <CardContent className="p-6">{body}</CardContent>
+      {modal}
     </Card>
   )
 }
@@ -1346,16 +1370,19 @@ export default function LocalModeSection({ speechLanguage }: Props) {
   )
 }
 
-/** Secondary local-mode settings: recognition language, compute backend, model residency,
+/** Secondary local-mode settings: compute backend, model residency,
  *  model storage location. Exported separately and placed by VoiceEnginePage after the
  *  "Recognition test" — choosing a model is the primary action; these are changed occasionally
- *  and should not come before the test entry point. */
-export function LocalModeAdvancedSection() {
+ *  and should not come before the test entry point. When `collapsible` is true, renders a
+ *  prominent summary card with live current settings that expands on click. */
+export function LocalModeAdvancedSection({ collapsible = false }: { collapsible?: boolean } = {}) {
   useT()
+  const [expanded, setExpanded] = useState(!collapsible)
   const [accelerator, setAccelerator] = useState('auto')
   const [unloadIdleMinutes, setUnloadIdleMinutes] = useState(0)
   const [devices, setDevices] = useState<GgufDevice[]>([])
   const [currentBackend, setCurrentBackend] = useState<string | null>(null)
+  const [dirInfo, setDirInfo] = useState<ModelsDirInfo | null>(null)
   // A load may already be in progress when this page opens (most commonly the background
   // warm-up at local-mode startup). The backend is not bound yet then, so showing "loading"
   // is more accurate than showing nothing.
@@ -1377,11 +1404,19 @@ export function LocalModeAdvancedSection() {
     }
   }
 
+  async function refreshDirInfo() {
+    try {
+      setDirInfo(await invoke<ModelsDirInfo>('get_models_dir'))
+    } catch {
+      /* ignore */
+    }
+  }
+
   useEffect(() => {
     void (async () => {
       setAccelerator(await getSetting<string>('localAsr.accelerator'))
       setUnloadIdleMinutes(Number(await getSetting<number>('localAsr.unloadIdleMinutes')) || 0)
-      await refreshDiagnostics()
+      await Promise.all([refreshDiagnostics(), refreshDirInfo()])
     })()
   }, [])
 
@@ -1419,109 +1454,191 @@ export function LocalModeAdvancedSection() {
     }
   }
 
-  return (
+  const backendSummary =
+    accelerator === 'auto'
+      ? diagnosticsState === 'ready'
+        ? `${t('common.auto')} (${hasGpu ? 'GPU' : 'CPU'})`
+        : t('common.auto')
+      : accelerator.toUpperCase()
+
+  const unloadSummary =
+    unloadIdleMinutes === 0
+      ? t('local.unload.never')
+      : unloadIdleMinutes === 10
+        ? t('local.unload.10m')
+        : unloadIdleMinutes === 30
+          ? t('local.unload.30m')
+          : unloadIdleMinutes === 60
+            ? t('local.unload.1h')
+            : t('local.minutes', { count: unloadIdleMinutes })
+
+  const storageSummary = dirInfo?.current
+    ? formatCompactModelsDir(dirInfo.current)
+    : t('local.advancedSummaryDefaultDir')
+
+  const liveSummary = [backendSummary, unloadSummary, storageSummary].join(' · ')
+  const fullSummaryTooltip = [backendSummary, unloadSummary, dirInfo?.current || storageSummary].join(' · ')
+
+  const backendSectionBody = (
     <>
-      <Card>
-        <CardContent className="p-6">
-          <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-center gap-3">
-              <h2 id="accelerator-heading" className="text-lg font-semibold">
-                {t('local.backendTitle')}
-              </h2>
-              <span
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-xs ${
-                  diagnosticsState === 'ready' && hasGpu
-                    ? 'border-success/30 bg-success/10 text-success-strong'
-                    : 'border-border bg-muted/40 text-muted-foreground'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${diagnosticsState === 'ready' && hasGpu ? 'bg-success' : 'bg-muted-foreground'}`}
-                  aria-hidden
-                />
-                {diagnosticsState === 'loading'
-                  ? t('local.backendChecking')
-                  : diagnosticsState === 'error'
-                    ? t('local.backendCheckFailed')
-                    : hasGpu
-                      ? t('local.backendGpuReady')
-                      : t('local.backendCpuOnly')}
-              </span>
-            </div>
-            <Segmented
-              labelledBy="accelerator-heading"
-              value={accelerator}
-              disabled={rebinding}
-              options={[
-                { value: 'auto', label: t('common.auto') },
-                { value: 'gpu', label: 'GPU' },
-                { value: 'cpu', label: 'CPU' },
-              ]}
-              onChange={(value) => void handleSelectAccelerator(value)}
-              className="shrink-0 justify-end"
+      <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <h2 id="accelerator-heading" className={collapsible ? 'text-sm font-semibold' : 'text-lg font-semibold'}>
+            {t('local.backendTitle')}
+          </h2>
+          <span
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-xs ${
+              diagnosticsState === 'ready' && hasGpu
+                ? 'border-success/30 bg-success/10 text-success-strong'
+                : 'border-border bg-muted/40 text-muted-foreground'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${diagnosticsState === 'ready' && hasGpu ? 'bg-success' : 'bg-muted-foreground'}`}
+              aria-hidden
             />
-          </div>
-          {diagnosticsState === 'ready' && hasGpu && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              {gpuSummary}
-              {/* Say "loading" while loading: the backend is bound only while a model loads, so
-                  currentBackend is always empty during that time; this used to show nothing and
-                  look like a failed check. */}
-              {loadingModel
-                ? t('local.backendLoadingModel')
-                : currentBackend
-                  ? t('local.backendCurrent', { backend: currentBackend.toUpperCase() })
-                  : ''}
-            </p>
-          )}
-          <p className="mt-1.5 text-xs text-muted-foreground">
             {diagnosticsState === 'loading'
-              ? t('local.backendHintLoading')
+              ? t('local.backendChecking')
               : diagnosticsState === 'error'
-                ? t('local.backendHintError')
+                ? t('local.backendCheckFailed')
                 : hasGpu
-                  ? t('local.backendHintGpu')
-                  : t('local.backendHintCpu')}
-          </p>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardContent className="p-6">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <h2 id="unload-idle-heading" className="text-lg font-semibold">
-                {t('local.unloadTitle')}
-              </h2>
-              <p className="mt-1 text-xs text-muted-foreground">{t('local.unloadDesc')}</p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {unloadIdleMinutes === 0
-                  ? t('local.unloadNever')
-                  : t('local.unloadAfter', {
-                      duration:
-                        unloadIdleMinutes === 60
-                          ? t('local.unload.1h')
-                          : t('local.minutes', { count: unloadIdleMinutes }),
-                    })}
-              </p>
-            </div>
-            <Segmented
-              labelledBy="unload-idle-heading"
-              value={unloadIdleMinutes}
-              options={[
-                { value: 0, label: t('local.unload.never') },
-                { value: 10, label: t('local.unload.10m') },
-                { value: 30, label: t('local.unload.30m') },
-                { value: 60, label: t('local.unload.1h') },
-              ]}
-              onChange={(value) => void handleSelectUnloadIdle(value)}
-              className="shrink-0 justify-end"
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      <ModelsDirSection onChanged={() => window.dispatchEvent(new Event(MODELS_DIR_CHANGED_EVENT))} />
+                  ? t('local.backendGpuReady')
+                  : t('local.backendCpuOnly')}
+          </span>
+        </div>
+        <Segmented
+          labelledBy="accelerator-heading"
+          value={accelerator}
+          disabled={rebinding}
+          options={[
+            { value: 'auto', label: t('common.auto') },
+            { value: 'gpu', label: 'GPU' },
+            { value: 'cpu', label: 'CPU' },
+          ]}
+          onChange={(value) => void handleSelectAccelerator(value)}
+          className="shrink-0 justify-end"
+        />
+      </div>
+      {diagnosticsState === 'ready' && hasGpu && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {gpuSummary}
+          {/* Say "loading" while loading: the backend is bound only while a model loads, so
+              currentBackend is always empty during that time; this used to show nothing and
+              look like a failed check. */}
+          {loadingModel
+            ? t('local.backendLoadingModel')
+            : currentBackend
+              ? t('local.backendCurrent', { backend: currentBackend.toUpperCase() })
+              : ''}
+        </p>
+      )}
+      <p className="mt-1.5 text-xs text-muted-foreground">
+        {diagnosticsState === 'loading'
+          ? t('local.backendHintLoading')
+          : diagnosticsState === 'error'
+            ? t('local.backendHintError')
+            : hasGpu
+              ? t('local.backendHintGpu')
+              : t('local.backendHintCpu')}
+      </p>
     </>
+  )
+
+  const unloadSectionBody = (
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <h2 id="unload-idle-heading" className={collapsible ? 'text-sm font-semibold' : 'text-lg font-semibold'}>
+          {t('local.unloadTitle')}
+        </h2>
+        <p className="mt-1 text-xs text-muted-foreground">{t('local.unloadDesc')}</p>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {unloadIdleMinutes === 0
+            ? t('local.unloadNever')
+            : t('local.unloadAfter', {
+                duration:
+                  unloadIdleMinutes === 60
+                    ? t('local.unload.1h')
+                    : t('local.minutes', { count: unloadIdleMinutes }),
+              })}
+        </p>
+      </div>
+      <Segmented
+        labelledBy="unload-idle-heading"
+        value={unloadIdleMinutes}
+        options={[
+          { value: 0, label: t('local.unload.never') },
+          { value: 10, label: t('local.unload.10m') },
+          { value: 30, label: t('local.unload.30m') },
+          { value: 60, label: t('local.unload.1h') },
+        ]}
+        onChange={(value) => void handleSelectUnloadIdle(value)}
+        className="shrink-0 justify-end"
+      />
+    </div>
+  )
+
+  if (!collapsible) {
+    return (
+      <>
+        <Card>
+          <CardContent className="p-6">{backendSectionBody}</CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-6">{unloadSectionBody}</CardContent>
+        </Card>
+        <ModelsDirSection
+          info={dirInfo}
+          onReload={refreshDirInfo}
+          onChanged={() => window.dispatchEvent(new Event(MODELS_DIR_CHANGED_EVENT))}
+        />
+      </>
+    )
+  }
+
+  return (
+    <Card className="overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls="local-engine-storage-details"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center gap-3.5 px-6 py-4 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+          <SlidersHorizontal className="h-4 w-4" aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold text-foreground">
+            {t('local.advancedCardTitle')}
+          </span>
+          <span
+            className="mt-0.5 block truncate text-xs text-muted-foreground"
+            title={fullSummaryTooltip}
+          >
+            {liveSummary}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+          <span className="hidden sm:inline">{t('local.advancedConfigure')}</span>
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`}
+            aria-hidden
+          />
+        </span>
+      </button>
+
+      {expanded && (
+        <div id="local-engine-storage-details" className="divide-y divide-border border-t border-border">
+          <div className="p-6">{backendSectionBody}</div>
+          <div className="p-6">{unloadSectionBody}</div>
+          <ModelsDirSection
+            embedded
+            info={dirInfo}
+            onReload={refreshDirInfo}
+            onChanged={() => window.dispatchEvent(new Event(MODELS_DIR_CHANGED_EVENT))}
+          />
+        </div>
+      )}
+    </Card>
   )
 }
