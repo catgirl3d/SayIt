@@ -909,6 +909,7 @@ mod tests {
             ("parakeet-tdt-0.6b-v3-gguf", european_25),
             ("parakeet-ultra-gguf", european_25),
             ("nemotron-labs-unified-asr-0.6b-gguf", european_25),
+            ("canary-1b-v2-gguf", european_25),
             ("nemotron-asr-streaming-0.6b-gguf", nemotron_36),
             ("gigaam-v3-e2e-rnnt-gguf", &["ru"]),
             ("gigaam-v3-e2e-ctc-gguf", &["ru"]),
