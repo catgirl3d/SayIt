@@ -1,5 +1,8 @@
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 
+export const DEEPGRAM_FLUX_LANGUAGES = ['ru', 'en', 'de'] as const satisfies readonly SpeechInputLanguage[]
+export type LiveSourceLanguageErrorKey = 'asr.err.deepgramFluxLanguageUnsupported'
+
 export type HotwordDelivery =
   | 'vocabulary'
   | 'context'
@@ -169,7 +172,8 @@ export function isStreamingDisplayCapable(provider: string): boolean {
  *   a live check of 3.1.
  * - qwen_realtime (qwen3-asr-flash-realtime) requires a Beijing workspace ID for its regional endpoint.
  * - qwen (qwen3-asr-flash) is non-streaming and does not support live captions.
- * - Deepgram profiles stream over their own WebSocket and need nothing beyond the API key.
+ * - Deepgram Nova-3 profiles provide the normal-dictation live-display path and need nothing
+ *   beyond the API key; Flux is live-only and intentionally excluded from this gate.
  */
 export function isStreamingDisplayReady(provider: string, qwenWorkspaceId?: string): boolean {
   if (provider === 'doubao_v2') return true
@@ -201,19 +205,31 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
   if (provider === 'deepgram') return language === 'auto' ? undefined : language
   if (provider === 'elevenlabs') return language === 'auto' ? undefined : language
   if (provider === 'deepgram_flux') {
-    return language === 'ru' || language === 'en' || language === 'de' ? language : undefined
+    return DEEPGRAM_FLUX_LANGUAGES.some((supportedLanguage) => supportedLanguage === language)
+      ? language
+      : undefined
   }
   if (provider === 'qwen_realtime') return language === 'auto' ? undefined : language
   return undefined
 }
 
-export function getCloudAsrSupportedLanguages(provider: string): SpeechInputLanguage[] | null {
+export function getCloudAsrSupportedLanguages(provider: string): readonly SpeechInputLanguage[] | null {
   if (provider === 'groq_whisper') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'mimo') return ['zh', 'en']
   if (provider === 'deepgram') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'elevenlabs') return ['ru', 'uk', 'en', 'de', 'zh']
-  if (provider === 'deepgram_flux') return ['ru', 'en', 'de']
+  if (provider === 'deepgram_flux') return DEEPGRAM_FLUX_LANGUAGES
   return null
+}
+
+export function validateLiveSourceLanguage(
+  provider: string,
+  language: SpeechInputLanguage,
+): LiveSourceLanguageErrorKey | null {
+  if (provider !== 'deepgram_flux' || language === 'auto') return null
+  return DEEPGRAM_FLUX_LANGUAGES.some((supportedLanguage) => supportedLanguage === language)
+    ? null
+    : 'asr.err.deepgramFluxLanguageUnsupported'
 }
 
 /**

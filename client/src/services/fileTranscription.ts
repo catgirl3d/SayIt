@@ -7,7 +7,7 @@ import {
   buildAsrProviderConfig,
   describeAsrMissing,
   findAsrProvider,
-  isAsrProfileEligibleForDictation,
+  supportsBatchAsr,
   type AsrProviderConfig,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
@@ -315,7 +315,7 @@ export class FileTranscriptionService {
 
   async getCloudProfiles(): Promise<{ profiles: FileTranscriptionCloudProfile[]; activeId: string }> {
     const state = await loadAsrProfiles()
-    const eligibleProfiles = state.profiles.filter(isAsrProfileEligibleForDictation)
+    const eligibleProfiles = state.profiles.filter(supportsBatchAsr)
     const windowOptionsByProvider = new Map<string, CloudWindowOptions>()
     const providers = [...new Set(eligibleProfiles.map((profile) => profile.provider))]
     // The window options only refine an optional control, so a failed lookup is
@@ -594,7 +594,8 @@ export class FileTranscriptionService {
     const profile = state.profiles.find(({ id }) => id === cloudProfileId)
     if (!profile) throw new Error(`Cloud ASR profile not found: ${cloudProfileId}`)
     if (isLiveOnlyAsrProvider(profile.provider)) {
-      throw new Error(t('asr.err.liveOnlyBatch'))
+      const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+      throw new Error(t('asr.err.liveOnlyBatch', { label }))
     }
     const profileSnapshot = { ...profile }
     const metadata = this.cloudProfileMetadata(profileSnapshot)

@@ -4,6 +4,7 @@ import uk from '@/i18n/locales/uk.json'
 import * as asrModels from '../asrModels'
 import {
   buildCloudAsrExtra,
+  DEEPGRAM_FLUX_LANGUAGES,
   getCloudAsrSupportedLanguages,
   hotwordCapabilityNoteKey,
   hotwordClientCapForModel,
@@ -20,6 +21,7 @@ import {
   resolveQwenOmniModel,
   resolveAsrDisplayModel,
   sortModelsBySpeechLanguageSupport,
+  validateLiveSourceLanguage,
 } from '../asrModels'
 
 describe('isQwenOmniProvider', () => {
@@ -119,6 +121,19 @@ describe('cloud ASR language capabilities', () => {
     expect(getCloudAsrSupportedLanguages('deepgram_flux')).toEqual(['ru', 'en', 'de'])
     expect(getCloudAsrSupportedLanguages('elevenlabs')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('qwen')).toBeNull()
+  })
+
+  it('uses one canonical Flux language tuple and validates only Flux source languages', () => {
+    expect(getCloudAsrSupportedLanguages('deepgram_flux')).toBe(DEEPGRAM_FLUX_LANGUAGES)
+    expect(DEEPGRAM_FLUX_LANGUAGES).toEqual(['ru', 'en', 'de'])
+
+    for (const language of ['auto', 'ru', 'en', 'de'] as const) {
+      expect(validateLiveSourceLanguage('deepgram_flux', language)).toBeNull()
+    }
+    expect(validateLiveSourceLanguage('deepgram_flux', 'uk')).toBe('asr.err.deepgramFluxLanguageUnsupported')
+    expect(validateLiveSourceLanguage('deepgram_flux', 'zh')).toBe('asr.err.deepgramFluxLanguageUnsupported')
+    expect(validateLiveSourceLanguage('deepgram', 'uk')).toBeNull()
+    expect(validateLiveSourceLanguage('openai_transcribe', 'zh')).toBeNull()
   })
 })
 

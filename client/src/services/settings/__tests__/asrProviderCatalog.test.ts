@@ -19,6 +19,7 @@ import {
   parseAsrProfiles,
   providersOfPlatform,
   resolveActiveAsrProfile,
+  supportsBatchAsr,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
 
@@ -659,6 +660,8 @@ describe('resolveActiveAsrProfile', () => {
 
     expect(resolveActiveAsrProfile([flux, nova], flux.id)?.id).toBe(nova.id)
     expect(resolveActiveAsrProfile([flux], flux.id)).toBeNull()
+    expect(supportsBatchAsr(nova)).toBe(true)
+    expect(supportsBatchAsr(flux)).toBe(false)
   })
 })
 

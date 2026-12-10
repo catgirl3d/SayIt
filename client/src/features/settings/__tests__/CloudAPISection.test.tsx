@@ -381,6 +381,7 @@ describe('CloudAPISection Deepgram Flux', () => {
     fireEvent.click(fluxCard)
 
     expect(screen.getByText('Live subtitles only', { exact: true })).toBeTruthy()
+    expect(screen.getByText(t('asr.msg.liveOnlyActivation', { label: 'Deepgram Flux' }))).toBeTruthy()
     expect(profileStoreMocks.saveAsrProfiles).not.toHaveBeenCalled()
 
     fireEvent.click(await screen.findByLabelText(t('asr.editAria', { title: 'Deepgram Flux' })))
@@ -445,7 +446,7 @@ describe('CloudAPISection Deepgram Flux', () => {
     fireEvent.change(await screen.findByLabelText('API Key'), { target: { value: 'flux-key' } })
     fireEvent.click(dialog.getByRole('button', { name: t('common.save') }))
 
-    expect(await screen.findByText(t('asr.msg.liveOnlySavedNotActivated'))).toBeTruthy()
+    expect(await screen.findByText(t('asr.msg.liveOnlySavedNotActivated', { label: 'Deepgram Flux' }))).toBeTruthy()
     const fluxRadio = screen.getAllByRole('radio').find((radio) => radio.getAttribute('aria-label')?.includes('Deepgram Flux'))
     expect(fluxRadio?.getAttribute('aria-checked')).toBe('false')
   })
@@ -466,7 +467,7 @@ describe('CloudAPISection Deepgram Flux', () => {
     fireEvent.click(screen.getByRole('button', { name: /Deepgram Flux/ }))
     fireEvent.click(dialog.getByRole('button', { name: t('common.save') }))
 
-    expect(await screen.findByText(t('asr.msg.liveOnlySavedReplacedActive'))).toBeTruthy()
+    expect(await screen.findByText(t('asr.msg.liveOnlySavedReplacedActive', { label: 'Deepgram Flux' }))).toBeTruthy()
     expect(screen.getAllByRole('radio')[0]?.getAttribute('aria-checked')).toBe('false')
   })
 })

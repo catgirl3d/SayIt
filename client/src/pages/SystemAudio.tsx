@@ -26,7 +26,7 @@ import {
 import { loadAsrProfiles } from '@/services/settings/asrProfileStore'
 import { loadAiProfiles } from '@/services/settings/aiProfileStore'
 import { addRuntimeEvent } from '@/services/debugLog'
-import { getCloudAsrSupportedLanguages, isLiveOnlyAsrProvider, isLiveRecognitionProvider } from '@/lib/asrModels'
+import { isLiveOnlyAsrProvider, isLiveRecognitionProvider, validateLiveSourceLanguage } from '@/lib/asrModels'
 import { isSpeechInputLanguage, type SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { getSystemAudioDualSubtitles, getSystemAudioMaxSegmentSeconds, getSystemAudioSourceLanguage, listSystemAudioDevices, systemAudioSession, type SubtitleTargetLanguage, type SystemAudioDevice, type SystemAudioState } from '@/services/systemAudio'
 import { DEFAULT_SEGMENT_SECONDS, MAX_SEGMENT_SECONDS, MIN_SEGMENT_SECONDS, SEGMENT_SECONDS_STEP } from '@/services/subtitleSegmentation'
@@ -237,12 +237,12 @@ export default function SystemAudio() {
   // not offer the setting at all.
   const liveRecognitionSupported = mode === 'cloud_api' && isLiveRecognitionProvider(selectedAsrProvider)
   const liveOnlySelected = liveRecognitionSupported && isLiveOnlyAsrProvider(selectedAsrProvider)
-  const liveOnlyLanguages = getCloudAsrSupportedLanguages(selectedAsrProvider) ?? []
-  const liveOnlySourceLanguageUnsupported = liveOnlySelected
-    && sourceLanguage !== 'auto'
-    && !liveOnlyLanguages.includes(sourceLanguage)
-  const liveOnlySourceLanguageProblem = liveOnlySourceLanguageUnsupported
-    ? t('systemAudio.deepgramFluxLanguageUnsupported')
+  const selectedAsrProviderLabel = findAsrProvider(selectedAsrProvider)?.label ?? selectedAsrProvider
+  const liveOnlySourceLanguageError = liveOnlySelected
+    ? validateLiveSourceLanguage(selectedAsrProvider, sourceLanguage)
+    : null
+  const liveOnlySourceLanguageProblem = liveOnlySourceLanguageError
+    ? t(liveOnlySourceLanguageError, { label: selectedAsrProviderLabel })
     : ''
   const effectiveLiveRecognitionEnabled = liveRecognitionEnabled || liveOnlySelected
   // The overlap experiment is a Deepgram request shape: the session only attaches the previous
@@ -675,7 +675,7 @@ export default function SystemAudio() {
                   label={t('systemAudio.liveRecognitionLabel')}
                   disabled={liveOnlySelected || !liveRecognitionReady || active || pending}
                 />
-                <p className="text-xs text-muted-foreground">{liveOnlySelected ? t('systemAudio.liveOnlyHelp') : t('systemAudio.liveRecognitionHelp')}</p>
+                <p className="text-xs text-muted-foreground">{liveOnlySelected ? t('systemAudio.liveOnlyHelp', { label: selectedAsrProviderLabel }) : t('systemAudio.liveRecognitionHelp')}</p>
               </div>
             )}
             <div className="space-y-1">

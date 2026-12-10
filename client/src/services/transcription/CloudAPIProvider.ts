@@ -3,16 +3,17 @@
 // Other ASR, or a stream that failed to open: the recording is sent after it ends (buffered, as in BufferedProvider)
 
 import {
-  getCloudAsrSupportedLanguages,
   isLiveOnlyAsrProvider,
   isLiveRecognitionProvider,
   isQwenOmniProvider,
   isStreamingDisplayReady,
+  validateLiveSourceLanguage,
 } from '@/lib/asrModels'
 import { concatByteChunks } from '@/lib/bytes'
 import {
   buildAsrProviderConfig,
   effectiveAsrCredentials,
+  findAsrProvider,
   resolveAsrRequestMetadata,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
@@ -529,9 +530,10 @@ export class CloudAPIProvider implements TranscriptionProvider {
       owner.asrEngine = metadata.engine
       owner.asrModel = metadata.model ?? profile.model
       const language = normalizeSpeechInputLanguage(startOptions.language)
-      if (isLiveOnlyAsrProvider(profile.provider) && language !== 'auto') {
-        const supported = getCloudAsrSupportedLanguages(profile.provider) ?? []
-        if (!supported.includes(language)) throw new Error(t('systemAudio.deepgramFluxLanguageUnsupported'))
+      const liveSourceLanguageError = validateLiveSourceLanguage(profile.provider, language)
+      if (liveSourceLanguageError) {
+        const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+        throw new Error(t(liveSourceLanguageError, { label }))
       }
 
       if (!await this.subscribeLiveEvents(owner)) {
@@ -582,11 +584,6 @@ export class CloudAPIProvider implements TranscriptionProvider {
       }
     } catch (error) {
       if (this.liveOwner === owner) {
-        if (
-          owner.commands?.open === 'deepgram_flux_stream_open'
-          && owner.nativeOpenAttempted
-          && !owner.terminalError
-        ) this.failLiveOwner(owner, error)
         try {
           await this.closeLiveOwner(owner)
         } catch (cleanupError) {
@@ -1086,7 +1083,8 @@ export class CloudAPIProvider implements TranscriptionProvider {
       const profile = await profileSnapshot
       if (!profile) throw new Error('No active cloud ASR profile')
       if (isLiveOnlyAsrProvider(profile.provider)) {
-        throw new Error(t('asr.err.liveOnlyDictation'))
+        const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+        throw new Error(t('asr.err.liveOnlyDictation', { label }))
       }
       this.resolvedAsrProvider = profile.provider
       if (!this.isRunCurrent(runId)) return
