@@ -305,8 +305,15 @@ describe('hotwordDeliveryForModel', () => {
   it('keeps OpenRouter hotwords only for the supported models', () => {
     expect(hotwordDeliveryForModel('openrouter_transcribe', 'openai/gpt-transcribe', 'vocabulary')).toBe('vocabulary')
     expect(hotwordDeliveryForModel('openrouter_transcribe', 'deepgram/nova-3', 'vocabulary')).toBe('vocabulary')
-    expect(hotwordDeliveryForModel('openrouter_transcribe', 'qwen/qwen3-asr-flash-2026-02-10', 'vocabulary'))
+    expect(hotwordDeliveryForModel('openrouter_transcribe', 'qwen/qwen-audio-3.1-asr-flash', 'vocabulary'))
       .toBe('protocol_has_no_slot')
+    for (const model of [
+      'x-ai/grok-stt-2.0',
+      'nvidia/nemotron-3.5-transcribe',
+      'google/gemini-3.5-transcribe',
+    ]) {
+      expect(hotwordDeliveryForModel('openrouter_transcribe', model, 'vocabulary')).toBe('vocabulary')
+    }
   })
 
   it('leaves delivery unchanged when the model is unknown or the provider is not model-gated', () => {
@@ -338,6 +345,17 @@ describe('hotwordClientCapForModel', () => {
 
   it('keeps the OpenRouter gpt-transcribe cap unchanged', () => {
     expect(hotwordClientCapForModel('openrouter_transcribe', 'openai/gpt-transcribe', 1000)).toBe(1000)
+  })
+
+  it('keeps the incoming 1000 cap for OpenRouter models without a client-side reduction', () => {
+    for (const model of [
+      'x-ai/grok-stt-2.0',
+      'nvidia/nemotron-3.5-transcribe',
+      'google/gemini-3.5-transcribe',
+      'qwen/qwen-audio-3.1-asr-flash',
+    ]) {
+      expect(hotwordClientCapForModel('openrouter_transcribe', model, 1000)).toBe(1000)
+    }
   })
 
   it('keeps the cap unchanged for an unknown model or another provider', () => {

@@ -6,6 +6,13 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 ## v0.4.2 (unreleased)
 
+### Changed
+#### Speech Recognition and Models
+- OpenRouter transcription now offers xAI Grok STT 2.0 (`x-ai/grok-stt-2.0`), NVIDIA Nemotron 3.5 Transcribe (`nvidia/nemotron-3.5-transcribe`), Qwen Audio 3.1 ASR Flash (`qwen/qwen-audio-3.1-asr-flash`), and Google Gemini 3.5 Transcribe (`google/gemini-3.5-transcribe`). SayIt no longer lists Qwen ASR Flash 2026-02-10 (`qwen/qwen3-asr-flash-2026-02-10`) or xAI Grok STT 1.0 (`x-ai/grok-stt-1.0`) because OpenRouter no longer offers them.
+
+#### Hotwords
+- Dictionary terms now reach Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe through OpenRouter. Qwen Audio 3.1 ASR Flash transcribes without dictionary terms.
+
 ### Fixed
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.

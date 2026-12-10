@@ -187,11 +187,12 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       model: 'openai/gpt-transcribe',
       models: [
         'openai/gpt-transcribe',
-        'qwen/qwen3-asr-flash-2026-02-10',
         'qwen/qwen3-asr-1.7b',
         'qwen/qwen3-asr-0.6b',
+        'qwen/qwen-audio-3.1-asr-flash',
         'microsoft/mai-transcribe-2',
         'google/chirp-3',
+        'google/gemini-3.5-transcribe',
         'microsoft/mai-transcribe-1.5',
         'openai/gpt-4o-transcribe',
         'openai/gpt-4o-mini-transcribe',
@@ -200,12 +201,13 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
         'openai/whisper-1',
         'deepgram/nova-3',
         'meta/muse-voice-transcribe-1.0',
-        'x-ai/grok-stt-1.0',
+        'x-ai/grok-stt-2.0',
         'mistralai/voxtral-mini-transcribe',
         'mistralai/voxtral-small-24b-2507-stt',
         'mistralai/voxtral-mini-3b-2507',
         'nvidia/parakeet-tdt-0.6b-v3',
         'nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b',
+        'nvidia/nemotron-3.5-transcribe',
         'fish-audio/transcribe-1',
       ],
     })
@@ -506,6 +508,22 @@ describe('parseAsrProfiles 容错', () => {
 })
 
 describe('parseAsrProfiles check invalidation on model substitution', () => {
+  it.each([
+    'qwen/qwen3-asr-flash-2026-02-10',
+    'x-ai/grok-stt-1.0',
+  ])('falls back and drops the saved check for removed OpenRouter model %s', (removedModel) => {
+    const [p] = parseAsrProfiles([{
+      id: 'openrouter-removed-model',
+      provider: 'openrouter_transcribe',
+      apiKey: 'key',
+      model: removedModel,
+      check: { ok: true, at: 100, latencyMs: 120, audioSec: 2 },
+    }])
+
+    expect(p.model).toBe('openai/gpt-transcribe')
+    expect(p.check).toBeUndefined()
+  })
+
   it('drops the previous check when the saved model is no longer selectable', () => {
     const at = Date.now()
     const [p] = parseAsrProfiles([{

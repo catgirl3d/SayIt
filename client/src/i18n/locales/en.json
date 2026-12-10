@@ -722,7 +722,7 @@
   "dict.note.deepgram": "Only when the profile enables \"Send dictionary terms to Deepgram\" (paid); up to 100 terms and a 500-token limit",
   "dict.note.groq": "Prompt-based hints, up to 224 tokens; spelling is not guaranteed",
   "dict.note.openai": "Only gpt-transcribe supports keyword hints; older OpenAI transcription models ignore dictionary terms",
-  "dict.note.openrouter": "Only OpenRouter models that support keyterms receive them (currently gpt-transcribe and Nova-3; Nova-3 is limited to 100 terms); other models transcribe without the dictionary",
+  "dict.note.openrouter": "Only OpenRouter models that support keyterms receive them (currently gpt-transcribe, Nova-3, Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe; Nova-3 is limited to 100 terms); other models transcribe without the dictionary",
   "dict.note.server": "Sent to the SayIt Worker; the Worker's ASR provider decides whether terms reach recognition (Deepgram uses keyterms, Groq ignores them)",
   "dict.note.clientCap": "SayIt sends at most {count}",
   "dict.caveat": "Hotwords only raise the **chance of a match** — they don't guarantee it, and **more is not better**. On local models that don't support ASR hotwords yet, turn on \"Send hotwords to the AI prompt\" and let AI processing fix the terms instead.",
