@@ -20,7 +20,8 @@ vi.mock('@/services/settings/asrProfileStore', () => ({ loadActiveAsrProfile: vi
 vi.mock('@/features/settings/DiagnosticsReportPanel', () => ({ default: () => null }))
 
 import * as diagnosticsPage from '../DiagnosticsPage'
-import { emptyAsrProfile } from '@/services/settings/asrProviderCatalog'
+import { t } from '@/i18n'
+import { ASR_PROVIDERS, emptyAsrProfile } from '@/services/settings/asrProviderCatalog'
 
 const checkCloudAsrHealth = Reflect.get(diagnosticsPage, 'checkCloudAsrHealth') as (
   profile: ReturnType<typeof emptyAsrProfile>,
@@ -35,11 +36,13 @@ describe('passive cloud ASR diagnostics', () => {
     mocks.getSpeechInputLanguage.mockResolvedValue('uk')
   })
 
-  it('does not send audio for new providers checked by mount or Refresh', async () => {
-    for (const provider of ['openai_transcribe', 'gemini_transcribe', 'openrouter_transcribe', 'elevenlabs']) {
-      const item = await checkCloudAsrHealth({ ...emptyAsrProfile(provider), apiKey: 'test-key' })
+  it('does not send audio for manual-only providers checked by mount or Refresh', async () => {
+    const manualOnly = ASR_PROVIDERS.filter((p) => p.manualTestOnly)
+    expect(manualOnly.length).toBeGreaterThan(0)
+    for (const provider of manualOnly) {
+      const item = await checkCloudAsrHealth({ ...emptyAsrProfile(provider.id), apiKey: 'test-key' })
       expect(item.status).toBe('unknown')
-      expect(item.detail).toBeTruthy()
+      expect(item.detail).toBe(t('diagnostics.asrManualOnly'))
     }
     expect(mocks.testAsrConnection).not.toHaveBeenCalled()
   })
@@ -60,9 +63,17 @@ describe('passive cloud ASR diagnostics', () => {
   })
 
   it('keeps existing automatic checks and missing-key errors', async () => {
-    const groq = { ...emptyAsrProfile('groq_whisper'), apiKey: 'groq-key' }
-    await expect(checkCloudAsrHealth(groq)).resolves.toMatchObject({ status: 'ok' })
-    expect(mocks.testAsrConnection).toHaveBeenCalledWith(groq, 'uk')
+    const soniox = { ...emptyAsrProfile('soniox'), apiKey: 'soniox-key' }
+    await expect(checkCloudAsrHealth(soniox)).resolves.toMatchObject({ status: 'ok' })
+    expect(mocks.testAsrConnection).toHaveBeenCalledWith(soniox, 'uk')
+
+    for (const provider of ASR_PROVIDERS.filter((p) => !p.manualTestOnly && !p.customEndpoint)) {
+      mocks.testAsrConnection.mockClear()
+      const profile = { ...emptyAsrProfile(provider.id), apiKey: 'test-key' }
+      await checkCloudAsrHealth(profile)
+      expect(mocks.testAsrConnection).toHaveBeenCalledTimes(1)
+      expect(mocks.testAsrConnection).toHaveBeenCalledWith(profile, 'uk')
+    }
 
     mocks.testAsrConnection.mockClear()
     const missingKey = await checkCloudAsrHealth(emptyAsrProfile('openai_transcribe'))

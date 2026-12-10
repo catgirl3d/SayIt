@@ -149,6 +149,20 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(ASR_PROVIDERS.map((p) => p.id)).toEqual(before)
   })
 
+  /** Diagnostics probes only these providers after an explicit user action. */
+  it('marks exactly the providers whose Diagnostics check is manual-only', () => {
+    expect(ASR_PROVIDERS.filter((p) => p.manualTestOnly).map((p) => p.id).sort()).toEqual([
+      'deepgram',
+      'elevenlabs',
+      'gemini_transcribe',
+      'groq_whisper',
+      'mimo',
+      'openai_transcribe',
+      'openrouter_transcribe',
+      'qwen',
+    ])
+  })
+
   it('Qwen Audio catalog identifies the active 3.1 model without unverified quality claims', () => {
     const provider = findAsrProvider('qwen_audio_stream')
 

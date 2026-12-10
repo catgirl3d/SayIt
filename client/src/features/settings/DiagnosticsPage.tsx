@@ -50,12 +50,7 @@ export async function checkCloudAsrHealth(profile: AsrProfile | null): Promise<H
     return { id: 'asr', label: t('diagnostics.health.asr'), status: 'error', detail: t('diagnostics.missingKey', { provider: displayName }) }
   }
 
-  if (
-    profile.provider === 'openai_transcribe'
-    || profile.provider === 'gemini_transcribe'
-    || profile.provider === 'openrouter_transcribe'
-    || profile.provider === 'elevenlabs'
-  ) {
+  if (provider?.manualTestOnly) {
     return { id: 'asr', label: t('diagnostics.health.asr'), status: 'unknown', detail: t('diagnostics.asrManualOnly') }
   }
 

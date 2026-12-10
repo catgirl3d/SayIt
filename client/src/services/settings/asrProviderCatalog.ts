@@ -93,6 +93,12 @@ export interface AsrProviderEntry {
   /** 需要百炼「业务空间 ID」才能用 */
   needsWorkspaceId?: boolean
   customEndpoint?: boolean
+  /**
+   * The Diagnostics page does not probe this provider on mount or Refresh: its
+   * connection test sends audio to a billable transcription endpoint or cannot
+   * verify credentials without a real request. The user runs it from ASR settings.
+   */
+  manualTestOnly?: boolean
 }
 
 export type CustomAsrProtocol = 'transcriptions' | 'chat' | 'auto'
@@ -191,6 +197,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'qwen',
     availability: 'mainland_china',
     get blurb() { return t('asrProvider.qwenBlurb') },
+    manualTestOnly: true,
   },
   {
     id: 'qwen_realtime',
@@ -236,6 +243,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'mimo',
     availability: 'mainland_china',
     get blurb() { return t('asrProvider.mimoBlurb') },
+    manualTestOnly: true,
   },
   // Deepgram: the first global provider with real live captions. All five SayIt
   // languages (ru/uk/en/de/zh) are documented for Nova-3; mixed Russian-English
@@ -249,6 +257,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     availability: 'global',
     get blurb() { return t('asrProvider.deepgramBlurb') },
     streaming: true,
+    manualTestOnly: true,
   },
   {
     id: 'deepgram_flux',
@@ -267,6 +276,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'elevenlabs',
     availability: 'global',
     get blurb() { return t('asrProvider.elevenlabsBlurb') },
+    manualTestOnly: true,
   },
   {
     id: 'groq_whisper',
@@ -276,6 +286,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'groq',
     availability: 'global',
     get blurb() { return t('asrProvider.groqBlurb') },
+    manualTestOnly: true,
   },
   {
     id: 'openai_transcribe',
@@ -285,6 +296,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'openai',
     availability: 'global',
     get blurb() { return t('asrProvider.openaiBlurb') },
+    manualTestOnly: true,
   },
   {
     id: 'gemini_transcribe',
@@ -294,6 +306,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'gemini',
     availability: 'global',
     get blurb() { return t('asrProvider.geminiBlurb') },
+    manualTestOnly: true,
   },
   {
     id: 'gemini_live',
@@ -313,6 +326,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'openrouter',
     availability: 'global',
     get blurb() { return t('asrProvider.openrouterBlurb') },
+    manualTestOnly: true,
   },
   // Soniox async API: text arrives after the whole recording is uploaded and processed,
   // so this is intentionally a batch-only card. The model supports all SayIt speech
