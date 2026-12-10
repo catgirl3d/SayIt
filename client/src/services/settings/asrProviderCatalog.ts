@@ -20,6 +20,7 @@ import {
 import {
   buildCloudAsrExtra,
   CUSTOM_ASR_PROVIDER,
+  ELEVENLABS_ASR_MODEL,
   isQwenOmniProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
@@ -246,7 +247,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
   {
     id: 'elevenlabs',
     get label() { return t('asrProvider.elevenlabs') },
-    model: 'scribe_v3',
+    model: ELEVENLABS_ASR_MODEL,
     platform: 'elevenlabs',
     availability: 'global',
     get blurb() { return t('asrProvider.elevenlabsBlurb') },

@@ -129,6 +129,8 @@ export function resolveQwenOmniModel(provider: string): string | undefined {
   return QWEN_OMNI_MODEL_MAP[provider]
 }
 
+export const ELEVENLABS_ASR_MODEL = 'scribe_v3'
+
 /** ASR 供应商 key → 显示用的模型 ID */
 const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   doubao_v2: 'Doubao-Seed-ASR-2.0',
@@ -141,7 +143,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   gemini_transcribe: 'gemini-3.5-transcribe',
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
-  elevenlabs: 'scribe_v3',
+  elevenlabs: ELEVENLABS_ASR_MODEL,
   ...QWEN_OMNI_MODEL_MAP,
 }
 

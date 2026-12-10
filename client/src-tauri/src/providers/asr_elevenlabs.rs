@@ -9,6 +9,7 @@ const DEFAULT_MODEL: &str = "scribe_v3";
 const SCOPE: &str = "elevenlabs/asr";
 const TEST_SCOPE: &str = "elevenlabs/asr-test";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+// ElevenLabs rejects audio shorter than 100 ms.
 const MIN_AUDIO_MS: u64 = 100;
 
 fn resolve_model(config: &AsrProviderConfig) -> String {
@@ -56,12 +57,12 @@ fn request_client() -> Result<&'static reqwest::Client, &'static str> {
 }
 
 fn build_request_to(
+    client: &reqwest::Client,
     endpoint: &str,
     api_key: &str,
     form: reqwest::multipart::Form,
     request_timeout: Duration,
 ) -> Result<reqwest::Request, String> {
-    let client = request_client().map_err(str::to_string)?;
     client
         .post(endpoint)
         .header("xi-api-key", api_key.trim())
@@ -168,15 +169,19 @@ async fn request_transcription(
             ),
         )
     })?;
-    let request = build_request_to(endpoint, api_key, form, request_timeout)
+    let request = build_request_to(&client, endpoint, api_key, form, request_timeout)
         .map_err(|error| diag::fail(scope, "build_request", error))?;
     let response = client.execute(request).await.map_err(|error| {
-        let detail = if error.is_timeout() {
-            format!("Request failed: timed out ({})", error)
+        if error.is_timeout() {
+            diag::fail_code(
+                scope,
+                "http_send",
+                "provider_timeout",
+                format!("Request failed: timed out ({})", error),
+            )
         } else {
-            format!("Request failed: {}", error)
-        };
-        diag::fail(scope, "http_send", detail)
+            diag::fail(scope, "http_send", format!("Request failed: {}", error))
+        }
     })?;
     let status = response.status();
     let headers = response.headers().clone();
@@ -185,12 +190,23 @@ async fn request_transcription(
         return Err(http_status_error(scope, status, &summary));
     }
     let body = response.text().await.map_err(|error| {
-        let detail = if error.is_timeout() {
-            format!("Failed to read response: timed out ({})", error)
+        if error.is_timeout() {
+            diag::fail_code(
+                scope,
+                "read_body",
+                "provider_timeout",
+                format!(
+                    "Failed to read response: timed out ({}) ({})",
+                    error, summary
+                ),
+            )
         } else {
-            format!("Failed to read response: {}", error)
-        };
-        diag::fail(scope, "read_body", format!("{} ({})", detail, summary))
+            diag::fail(
+                scope,
+                "read_body",
+                format!("Failed to read response: {} ({})", error, summary),
+            )
+        }
     })?;
     let text = parse_response_body(&body, scope, &summary)?;
     Ok((text, body))
