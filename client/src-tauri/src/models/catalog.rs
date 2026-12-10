@@ -945,7 +945,9 @@ mod tests {
         }
     }
 
-    /// Ordering contract: list order defines UI order, monotonically decreasing in speed.
+    /// Catalog convention: entries are listed from fastest to slowest. The settings UI orders
+    /// families itself (see `get_available_models`), so list order only places models that
+    /// belong to no family.
     #[test]
     fn models_are_ordered_from_fast_to_slow() {
         let models = get_available_models();
