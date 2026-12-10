@@ -263,6 +263,7 @@ mod tests {
             "qwen_omni_35_plus",
             "qwen_omni_35_flash",
             "qwen_omni_38_realtime",
+            "gemini_live",
             "mystery-provider",
         ] {
             assert_eq!(window_seconds(provider), 20, "{provider}");
@@ -285,6 +286,7 @@ mod tests {
             ("aliyun", vec![20, 60, 180]),
             ("qwen_realtime", vec![20, 60, 180]),
             ("groq_whisper", Vec::new()),
+            ("gemini_live", Vec::new()),
             ("mystery-provider", Vec::new()),
         ] {
             assert_eq!(window_options(provider), expected, "{provider}");
@@ -347,6 +349,7 @@ mod tests {
             "doubao_v2",
             "qwen_audio_stream",
             "qwen_omni",
+            "gemini_live",
             "mystery-provider",
         ] {
             assert_eq!(request_timeout(provider), None, "{provider}");

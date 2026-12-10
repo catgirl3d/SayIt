@@ -264,6 +264,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
   const supportedLanguages = activeProvider ? getCloudAsrSupportedLanguages(activeProvider) : null
   const sendsLanguageHint = activeProvider === 'openai_transcribe'
     || activeProvider === 'gemini_transcribe'
+    || activeProvider === 'gemini_live'
     || activeProvider === 'openrouter_transcribe'
     || activeProvider === 'qwen_realtime'
     || activeProvider === CUSTOM_ASR_PROVIDER

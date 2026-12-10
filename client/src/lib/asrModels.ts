@@ -144,6 +144,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   groq_whisper: 'whisper-large-v3-turbo',
   openai_transcribe: 'gpt-transcribe',
   gemini_transcribe: 'gemini-3.5-transcribe',
+  gemini_live: 'gemini-3.5-transcribe-live',
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
   deepgram_flux: 'flux-general-multi',
@@ -158,10 +159,11 @@ export function resolveAsrDisplayModel(providerKey: string): string {
 
 /** Whether an ASR provider may support live transcription, ignoring runtime prerequisites.
  * qwen3-asr-flash (qwen) is a non-streaming HTTP model; only qwen3-asr-flash-realtime
- * and Qwen Audio 3.1 support streaming among the Qwen providers. */
+ * and Qwen Audio 3.1 support streaming among the Qwen providers. Gemini Live uses the
+ * native Live API WebSocket transport. */
 export function isStreamingDisplayCapable(provider: string): boolean {
   return provider === 'doubao_v2' || provider === 'qwen_realtime' || provider === 'qwen_audio_stream'
-    || provider === 'deepgram'
+    || provider === 'deepgram' || provider === 'gemini_live'
 }
 
 /**
@@ -174,10 +176,12 @@ export function isStreamingDisplayCapable(provider: string): boolean {
  * - qwen (qwen3-asr-flash) is non-streaming and does not support live captions.
  * - Deepgram Nova-3 profiles provide the normal-dictation live-display path and need nothing
  *   beyond the API key; Flux is live-only and intentionally excluded from this gate.
+ * - gemini_live streams over the native Gemini Live API and needs nothing beyond the API key.
  */
 export function isStreamingDisplayReady(provider: string, qwenWorkspaceId?: string): boolean {
   if (provider === 'doubao_v2') return true
   if (provider === 'deepgram') return true
+  if (provider === 'gemini_live') return true
   if (provider === 'qwen_audio_stream') return true
   if (provider === 'qwen_realtime') {
     return Boolean(qwenWorkspaceId && qwenWorkspaceId.trim())
@@ -219,6 +223,7 @@ export function getCloudAsrSupportedLanguages(provider: string): readonly Speech
   if (provider === 'deepgram') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'deepgram_flux') return DEEPGRAM_FLUX_LANGUAGES
   if (provider === 'elevenlabs') return ['ru', 'uk', 'en', 'de', 'zh']
+  if (provider === 'gemini_live') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
 }
 
@@ -303,6 +308,7 @@ export function buildCloudAsrExtra(
   if (
     provider === 'openai_transcribe'
     || provider === 'gemini_transcribe'
+    || provider === 'gemini_live'
     || provider === 'openrouter_transcribe'
     || provider === CUSTOM_ASR_PROVIDER
   ) {

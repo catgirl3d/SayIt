@@ -21,6 +21,7 @@ const profileStoreMocks = vi.hoisted(() => ({
 const coreMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 const testAudioMocks = vi.hoisted(() => ({ prepareTestPcm: vi.fn() }))
 const diagnosticsMocks = vi.hoisted(() => ({ testAsrConnection: vi.fn() }))
+const asrModelMocks = vi.hoisted(() => ({ getCloudAsrSupportedLanguages: vi.fn() }))
 
 vi.mock('@/services/store', () => ({
   getSetting: storeMocks.getSetting,
@@ -46,12 +47,45 @@ vi.mock('@/services/diagnostics', () => ({
   testAsrConnection: diagnosticsMocks.testAsrConnection,
 }))
 
+vi.mock('@/lib/asrModels', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/asrModels')>()
+  asrModelMocks.getCloudAsrSupportedLanguages.mockImplementation(actual.getCloudAsrSupportedLanguages)
+  return { ...actual, getCloudAsrSupportedLanguages: asrModelMocks.getCloudAsrSupportedLanguages }
+})
+
 const profile = { ...emptyAsrProfile('mimo'), id: 'a-test', apiKey: 'test-key' }
 const cardTitle = findAsrProvider('mimo')?.label ?? 'mimo'
 const saveFailure = new Error('disk full')
 const deleteFailureText = t('asr.msg.deleteFailed', { message: t('err.connectFailed') })
 const saveFailureText = t('asr.msg.saveFailed', { message: t('err.connectFailed') })
 const checkSaveFailureText = t('asr.msg.testSaveFailed', { message: t('err.connectFailed') })
+
+describe('CloudAPISection language hints', () => {
+  const geminiLiveProfile = {
+    ...emptyAsrProfile('gemini_live'),
+    id: 'gemini-live-language-hint',
+    apiKey: 'test-key',
+    model: 'gemini-3.5-transcribe-live',
+  }
+
+  beforeEach(() => {
+    storeMocks.getSetting.mockReset()
+    profileStoreMocks.loadAsrProfiles.mockReset()
+    storeMocks.getSetting.mockImplementation(async (_key: string, fallback: unknown) => fallback)
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [geminiLiveProfile],
+      activeId: geminiLiveProfile.id,
+    })
+  })
+
+  it('uses the language-sent hint for Gemini Live', async () => {
+    asrModelMocks.getCloudAsrSupportedLanguages.mockImplementationOnce(() => null)
+    render(<CloudAPISection speechLanguage="uk" />)
+
+    expect(await screen.findByText(t('asr.lang.hintSent'))).toBeTruthy()
+    expect(screen.queryByText(t('asr.lang.autoOnly'))).toBeNull()
+  })
+})
 
 describe('CloudAPISection persistence failures', () => {
   beforeEach(() => {

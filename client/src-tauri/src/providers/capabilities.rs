@@ -32,6 +32,7 @@ const CLOUD_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
     ("openai_transcribe", HotwordDelivery::Vocabulary, None),
     ("gemini_transcribe", HotwordDelivery::Vocabulary, Some(100)),
     ("elevenlabs", HotwordDelivery::NotWiredUp, None),
+    ("gemini_live", HotwordDelivery::Vocabulary, Some(100)),
     (
         "openrouter_transcribe",
         HotwordDelivery::Vocabulary,
@@ -235,7 +236,7 @@ pub async fn test_asr_connection() {}
                 "{provider}"
             );
         }
-        for provider in ["mimo", "local"] {
+        for provider in ["elevenlabs", "mimo", "local"] {
             assert_eq!(
                 hotword_capability(provider).delivery,
                 HotwordDelivery::NotWiredUp,
@@ -245,6 +246,7 @@ pub async fn test_asr_connection() {}
         for provider in [
             "qwen_audio_stream",
             "gemini_transcribe",
+            "gemini_live",
             "openai_transcribe",
             "openrouter_transcribe",
             "deepgram",
@@ -277,6 +279,10 @@ pub async fn test_asr_connection() {}
             Some(crate::providers::asr_gemini::hotword_limit_for_docs())
         );
         assert_eq!(
+            hotword_capability("gemini_live").client_cap,
+            Some(crate::providers::asr_gemini::hotword_limit_for_docs())
+        );
+        assert_eq!(
             hotword_capability("deepgram").client_cap,
             Some(crate::providers::asr_deepgram::hotword_limit_for_docs())
         );
@@ -297,6 +303,7 @@ pub async fn test_asr_connection() {}
             capped_providers,
             [
                 "deepgram",
+                "gemini_live",
                 "gemini_transcribe",
                 "openrouter_transcribe",
                 "qwen_audio_stream",
@@ -331,6 +338,7 @@ pub async fn test_asr_connection() {}
                 "gemini_transcribe",
                 (HotwordDelivery::Vocabulary, Some(100)),
             ),
+            ("gemini_live", (HotwordDelivery::Vocabulary, Some(100))),
             (
                 "openrouter_transcribe",
                 (HotwordDelivery::Vocabulary, Some(1000)),

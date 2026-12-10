@@ -2119,6 +2119,442 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
   })
 })
 
+describe('CloudAPIProvider Gemini Live streaming', () => {
+  const geminiProfile = {
+    id: 'gemini-live-account',
+    provider: 'gemini_live',
+    apiKey: 'gemini-key',
+    appId: '',
+    model: 'gemini-3.5-transcribe-live',
+    omniPrompt: '',
+  }
+
+  beforeEach(() => {
+    mocks.invoke.mockReset()
+    mocks.getSetting.mockReset()
+    mocks.loadActiveAsrProfile.mockReset()
+    mocks.listen.mockReset()
+    mocks.listeners.clear()
+    mocks.eventOrder.length = 0
+    mocks.boundaryOrder.length = 0
+    mocks.polishWithClientAi.mockReset()
+    mocks.addRuntimeEvent.mockReset()
+
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'streamingDisplayEnabled' ? true : getDefault(key, fallback)
+    ))
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'cloud_transcribe') return { text: 'recognized', elapsed_ms: 24 }
+      if (command === 'gemini_stream_finish') return 'streamed'
+      return undefined
+    })
+    mocks.listen.mockImplementation(async (
+      eventName: string,
+      handler: (event: { payload: unknown }) => void,
+    ) => {
+      mocks.eventOrder.push(eventName)
+      const listeners = mocks.listeners.get(eventName) ?? new Set()
+      listeners.add(handler)
+      mocks.listeners.set(eventName, listeners)
+      return () => listeners.delete(handler)
+    })
+    mocks.polishWithClientAi.mockImplementation(async ({ asrText }: { asrText: string }) => ({
+      llmText: asrText,
+      llmMs: 0,
+      aiSource: 'none',
+      aiStatus: 'skipped',
+    }))
+  })
+
+  async function prepareGeminiRun(startOptions: Partial<StartOptions> = {}) {
+    mocks.loadActiveAsrProfile.mockResolvedValueOnce(geminiProfile)
+    const callbacks = {
+      onASR: vi.fn(),
+      onFinal: vi.fn(),
+      onError: vi.fn(),
+      onDone: vi.fn(),
+      onPartialASR: vi.fn(),
+    }
+    const provider = new CloudAPIProvider()
+    await provider.connect(callbacks)
+    expect(provider.start({ runId: 1, language: 'uk', ...startOptions })).toBe(true)
+    return { provider, callbacks }
+  }
+
+  async function recordGeminiStream(audioChunks: Uint8Array[]) {
+    const { provider, callbacks } = await prepareGeminiRun()
+    for (const chunk of audioChunks) provider.sendAudio(chunk.buffer as ArrayBuffer)
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_open')).toHaveLength(1))
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_send')).toHaveLength(1))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+    return { provider, callbacks }
+  }
+
+  it('ignores stale provider partials without clearing the expected Gemini provider', async () => {
+    const { provider, callbacks } = await prepareGeminiRun()
+    await vi.waitFor(() => expect(mocks.listeners.get('asr-partial')?.size).toBe(1))
+    const emitPartial = (payload: Record<string, unknown>) => {
+      for (const listener of mocks.listeners.get('asr-partial') ?? []) listener({ payload })
+    }
+
+    emitPartial({ provider: 'deepgram', text: 'stale Deepgram text' })
+    emitPartial({ provider: 'gemini_live', text: 'Gemini text' })
+    emitPartial({ provider: 'deepgram', text: 'another stale text' })
+    emitPartial({ text: 'legacy payload text' })
+
+    expect(callbacks.onPartialASR).toHaveBeenCalledTimes(2)
+    expect(callbacks.onPartialASR).toHaveBeenNthCalledWith(1, 'Gemini text')
+    expect(callbacks.onPartialASR).toHaveBeenNthCalledWith(2, 'legacy payload text')
+
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+  })
+
+  it('opens the native stream, preserves startup audio, forwards partial snapshots, and finishes without HTTP', async () => {
+    let resolveOpen!: () => void
+    let openArgs!: Record<string, unknown>
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === 'gemini_stream_open') {
+        openArgs = args as Record<string, unknown>
+        return new Promise<void>((resolve) => { resolveOpen = resolve })
+      }
+      if (command === 'gemini_stream_finish') return 'live text'
+      return undefined
+    })
+
+    const { provider, callbacks } = await prepareGeminiRun()
+    const first = new Uint8Array(16_000).fill(1)
+    const second = new Uint8Array(16_000).fill(2)
+    provider.sendAudio(first.buffer as ArrayBuffer)
+    provider.sendAudio(second.buffer as ArrayBuffer)
+
+    await vi.waitFor(() => expect(resolveOpen).toBeTypeOf('function'))
+    const partialIndex = mocks.boundaryOrder.indexOf('listen:asr-partial')
+    const openIndex = mocks.boundaryOrder.indexOf('invoke:gemini_stream_open')
+    expect(partialIndex).toBeGreaterThanOrEqual(0)
+    expect(partialIndex).toBeLessThan(openIndex)
+    for (const listener of mocks.listeners.get('asr-partial') ?? []) {
+      listener({ payload: { provider: 'gemini_live', text: 'whole snapshot' } })
+    }
+    expect(callbacks.onPartialASR).toHaveBeenCalledWith('whole snapshot')
+
+    resolveOpen()
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_send')).toHaveLength(1))
+
+    expect(openArgs).toEqual({
+      config: {
+        provider: 'gemini_live',
+        api_key: 'gemini-key',
+        app_id: '',
+        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+      },
+      sampleRate: 16_000,
+      hotwords: [],
+    })
+    expect(mocks.invoke.mock.calls.find(([command]) => command === 'gemini_stream_send')?.[1]).toEqual({
+      pcmB64: uint8ArrayToBase64(new Uint8Array([...first, ...second])),
+    })
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_finish')).toEqual([
+      ['gemini_stream_finish'],
+    ])
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: 'live text',
+      asrEngine: 'gemini_live',
+      asrModel: 'gemini-3.5-transcribe-live',
+    }))
+  })
+
+  it('closes once and falls back when the Gemini stream open fails', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'gemini_stream_open') throw new Error('live open failed')
+      if (command === 'cloud_transcribe') return { text: 'buffered recovery', elapsed_ms: 42 }
+      return undefined
+    })
+
+    const { provider, callbacks } = await prepareGeminiRun()
+    const audio = new Uint8Array(16_000).fill(6)
+    provider.sendAudio(audio.buffer as ArrayBuffer)
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_open')).toHaveLength(1))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
+
+    const cloudCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')
+    expect(cloudCalls).toHaveLength(1)
+    expect((cloudCalls[0][1] as { request: { audio_b64: string; asr_config: Record<string, unknown> } }).request).toMatchObject({
+      audio_b64: uint8ArrayToBase64(audio),
+      asr_config: {
+        provider: 'gemini_live',
+        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+      },
+    })
+    const commands = mocks.invoke.mock.calls.map(([command]) => command)
+    expect(commands.indexOf('gemini_stream_close')).toBeLessThan(commands.indexOf('cloud_transcribe'))
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: 'buffered recovery',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+
+    provider.cancel()
+    await Promise.resolve()
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1)
+  })
+
+  it('does not close Gemini when setup fails before the native open', async () => {
+    mocks.listen.mockRejectedValueOnce(new Error('partial subscription failed'))
+
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_open')).toHaveLength(0)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(0)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')).toHaveLength(1)
+  })
+
+  it.each([
+    { name: 'captions are off', settingOn: false, startOptions: {} },
+    { name: 'streaming is disabled for the run', settingOn: true, startOptions: { disableStreaming: true } },
+  ])('uses the buffered route when $name', async ({ settingOn, startOptions }) => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'streamingDisplayEnabled' ? settingOn : getDefault(key, fallback)
+    ))
+    const { provider, callbacks } = await prepareGeminiRun(startOptions)
+    const audio = new Uint8Array(16_000).fill(7)
+    provider.sendAudio(audio.buffer as ArrayBuffer)
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    const cloudCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')
+    expect(cloudCalls).toHaveLength(1)
+    expect((cloudCalls[0][1] as { request: Record<string, unknown> }).request).toMatchObject({
+      sample_rate: 16_000,
+      audio_b64: uint8ArrayToBase64(audio),
+      asr_config: {
+        provider: 'gemini_live',
+        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+      },
+    })
+    expect(mocks.invoke.mock.calls.some(([command]) => (
+      command === 'gemini_stream_open' || command === 'gemini_stream_send' || command === 'gemini_stream_finish'
+    ))).toBe(false)
+  })
+
+  it('stamps Gemini batch metadata on a captions-off one-shot result', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'streamingDisplayEnabled' ? false : getDefault(key, fallback)
+    ))
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: 'recognized',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+  })
+
+  it('stamps Gemini batch metadata on empty one-shot ASR results', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'streamingDisplayEnabled' ? false : getDefault(key, fallback)
+    ))
+    mocks.invoke.mockImplementation(async (command: string) => (
+      command === 'cloud_transcribe' ? { text: '', elapsed_ms: 42 } : undefined
+    ))
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(callbacks.onASR).toHaveBeenCalledWith(expect.objectContaining({
+      text: '',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: '',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+  })
+
+  it('falls back once with the full recording when stream finish fails', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'gemini_stream_finish') throw new Error('live finish failed')
+      if (command === 'cloud_transcribe') return { text: 'recovered text', elapsed_ms: 42 }
+      return undefined
+    })
+    const first = new Uint8Array(16_000).fill(3)
+    const second = new Uint8Array(16_000).fill(4)
+    const { callbacks } = await recordGeminiStream([first, second])
+
+    const cloudCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')
+    expect(cloudCalls).toHaveLength(1)
+    expect((cloudCalls[0][1] as { request: { audio_b64: string; asr_config: Record<string, unknown> } }).request).toMatchObject({
+      audio_b64: uint8ArrayToBase64(new Uint8Array([...first, ...second])),
+      asr_config: {
+        provider: 'gemini_live',
+        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+      },
+    })
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_finish')).toHaveLength(1)
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recovered text' }))
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
+    const commands = mocks.invoke.mock.calls.map(([command]) => command)
+    expect(commands.indexOf('gemini_stream_close')).toBeLessThan(commands.indexOf('cloud_transcribe'))
+  })
+
+  it('falls back once with the full recording when a stream send fails', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'gemini_stream_send') throw new Error('live send failed')
+      if (command === 'cloud_transcribe') return { text: 'recovered text', elapsed_ms: 42 }
+      return undefined
+    })
+    const { provider, callbacks } = await prepareGeminiRun()
+    const audio = new Uint8Array(16_000).fill(5)
+    provider.sendAudio(audio.buffer as ArrayBuffer)
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_send')).toHaveLength(1))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    const cloudCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')
+    expect(cloudCalls).toHaveLength(1)
+    expect((cloudCalls[0][1] as { request: { audio_b64: string } }).request.audio_b64).toBe(uint8ArrayToBase64(audio))
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'gemini_stream_finish')).toBe(false)
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recovered text' }))
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
+    const commands = mocks.invoke.mock.calls.map(([command]) => command)
+    expect(commands.indexOf('gemini_stream_close')).toBeLessThan(commands.indexOf('cloud_transcribe'))
+  })
+
+  it('closes the native Gemini session when cancelled', async () => {
+    const { provider } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.some(([command]) => command === 'gemini_stream_open')).toBe(true))
+    provider.cancel()
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toEqual([
+      ['gemini_stream_close'],
+    ])
+  })
+
+  it('waits for a pending native open before choosing a recognition route on early stop', async () => {
+    let resolveOpen!: () => void
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'gemini_stream_open') return new Promise<void>((resolve) => { resolveOpen = resolve })
+      if (command === 'gemini_stream_finish') return 'streamed after early stop'
+      if (command === 'cloud_transcribe') return { text: 'unexpected buffered result', elapsed_ms: 42 }
+      return undefined
+    })
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    await vi.waitFor(() => expect(resolveOpen).toBeTypeOf('function'))
+    expect(provider.stop()).toBe(true)
+    await Promise.resolve()
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'gemini_stream_finish')).toBe(false)
+
+    resolveOpen()
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_finish')).toHaveLength(1)
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+  })
+
+  it('waits for the previous Gemini close before a new buffered run starts', async () => {
+    let resolveOpen!: () => void
+    let resolveClose!: () => void
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'gemini_stream_open') return new Promise<void>((resolve) => { resolveOpen = resolve })
+      if (command === 'gemini_stream_close') return new Promise<void>((resolve) => { resolveClose = resolve })
+      if (command === 'cloud_transcribe') return { text: 'buffered result', elapsed_ms: 42 }
+      return undefined
+    })
+    const provider = new CloudAPIProvider()
+    const callbacks = { onDone: vi.fn(), onError: vi.fn() }
+    mocks.loadActiveAsrProfile.mockResolvedValue(geminiProfile)
+    await provider.connect(callbacks)
+
+    expect(provider.start({ runId: 1, language: 'uk' })).toBe(true)
+    provider.sendAudio(new ArrayBuffer(16_000))
+    await vi.waitFor(() => expect(resolveOpen).toBeTypeOf('function'))
+
+    expect(provider.start({ runId: 2, language: 'uk', disableStreaming: true })).toBe(true)
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await Promise.resolve()
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+
+    resolveOpen()
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    resolveClose()
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+    const commands = mocks.invoke.mock.calls.map(([command]) => command)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')).toHaveLength(1)
+    expect(commands.indexOf('gemini_stream_close')).toBeLessThan(commands.indexOf('cloud_transcribe'))
+  })
+
+  it('waits for the previous close before subscribing on a Gemini disableStreaming run', async () => {
+    let resolveOpen!: () => void
+    let resolveClose!: () => void
+    let partialListenCount = 0
+    let secondPartialHandler: ((event: { payload: unknown }) => void) | undefined
+    const baseListen = mocks.listen.getMockImplementation()
+    mocks.listen.mockImplementation(async (
+      eventName: string,
+      handler: (event: { payload: unknown }) => void,
+    ) => {
+      const unlisten = await baseListen?.(eventName, handler)
+      if (eventName === 'asr-partial') {
+        partialListenCount++
+        if (partialListenCount === 2) secondPartialHandler = handler
+      }
+      return unlisten ?? (() => {})
+    })
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'gemini_stream_open') return new Promise<void>((resolve) => { resolveOpen = resolve })
+      if (command === 'gemini_stream_close') return new Promise<void>((resolve) => { resolveClose = resolve })
+      return undefined
+    })
+    mocks.loadActiveAsrProfile.mockResolvedValue(geminiProfile)
+
+    const callbacks = { onPartialASR: vi.fn(), onDone: vi.fn() }
+    const provider = new CloudAPIProvider()
+    await provider.connect(callbacks)
+    expect(provider.start({ runId: 1, language: 'uk' })).toBe(true)
+    await vi.waitFor(() => expect(resolveOpen).toBeTypeOf('function'))
+
+    expect(provider.start({ runId: 2, language: 'uk', disableStreaming: true })).toBe(true)
+    resolveOpen()
+    await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
+
+    secondPartialHandler?.({ payload: { provider: 'gemini_live', text: 'retiring session' } })
+    expect(callbacks.onPartialASR).not.toHaveBeenCalled()
+    expect(partialListenCount).toBe(1)
+
+    resolveClose()
+    await vi.waitFor(() => expect(partialListenCount).toBe(2))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+  })
+})
+
 describe('CloudAPIProvider leading context', () => {
   // A submitted piece is 300 ms of lead silence, then 31 frames of context, then the piece's own audio.
   const LEAD_BYTES = 9600

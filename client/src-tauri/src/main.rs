@@ -971,6 +971,11 @@ fn main() {
             providers::asr_deepgram_flux::deepgram_flux_stream_send,
             providers::asr_deepgram_flux::deepgram_flux_stream_finalize,
             providers::asr_deepgram_flux::deepgram_flux_stream_close,
+            // Gemini 3.5 Transcribe Live streaming ASR
+            providers::asr_gemini::gemini_stream_open,
+            providers::asr_gemini::gemini_stream_send,
+            providers::asr_gemini::gemini_stream_finish,
+            providers::asr_gemini::gemini_stream_close,
             // Models (local model management)
             models::registry::list_available_models,
             models::registry::list_downloaded_models,
