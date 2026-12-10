@@ -18,6 +18,8 @@ import {
   Crown,
   Mic,
   Cpu,
+  AlertCircle,
+  Sparkles,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -39,7 +41,13 @@ import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import { localModelDisplayDescription, localModelDisplayName } from '@/i18n/displayNames'
 import { ModelLanguageBadge } from './ModelLanguageBadge'
-import { type ModelFilterTab, filterCatalogModels } from './modelFilter'
+import { type ModelFilterTab } from './modelFilter'
+import {
+  buildModelFamilyGroups,
+  isModelRecommendedForLanguage,
+  isNewModel,
+  resolveActiveVariant,
+} from './modelFamilies'
 import { ModelFilterBar, ModelFilterEmptyState } from './ModelFilterBar'
 
 /** Window event for a model storage location change: after the directory is changed in the
@@ -407,8 +415,8 @@ export default function LocalModeSection({ speechLanguage }: Props) {
   const [downloadSource, setDownloadSource] = useState('HuggingFace')
   const [preloadingModelId, setPreloadingModelId] = useState('')
   const [downloading, setDownloading] = useState<Record<string, DownloadProgress>>({})
-  // "More models" collapse. By default only the featured small/medium/large trio is shown; the rest appear after expanding.
-  const [showMore, setShowMore] = useState(false)
+  const [selectedVariantByFamily, setSelectedVariantByFamily] = useState<Record<string, string>>({})
+  const [otherLanguagesOpen, setOtherLanguagesOpen] = useState(false)
   const [modelFilterTab, setModelFilterTab] = useState<ModelFilterTab>('all')
   const [searchQuery, setSearchQuery] = useState('')
   // Loading state for the model catalog. loadData's catch used to be empty, so when
@@ -476,13 +484,11 @@ export default function LocalModeSection({ speechLanguage }: Props) {
   async function loadData(lifecycleGeneration = lifecycleGenerationRef.current) {
     const isActive = () => mountedRef.current && lifecycleGenerationRef.current === lifecycleGeneration
     const hydrationIntentGeneration = modelIntentGenerationRef.current
-    let available: ModelInfo[] = []
     try {
       const [a, downloaded] = await Promise.all([
         invoke<ModelInfo[]>('list_available_models'),
         invoke<LocalModelInfo[]>('list_downloaded_models'),
       ])
-      available = a
       if (!isActive()) return
       setAvailableModels(a)
       setDownloadedModels(downloaded)
@@ -511,10 +517,6 @@ export default function LocalModeSection({ speechLanguage }: Props) {
     }
     const persistedSource = await getSetting<string>('localAsr.downloadSource')
     if (isActive()) setDownloadSource(persistedSource)
-
-    // Auto-expand when the selected model is in the collapsed section, avoiding "the current model is missing from the list"
-    const selectedInfo = available.find((m) => m.id === selected)
-    if (isActive() && selectedInfo && !selectedInfo.featured) setShowMore(true)
   }
 
   async function refreshDownloaded() {
@@ -638,26 +640,57 @@ export default function LocalModeSection({ speechLanguage }: Props) {
   const badgeLanguage = resolveBadgeLanguage(speechLanguage, currentLocale)
   const downloadedCount = availableModels.filter((m) => downloadedIds.has(m.id)).length
 
-  const isModelRecommendedForCurrentLanguage = (modelId: string): boolean => {
-    if (badgeLanguage === 'uk') return modelId === 'nemotron-asr-streaming-0.6b-gguf'
-    if (badgeLanguage === 'ru') return modelId === 'gigaam-v3-e2e-rnnt-gguf'
-    if (badgeLanguage === 'en') return modelId === 'parakeet-unified-en-0.6b-gguf'
-    return false
-  }
-
-  const { visibleModels, moreCount, isFiltering } = useMemo(
+  const activeDownloadIds = useMemo(
     () =>
-      filterCatalogModels({
+      new Set(
+        Object.values(downloading)
+          .filter((item) => item.status === 'downloading' || item.status === 'failed')
+          .map((item) => item.model_id),
+      ),
+    [downloading],
+  )
+
+  const familyGroups = useMemo(
+    () =>
+      buildModelFamilyGroups({
         models: availableModels,
         downloadedIds,
         filterTab: modelFilterTab,
         searchQuery,
-        showMore,
         badgeLanguage,
         locale: currentLocale,
-        isRecommended: isModelRecommendedForCurrentLanguage,
       }),
-    [availableModels, downloadedIds, modelFilterTab, searchQuery, showMore, badgeLanguage, currentLocale],
+    [availableModels, downloadedIds, modelFilterTab, searchQuery, badgeLanguage, currentLocale],
+  )
+
+  const supportedGroups = useMemo(
+    () => familyGroups.filter((group) => group.supportsBadgeLanguage),
+    [familyGroups],
+  )
+
+  const otherLanguageGroups = useMemo(
+    () => familyGroups.filter((group) => !group.supportsBadgeLanguage),
+    [familyGroups],
+  )
+
+  const hasSelectedOrDownloadingInOther = useMemo(
+    () =>
+      otherLanguageGroups.some((group) =>
+        group.variants.some(
+          (variant) => variant.model.id === selectedModelId || activeDownloadIds.has(variant.model.id),
+        ),
+      ),
+    [otherLanguageGroups, selectedModelId, activeDownloadIds],
+  )
+
+  const activeLanguageDisplayName = t(LANGUAGE_LABELS[badgeLanguage])
+
+  const modelSections = useMemo(
+    () => [
+      ...(supportedGroups.length > 0 ? [{ id: 'supported' as const, groups: supportedGroups }] : []),
+      ...(otherLanguageGroups.length > 0 ? [{ id: 'other' as const, groups: otherLanguageGroups }] : []),
+    ],
+    [supportedGroups, otherLanguageGroups],
   )
 
   // Download source buttons are generated from the catalog so they match the backend's sources
@@ -770,23 +803,101 @@ export default function LocalModeSection({ speechLanguage }: Props) {
             id="model-catalog-list"
             role="tabpanel"
             aria-labelledby={modelFilterTab === 'downloaded' ? 'model-filter-tab-downloaded' : 'model-filter-tab-all'}
-            className="space-y-2"
+            className="space-y-4"
           >
-            {visibleModels.map((model) => {
+            {modelSections.map((section) => {
+              const isOtherSection = section.id === 'other'
+              const isOtherAlwaysExpanded =
+                modelFilterTab === 'downloaded' ||
+                searchQuery.trim() !== '' ||
+                supportedGroups.length === 0 ||
+                hasSelectedOrDownloadingInOther
+              const showSectionCards = !isOtherSection || isOtherAlwaysExpanded || otherLanguagesOpen
+
+              return (
+                <div key={section.id} className="space-y-2.5">
+                  {section.id === 'supported' && otherLanguageGroups.length > 0 && (
+                    <div className="flex items-center gap-2 px-0.5 pt-0.5 text-xs font-medium text-muted-foreground">
+                      <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
+                      <span>{t('local.sectionSupportedFor', { lang: activeLanguageDisplayName })}</span>
+                    </div>
+                  )}
+                  {isOtherSection &&
+                    (isOtherAlwaysExpanded ? (
+                      <div className="flex items-center gap-2 border-t border-border/50 px-0.5 pt-3 text-xs font-medium text-muted-foreground">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
+                        <span>
+                          {t('local.sectionOtherLanguages', {
+                            lang: activeLanguageDisplayName,
+                            count: otherLanguageGroups.length,
+                          })}
+                        </span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setOtherLanguagesOpen((prev) => !prev)}
+                        aria-expanded={otherLanguagesOpen}
+                        aria-controls="other-language-models"
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-dashed border-border/80 bg-muted/25 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:border-border hover:bg-muted/45"
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
+                          <span>
+                            {t('local.sectionOtherLanguages', {
+                              lang: activeLanguageDisplayName,
+                              count: otherLanguageGroups.length,
+                            })}
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform ${
+                            otherLanguagesOpen ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden
+                        />
+                      </button>
+                    ))}
+                  {showSectionCards && (
+                    <div id={isOtherSection ? 'other-language-models' : undefined} className="space-y-2.5">
+                      {section.groups.map((group) => {
+                        const activeVariant = resolveActiveVariant({
+                group,
+                explicitVariantId: selectedVariantByFamily[group.id],
+                selectedModelId,
+                downloadedIds,
+                activeDownloadIds,
+                badgeLanguage,
+              })
+              const model = activeVariant.model
               const modelName = localModelDisplayName(model)
+              const cardTitle = group.isMultiVariantFamily ? group.title : modelName
               const modelDescription = localModelDisplayDescription(model)
               const isDownloaded = downloadedIds.has(model.id)
               const isSelected = selectedModelId === model.id
+              const selectedSibling = group.variants.find(
+                (v) => v.model.id === selectedModelId && v.model.id !== model.id,
+              )
               const progress = downloading[model.id]
               const isDownloading = progress?.status === 'downloading'
               // Compatibility badge: selected speech language, or the interface
               // language when 'auto'. Informational only; it does not affect recognition.
               const langSupport = modelSupportsSpeechLanguage(model.languages, badgeLanguage)
-              const speechLangName = langSupport !== null ? t(LANGUAGE_LABELS[badgeLanguage]) : ''
+              const isLanguageUnsupported = langSupport === false
+              const speechLangName = t(LANGUAGE_LABELS[badgeLanguage])
+              const isModelNew = isNewModel(model.id)
+              const recommendedVariant = isModelRecommendedForLanguage(model.id, badgeLanguage)
+                ? activeVariant
+                : group.variants.find((v) => isModelRecommendedForLanguage(v.model.id, badgeLanguage))
+              const recommendedTooltip = recommendedVariant
+                ? recommendedVariant.model.id === model.id
+                  ? t('local.recommended')
+                  : `${t('local.recommended')} (${recommendedVariant.label})`
+                : undefined
 
               return (
                 <div
-                  key={model.id}
+                  key={group.id}
                   onClick={() => {
                     if (isDownloaded && !isSelected && preloadingModelId === '') {
                       void handleSelectModel(model.id)
@@ -801,195 +912,336 @@ export default function LocalModeSection({ speechLanguage }: Props) {
                   }}
                   tabIndex={isDownloaded ? 0 : undefined}
                   aria-current={isSelected ? 'true' : undefined}
-                  className={`flex items-center justify-between rounded-lg border p-3 transition-colors ${
+                  className={`relative overflow-hidden rounded-xl border p-3.5 transition-colors ${
                     isSelected
                       ? 'border-primary bg-primary/5'
-                      : isDownloaded
-                        ? 'cursor-pointer border-border hover:border-primary/50 hover:bg-accent/25'
-                        : 'border-border'
+                      : selectedSibling
+                        ? 'border-primary/40 bg-primary/[0.02]'
+                        : isLanguageUnsupported
+                          ? `border-dashed border-border ${
+                              isDownloaded ? 'cursor-pointer hover:border-primary/50 hover:bg-accent/25' : ''
+                            }`
+                          : isDownloaded
+                            ? 'cursor-pointer border-border hover:border-primary/50 hover:bg-accent/25'
+                            : 'border-border'
                   }`}
                 >
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2">
-                      {langSupport !== null && (
-                        <Tooltip
-                          content={
-                            langSupport
-                              ? t('local.langSupported', { lang: speechLangName })
-                              : t('local.languageFallback', { lang: speechLangName })
-                          }
-                        >
-                          <span
-                            className="flex h-4 w-4 shrink-0 cursor-help items-center justify-center"
-                            aria-label={
+                  {isModelNew && (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-violet-500/80 via-fuchsia-500/45 to-transparent"
+                      aria-hidden
+                    />
+                  )}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {langSupport !== null && (
+                          <Tooltip
+                            content={
                               langSupport
                                 ? t('local.langSupported', { lang: speechLangName })
-                                : t('local.langUnsupported', { lang: speechLangName })
+                                : t('local.languageFallback', { lang: speechLangName })
                             }
                           >
                             <span
-                              className={`h-2 w-2 rounded-full ${langSupport ? 'bg-success' : 'bg-muted-foreground/40'}`}
-                            />
-                          </span>
-                        </Tooltip>
-                      )}
-                      <span className="text-sm font-medium">{modelName}</span>
-                      {isDownloaded && (
-                        <Tooltip content={t('local.downloaded')}>
-                          <span
-                            className="inline-flex items-center text-success-strong"
-                            aria-label={t('local.downloaded')}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                          </span>
-                        </Tooltip>
-                      )}
-                      {isModelRecommendedForCurrentLanguage(model.id) && (
-                        <Tooltip content={t('local.recommended')}>
-                          <span
-                            className="inline-flex cursor-help items-center text-amber-500"
-                            aria-label={t('local.recommended')}
-                          >
-                            <Crown className="h-3.5 w-3.5" aria-hidden />
-                          </span>
-                        </Tooltip>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{modelDescription}</p>
-                    {/* Parameter row: rating bars + vertical divider + specs chips (disk, RAM, quant, languages) */}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
-                      {model.speed ? <MiniRating label={t('local.speed')} value={model.speed} /> : null}
-                      {model.accuracy ? <MiniRating label={t('local.accuracy')} value={model.accuracy} /> : null}
-                      {(model.speed || model.accuracy) && (model.total_size_bytes > 0 || model.memory_mb || model.quant || (model.languages?.length ?? 0) > 0) && (
-                        <div className="mx-0.5 h-3.5 w-px bg-border/80" aria-hidden />
-                      )}
-                      {model.total_size_bytes > 0 && (
-                        <span className="inline-flex min-w-[72px] items-center justify-center gap-1 rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                          <HardDrive className="h-3 w-3 opacity-70" aria-hidden />
-                          {formatSize(model.total_size_bytes)}
-                        </span>
-                      )}
-                      {model.memory_mb ? (
-                        <span className="inline-flex min-w-[110px] w-auto max-w-full items-center justify-center rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                          {t('local.memoryUsage', { size: formatMemory(model.memory_mb) })}
-                        </span>
-                      ) : null}
-                      {model.quant ? (
-                        <span className="inline-flex min-w-[56px] items-center justify-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
-                          {model.quant}
-                        </span>
-                      ) : null}
-                      {((model.languages?.length ?? 0) > 0 || Boolean(model.languages_label)) && (
-                        <ModelLanguageBadge model={model} badgeLanguage={badgeLanguage} />
-                      )}
-                    </div>
-                    {isDownloading && progress && (
-                      <div className="mt-2">
-                        <div
-                          role="progressbar"
-                          aria-label={t('local.downloadingAria', { name: modelName })}
-                          aria-valuenow={Math.round(progress.percent)}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-                        >
-                          <div
-                            className="h-full rounded-full bg-primary transition-all"
-                            style={{ width: `${progress.percent}%` }}
-                          />
-                        </div>
-                        {/* aria-live: downloads used to be completely silent for screen-reader users */}
-                        <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
-                          {progress.file_count > 1
-                            ? t('local.fileProgress', { index: progress.file_index, count: progress.file_count })
-                            : ''}
-                          {progress.file_name} — {progress.percent.toFixed(1)}%
-                          {progress.total_bytes > 0
-                            ? t('local.downloadProgressBytes', {
-                                downloaded: formatSize(progress.downloaded_bytes),
-                                total: formatSize(progress.total_bytes),
-                              })
-                            : t('local.downloadedBytes', { downloaded: formatSize(progress.downloaded_bytes) })}
-                        </p>
-                      </div>
-                    )}
-                    {/* A failed download used to show only a raw exception line. The "switch source
-                        and retry" and "manual download guide" fallback paths are on the same card,
-                        yet the error pointed to neither — users assumed local mode was unusable.
-                        Now both actions sit directly inside the error block. */}
-                    {progress?.status === 'failed' &&
-                      (() => {
-                        const friendly = describeDownloadError(progress.error ?? '')
-                        const hasOtherSource = sourceOptions.some((s) => s !== effectiveSource)
-                        return (
-                          <Feedback
-                            className="mt-2"
-                            tone="error"
-                            message={friendly.message}
-                            detail={friendly.detail}
-                            actions={[
-                              ...(friendly.action === 'switch_source' && hasOtherSource
-                                ? [
-                                    {
-                                      label: t('local.switchSourceRetry', {
-                                        source: sourceLabel(sourceOptions.find((s) => s !== effectiveSource) ?? ''),
-                                      }),
-                                      onClick: () => void retryWithOtherSource(model.id),
-                                    },
-                                  ]
-                                : [{ label: t('common.retry'), onClick: () => void handleDownload(model.id) }]),
-                              { label: t('local.manualGuide'), onClick: () => setOfflineGuideOpen(true) },
-                            ]}
-                          />
-                        )
-                      })()}
-                  </div>
-                  <div className="ml-3 flex shrink-0 items-center gap-2">
-                    {isDownloaded ? (
-                      <>
-                        {preloadingModelId === model.id && (
-                          <Tooltip content={t('local.loadingModel')}>
-                            <div className="flex h-8 w-8 items-center justify-center text-primary">
-                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                            </div>
+                              className="flex h-4 w-4 shrink-0 cursor-help items-center justify-center"
+                              aria-label={
+                                langSupport
+                                  ? t('local.langSupported', { lang: speechLangName })
+                                  : t('local.langUnsupported', { lang: speechLangName })
+                              }
+                            >
+                              <span
+                                className={`h-2 w-2 rounded-full ${langSupport ? 'bg-success' : 'bg-warning'}`}
+                              />
+                            </span>
                           </Tooltip>
                         )}
-                        <Tooltip content={t('common.delete')}>
+                        <span className="text-sm font-semibold text-foreground">
+                          {cardTitle}
+                        </span>
+                        {isDownloaded && (
+                          <Tooltip content={t('local.downloaded')}>
+                            <span
+                              className="inline-flex items-center text-success-strong"
+                              aria-label={t('local.downloaded')}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            </span>
+                          </Tooltip>
+                        )}
+                        {recommendedTooltip && (
+                          <Tooltip content={recommendedTooltip}>
+                            <span
+                              className="inline-flex cursor-help items-center text-amber-500"
+                              aria-label={recommendedTooltip}
+                            >
+                              <Crown className="h-3.5 w-3.5" aria-hidden />
+                            </span>
+                          </Tooltip>
+                        )}
+                        {isSelected && (
+                          <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                            {t('common.inUse')}
+                          </span>
+                        )}
+                        {!isSelected && selectedSibling && (
+                          <span className="inline-flex items-center rounded-md border border-primary/25 bg-primary/5 px-2 py-0.5 text-[10px] font-medium text-primary">
+                            {t('local.activeVariantElsewhere', { variant: selectedSibling.label })}
+                          </span>
+                        )}
+                        {isLanguageUnsupported && (
+                          <Tooltip content={t('local.languageFallback', { lang: speechLangName })}>
+                            <span className="inline-flex cursor-help items-center rounded-md border border-warning/35 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning-strong">
+                              {t('local.noLangBadge', { lang: speechLangName })}
+                            </span>
+                          </Tooltip>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {modelDescription}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isModelNew && (
+                        <Tooltip content={t('local.newModelTooltip')}>
+                          <span className="inline-flex cursor-help items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                            <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                            {t('local.newModelBadge')}
+                          </span>
+                        </Tooltip>
+                      )}
+                      {isDownloaded ? (
+                        <>
+                          {preloadingModelId === model.id ? (
+                            <Tooltip content={t('local.loadingModel')}>
+                              <div className="flex h-8 w-8 items-center justify-center text-primary">
+                                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                              </div>
+                            </Tooltip>
+                          ) : (
+                            !isSelected && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-xs"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleSelectModel(model.id)
+                                }}
+                              >
+                                {t('local.selectModel')}
+                              </Button>
+                            )
+                          )}
+                          <Tooltip content={t('common.delete')}>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 w-8 rounded-md border border-destructive/20 bg-destructive/10 p-0 text-destructive transition-colors hover:border-destructive/40 hover:bg-destructive hover:text-destructive-foreground"
+                              aria-label={t('common.delete')}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setConfirmDeleteId(model.id)
+                              }}
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden />
+                            </Button>
+                          </Tooltip>
+                        </>
+                      ) : (
+                        <Tooltip content={isDownloading ? t('local.downloading') : t('local.download')}>
                           <Button
                             size="sm"
-                            variant="ghost"
-                            className="h-8 w-8 p-0 rounded-md border border-destructive/20 bg-destructive/10 text-destructive transition-colors hover:border-destructive/40 hover:bg-destructive hover:text-destructive-foreground"
-                            aria-label={t('common.delete')}
+                            className="h-8 gap-1.5 px-2.5 text-xs"
+                            aria-label={isDownloading ? t('local.downloading') : t('local.download')}
                             onClick={(e) => {
                               e.stopPropagation()
-                              setConfirmDeleteId(model.id)
+                              void handleDownload(model.id)
                             }}
+                            disabled={isDownloading}
                           >
-                            <Trash2 className="h-4 w-4" aria-hidden />
+                            {isDownloading ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" aria-hidden />
+                            )}
+                            <span className="hidden sm:inline">
+                              {isDownloading ? t('local.downloading') : t('local.download')}
+                            </span>
                           </Button>
                         </Tooltip>
-                      </>
-                    ) : (
-                      <Tooltip content={isDownloading ? t('local.downloading') : t('local.download')}>
-                        <Button
-                          size="sm"
-                          className="h-8 w-8 p-0"
-                          aria-label={isDownloading ? t('local.downloading') : t('local.download')}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleDownload(model.id)
-                          }}
-                          disabled={isDownloading}
-                        >
-                          {isDownloading ? (
-                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                          ) : (
-                            <Download className="h-4 w-4" aria-hidden />
-                          )}
-                        </Button>
-                      </Tooltip>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Variant switcher pills inside multi-variant families */}
+                  {group.variants.length > 1 && (
+                    <div
+                      role="tablist"
+                      aria-label={t('local.variantSwitcherAria', { family: group.title })}
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-1"
+                    >
+                      {group.variants.map((variant) => {
+                        const isViewed = variant.model.id === model.id
+                        const variantDownloaded = downloadedIds.has(variant.model.id)
+                        const variantSelected = selectedModelId === variant.model.id
+                        const variantDownloading = downloading[variant.model.id]?.status === 'downloading'
+                        const variantRecommended = isModelRecommendedForLanguage(variant.model.id, badgeLanguage)
+                        const variantUnsupported =
+                          modelSupportsSpeechLanguage(variant.model.languages, badgeLanguage) === false
+
+                        const tabButton = (
+                          <button
+                            key={variant.model.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isViewed}
+                            onClick={() =>
+                              setSelectedVariantByFamily((prev) => ({
+                                ...prev,
+                                [group.id]: variant.model.id,
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${
+                              isViewed
+                                ? variantUnsupported
+                                  ? 'border border-dashed border-warning/50 bg-background font-medium text-foreground shadow-sm'
+                                  : 'bg-background font-medium text-foreground shadow-sm ring-1 ring-border/70'
+                                : variantUnsupported
+                                  ? 'border border-dashed border-border text-muted-foreground hover:border-warning/40 hover:bg-background/50 hover:text-foreground'
+                                  : 'text-foreground/80 hover:bg-background/65 hover:text-foreground'
+                            }`}
+                          >
+                            {variantDownloading ? (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" aria-hidden />
+                            ) : variantSelected ? (
+                              <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden />
+                            ) : variantDownloaded ? (
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
+                            ) : null}
+                            <span>{variant.label}</span>
+                            {variantUnsupported && (
+                              <AlertCircle className="h-3 w-3 shrink-0 text-warning-strong" aria-hidden />
+                            )}
+                            {isNewModel(variant.model.id) && (
+                              <Sparkles className="h-3 w-3 shrink-0 text-violet-600 dark:text-violet-400" aria-hidden />
+                            )}
+                            {variantRecommended && (
+                              <Crown className="h-3 w-3 text-amber-500" aria-hidden />
+                            )}
+                          </button>
+                        )
+
+                        return variantUnsupported ? (
+                          <Tooltip
+                            key={variant.model.id}
+                            content={t('local.languageFallback', { lang: speechLangName })}
+                          >
+                            {tabButton}
+                          </Tooltip>
+                        ) : (
+                          tabButton
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {/* Parameter row: rating bars + vertical divider + specs chips (disk, RAM, quant, languages) */}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
+                    {model.speed ? <MiniRating label={t('local.speed')} value={model.speed} /> : null}
+                    {model.accuracy ? <MiniRating label={t('local.accuracy')} value={model.accuracy} /> : null}
+                    {(model.speed || model.accuracy) && (model.total_size_bytes > 0 || model.memory_mb || model.quant || (model.languages?.length ?? 0) > 0) && (
+                      <div className="mx-0.5 h-3.5 w-px bg-border/80" aria-hidden />
+                    )}
+                    {model.total_size_bytes > 0 && (
+                      <span className="inline-flex min-w-[72px] items-center justify-center gap-1 rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        <HardDrive className="h-3 w-3 opacity-70" aria-hidden />
+                        {formatSize(model.total_size_bytes)}
+                      </span>
+                    )}
+                    {model.memory_mb ? (
+                      <span className="inline-flex min-w-[110px] w-auto max-w-full items-center justify-center rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        {t('local.memoryUsage', { size: formatMemory(model.memory_mb) })}
+                      </span>
+                    ) : null}
+                    {model.quant ? (
+                      <span className="inline-flex min-w-[56px] items-center justify-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                        {model.quant}
+                      </span>
+                    ) : null}
+                    {((model.languages?.length ?? 0) > 0 || Boolean(model.languages_label)) && (
+                      <ModelLanguageBadge model={model} badgeLanguage={badgeLanguage} />
                     )}
                   </div>
+
+                  {isDownloading && progress && (
+                    <div className="mt-2.5">
+                      <div
+                        role="progressbar"
+                        aria-label={t('local.downloadingAria', { name: modelName })}
+                        aria-valuenow={Math.round(progress.percent)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                      >
+                        <div
+                          className="h-full rounded-full bg-primary transition-all"
+                          style={{ width: `${progress.percent}%` }}
+                        />
+                      </div>
+                      {/* aria-live: downloads used to be completely silent for screen-reader users */}
+                      <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
+                        {progress.file_count > 1
+                          ? t('local.fileProgress', { index: progress.file_index, count: progress.file_count })
+                          : ''}
+                        {progress.file_name} — {progress.percent.toFixed(1)}%
+                        {progress.total_bytes > 0
+                          ? t('local.downloadProgressBytes', {
+                              downloaded: formatSize(progress.downloaded_bytes),
+                              total: formatSize(progress.total_bytes),
+                            })
+                          : t('local.downloadedBytes', { downloaded: formatSize(progress.downloaded_bytes) })}
+                      </p>
+                    </div>
+                  )}
+                  {/* A failed download used to show only a raw exception line. The "switch source
+                      and retry" and "manual download guide" fallback paths are on the same card,
+                      yet the error pointed to neither — users assumed local mode was unusable.
+                      Now both actions sit directly inside the error block. */}
+                  {progress?.status === 'failed' &&
+                    (() => {
+                      const friendly = describeDownloadError(progress.error ?? '')
+                      const hasOtherSource = sourceOptions.some((s) => s !== effectiveSource)
+                      return (
+                        <Feedback
+                          className="mt-2.5"
+                          tone="error"
+                          message={friendly.message}
+                          detail={friendly.detail}
+                          actions={[
+                            ...(friendly.action === 'switch_source' && hasOtherSource
+                              ? [
+                                  {
+                                    label: t('local.switchSourceRetry', {
+                                      source: sourceLabel(sourceOptions.find((s) => s !== effectiveSource) ?? ''),
+                                    }),
+                                    onClick: () => void retryWithOtherSource(model.id),
+                                  },
+                                ]
+                              : [{ label: t('common.retry'), onClick: () => void handleDownload(model.id) }]),
+                            { label: t('local.manualGuide'), onClick: () => setOfflineGuideOpen(true) },
+                          ]}
+                        />
+                      )
+                    })()}
+                        </div>
+                      )
+                    })}
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -1022,7 +1274,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
             </div>
           )}
 
-          {availableModels.length > 0 && visibleModels.length === 0 && listState === 'ready' && (
+          {availableModels.length > 0 && familyGroups.length === 0 && listState === 'ready' && (
             <ModelFilterEmptyState
               tab={modelFilterTab}
               downloadedCount={downloadedCount}
@@ -1033,19 +1285,6 @@ export default function LocalModeSection({ speechLanguage }: Props) {
                 setModelFilterTab('all')
               }}
             />
-          )}
-
-          {/* More models: collapsed when not filtering/searching */}
-          {!isFiltering && moreCount > 0 && (
-            <button
-              type="button"
-              aria-expanded={showMore}
-              onClick={() => setShowMore(!showMore)}
-              className="mt-3 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-border py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              {showMore ? t('common.collapse') : t('local.moreModels', { count: moreCount })}
-              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showMore ? 'rotate-180' : ''}`} aria-hidden />
-            </button>
           )}
 
           {availableModels.length > 0 && (

@@ -1,11 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, within } from 'storybook/test'
+import { expect, userEvent, waitFor, within } from 'storybook/test'
 import {
   availableModels,
   diagnosticsCpuOnly,
   diagnosticsWithGpu,
   diagnosticsWithTwoGpus,
   downloadedModels,
+  gigaamDownloadedModels,
+  gigaamVariantModels,
+  mixedLanguageModels,
   primaryModelId,
   secondaryModelId,
 } from '@/storybook/localModelFixtures'
@@ -20,7 +23,7 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const ModelsReady: Story = {
-  args: { speechLanguage: 'uk' },
+  args: { speechLanguage: 'en' },
   parameters: {
     tauri: {
       commands: {
@@ -44,6 +47,100 @@ export const ModelsReady: Story = {
     await expect(within(card).getByText('GPU', { exact: true })).toBeVisible()
     await expect(card).not.toHaveTextContent(/CPU/)
     await expect(canvasElement).not.toHaveTextContent(/12th Gen Intel/)
+
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(await within(catalog).findByText('Nemotron 3.5 ASR', { exact: true })).toBeVisible()
+    await expect(await within(catalog).findByText('SenseVoice Small', { exact: true })).toBeVisible()
+  },
+}
+
+export const FamilyVariantSwitcher: Story = {
+  args: { speechLanguage: 'ru' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => gigaamVariantModels,
+        list_downloaded_models: () => gigaamDownloadedModels,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+      },
+      settings: {
+        'localAsr.modelId': 'gigaam-v3-e2e-rnnt-gguf',
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const tablist = await canvas.findByRole('tablist', { name: 'GigaAM variants' })
+    await waitFor(() => {
+      expect(within(tablist).getByRole('tab', { name: 'v3' })).toHaveAttribute('aria-selected', 'true')
+    })
+
+    await userEvent.click(within(tablist).getByRole('tab', { name: 'v4' }))
+    await waitFor(() => {
+      expect(within(tablist).getByRole('tab', { name: 'v4' })).toHaveAttribute('aria-selected', 'true')
+    })
+
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(within(catalog).getByText('New', { exact: true })).toBeVisible()
+    await expect(within(catalog).getByRole('button', { name: 'Download' })).toBeVisible()
+    await expect(within(catalog).getByText('Active: v3', { exact: true })).toBeVisible()
+  },
+}
+
+export const OtherLanguageSection: Story = {
+  args: { speechLanguage: 'uk' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => mixedLanguageModels,
+        list_downloaded_models: () => downloadedModels,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+      },
+      settings: {
+        'localAsr.modelId': primaryModelId,
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(await within(catalog).findByText('Supports Ukrainian', { exact: true })).toBeVisible()
+    await expect(await within(catalog).findByText('Nemotron 3.5 ASR', { exact: true })).toBeVisible()
+    await expect(within(catalog).queryByText('GigaAM', { exact: true })).toBeNull()
+    await expect(within(catalog).queryByText('SenseVoice Small', { exact: true })).toBeNull()
+
+    const toggle = await within(catalog).findByRole('button', { name: /Other languages/ })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(toggle)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(await within(catalog).findByText('GigaAM', { exact: true })).toBeVisible()
+    await expect(await within(catalog).findByText('SenseVoice Small', { exact: true })).toBeVisible()
+  },
+}
+
+export const OtherLanguageSectionSelected: Story = {
+  args: { speechLanguage: 'uk' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => mixedLanguageModels,
+        list_downloaded_models: () => gigaamDownloadedModels,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+      },
+      settings: {
+        'localAsr.modelId': 'gigaam-v3-e2e-rnnt-gguf',
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(await within(catalog).findByText('GigaAM', { exact: true })).toBeVisible()
+    await expect(await within(catalog).findByText('Nemotron 3.5 ASR', { exact: true })).toBeVisible()
+    await expect(within(catalog).queryByRole('button', { name: /Other languages/ })).toBeNull()
   },
 }
 

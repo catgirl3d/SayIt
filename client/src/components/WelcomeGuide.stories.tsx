@@ -116,7 +116,12 @@ export const ModeStepLocalNoModel: Story = {
     await goToStep(canvasElement, 3)
     const canvas = within(canvasElement)
     await expect(await canvas.findByText('Choose where speech is recognized')).toBeVisible()
-    await expect(await canvas.findByRole('button', { name: 'Download' })).toBeVisible()
+    const catalog = await canvas.findByRole('tabpanel')
+    const downloads = await within(catalog).findAllByRole('button', { name: 'Download' })
+    expect(downloads.length).toBeGreaterThan(0)
+    for (const button of downloads) {
+      await expect(button).toBeVisible()
+    }
   },
 }
 
@@ -342,6 +347,7 @@ export const DownloadContinuesAcrossSteps: Story = {
   parameters: {
     tauri: {
       commands: {
+        list_available_models: () => availableModels.filter((model) => model.id === primaryModelId),
         list_downloaded_models: () => downloadedForStory,
         download_model: () => {
           downloadStarted = true
