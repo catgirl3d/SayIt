@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { getDefault } from '@/services/defaults'
+import { setSetting } from '@/services/store'
 import {
   ASR_ACTIVE_PROFILE_KEY,
   ASR_AUTO_CREATED_KEY,
@@ -147,6 +148,13 @@ describe('topUpProfiles', () => {
     expect(p.appId).toBe('123')
   })
 
+  it('reuses Deepgram credentials for both Nova and the live-only Flux profile', () => {
+    const r = topUpProfiles([], { deepgram: creds({ apiKey: 'deepgram-key' }) })
+
+    expect(r.profiles.map((p) => p.provider)).toEqual(['deepgram', 'deepgram_flux'])
+    expect(r.profiles.every((p) => p.apiKey === 'deepgram-key')).toBe(true)
+  })
+
   it('只有豆包侧填了 App ID + Access Token（apiKey 为空）也算有密钥', () => {
     // 旧版控制台用户可能只有 otherKey 那一侧有值，不能因此判成"没配置"
     const r = topUpProfiles([], { doubao: creds({ apiKey: '', otherKey: 'APPKEY' }) })
@@ -232,6 +240,27 @@ describe('ASR profile persistence', () => {
     loaded!.apiKey = 'mutated'
     expect((await loadAsrProfileById(second.id))?.apiKey).toBe('key-two')
     await expect(loadAsrProfileById('missing')).resolves.toBeNull()
+  })
+
+  it('falls back to an eligible profile when a live-only profile is submitted as active', async () => {
+    const nova = profile('deepgram', { id: 'nova', apiKey: 'nova-key' })
+    const flux = profile('deepgram_flux', { id: 'flux', apiKey: 'flux-key' })
+
+    const state = await saveAsrProfiles({ profiles: [flux, nova], activeId: flux.id })
+
+    expect(state.activeId).toBe(nova.id)
+    await expect(loadActiveAsrProfile()).resolves.toMatchObject({ id: nova.id, provider: 'deepgram' })
+    expect(storedSettings.get(ASR_ACTIVE_PROFILE_KEY)).toBe(nova.id)
+  })
+
+  it('does not rewrite a Flux-only list when the empty active selection is already settled', async () => {
+    const flux = profile('deepgram_flux', { id: 'flux', apiKey: 'flux-key' })
+    storedSettings.set(ASR_PROFILES_KEY, [flux])
+    storedSettings.set(ASR_ACTIVE_PROFILE_KEY, '')
+    vi.mocked(setSetting).mockClear()
+
+    await expect(loadAsrProfiles()).resolves.toMatchObject({ profiles: [flux], activeId: '' })
+    expect(setSetting).not.toHaveBeenCalled()
   })
 
   it('loads the selected same-vendor profile with its own key and model', async () => {

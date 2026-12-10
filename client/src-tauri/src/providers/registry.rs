@@ -2,9 +2,9 @@
 
 use super::types::*;
 use super::{
-    ai_ollama, ai_openai_compat, asr_deepgram, asr_doubao, asr_doubao_stream, asr_gemini, asr_groq,
-    asr_mimo, asr_openai_compat, asr_openrouter, asr_qwen, asr_qwen_audio_stream, asr_qwen_omni,
-    asr_qwen_realtime,
+    ai_ollama, ai_openai_compat, asr_deepgram, asr_deepgram_flux, asr_doubao, asr_doubao_stream,
+    asr_gemini, asr_groq, asr_mimo, asr_openai_compat, asr_openrouter, asr_qwen,
+    asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime,
 };
 use crate::error_protocol;
 use tauri::Emitter;
@@ -24,6 +24,13 @@ const OPENAI_COMPAT_PROVIDERS: &[&str] = &[
 
 fn is_openai_compat_provider(provider: &str) -> bool {
     OPENAI_COMPAT_PROVIDERS.contains(&provider)
+}
+
+fn deepgram_flux_batch_error() -> String {
+    error_protocol::encode(
+        "connect_failed",
+        "Deepgram Flux is streaming-only and cannot transcribe completed audio",
+    )
 }
 
 /// Wrap plain model IDs (Ollama's /api/tags reports names only) in the shared
@@ -167,6 +174,9 @@ pub async fn cloud_transcribe(
     if request.leading_context_ms > 0 {
         // Only Deepgram returns word timings that let the context words be dropped. Any other engine would
         // transcribe the context again, so the request fails rather than showing repeated words.
+        if request.asr_config.provider == "deepgram_flux" {
+            return Err(deepgram_flux_batch_error());
+        }
         if request.asr_config.provider != "deepgram" {
             return Err(error_protocol::encode(
                 "connect_failed",
@@ -206,6 +216,7 @@ pub(crate) async fn dispatch_cloud_transcribe(
     request_timeout: Option<std::time::Duration>,
 ) -> Result<CloudTranscribeResult, String> {
     let result = match config.provider.as_str() {
+        "deepgram_flux" => Err(deepgram_flux_batch_error()),
         "deepgram" => {
             return asr_deepgram::transcribe(
                 audio_b64,
@@ -282,6 +293,7 @@ pub async fn test_asr_connection(config: AsrProviderConfig) -> Result<TestResult
         "openrouter_transcribe" => Ok(asr_openrouter::test_connection(&config).await),
         "openai_compat" => Ok(asr_openai_compat::test_connection(&config).await),
         "deepgram" => Ok(asr_deepgram::test_connection(&config).await),
+        "deepgram_flux" => Ok(asr_deepgram_flux::test_connection(&config).await),
         other => Err(error_protocol::encode(
             "connect_failed",
             format!("ASR provider \"{}\" is not implemented", other),
@@ -337,6 +349,50 @@ mod tests {
         assert!(
             error.contains("Deepgram ASR is missing the API Key"),
             "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn deepgram_flux_leading_context_is_rejected_as_streaming_only() {
+        let error = cloud_transcribe(CloudTranscribeRequest {
+            audio_b64: String::new(),
+            sample_rate: 16000,
+            asr_config: asr_config("deepgram_flux", "fixture-key"),
+            hotwords: Vec::new(),
+            leading_context_ms: 1292,
+        })
+        .await
+        .unwrap_err();
+
+        assert!(error.contains("Deepgram Flux is streaming-only"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn deepgram_flux_batch_dispatch_is_rejected_as_streaming_only() {
+        let error = dispatch_cloud_transcribe(
+            &asr_config("deepgram_flux", "fixture-key"),
+            "",
+            16000,
+            &[],
+            None,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.contains("Deepgram Flux is streaming-only"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn deepgram_flux_connection_test_rejects_missing_key_without_network() {
+        let result = test_asr_connection(asr_config("deepgram_flux", ""))
+            .await
+            .unwrap();
+
+        assert!(!result.ok);
+        assert!(
+            result
+                .message
+                .contains("Deepgram Flux ASR is missing the API Key")
         );
     }
 

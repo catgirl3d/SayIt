@@ -31,7 +31,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { refreshModeStatus } from '@/stores/modeStatus'
 import { setEngineDraftDirty } from '@/stores/engineDraft'
-import { getCloudAsrSupportedLanguages } from '@/lib/asrModels'
+import { getCloudAsrSupportedLanguages, isLiveOnlyAsrProvider } from '@/lib/asrModels'
 import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { describeProviderError } from '@/lib/errorMessages'
@@ -63,6 +63,7 @@ import { formatCheckedAt, formatLatency, isCheckFresh } from '@/services/setting
 import { t, type TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { transcribeWithAsrProfile } from '@/services/transcription/customAsrRequest'
+import { testAsrConnection } from '@/services/diagnostics'
 
 const DOUBAO_CONSOLE_OPTIONS = [
   { value: 'new', labelKey: 'asr.console.new' },
@@ -117,8 +118,13 @@ interface Notice {
  * as if it had never been run.
  */
 type AsrTestOutcome =
-  | { ok: true; check: AsrCheck; text: string; latencyMs: number; audioSec: number }
-  | { ok: false; check: AsrCheck; message: string; detail?: string }
+  | { kind: 'transcription'; ok: true; check: AsrCheck; text: string; latencyMs: number; audioSec: number }
+  | { kind: 'transcription'; ok: false; check: AsrCheck; message: string; detail?: string }
+  | { kind: 'handshake'; ok: true; check: AsrCheck; message: string }
+  | { kind: 'handshake'; ok: false; check: AsrCheck; message: string; detail?: string }
+  | { kind: 'preparation'; ok: false; message: string; detail?: string }
+
+type PreparedAsrTestInput = PreparedTestAudio | { error: string } | undefined
 
 /**
  * Run one recognition pass and collect the outcome.
@@ -129,12 +135,46 @@ type AsrTestOutcome =
  */
 async function runAsrTest(
   profile: AsrProfile,
-  audio: { pcmB64: string; audioSec: number },
+  audio: PreparedAsrTestInput,
   language: SpeechInputLanguage,
 ): Promise<AsrTestOutcome> {
   const entry = findAsrProvider(profile.provider)
   if (!entry) {
-    return { ok: false, check: { ok: false, at: Date.now(), reason: t('asr.err.unknownProvider') }, message: t('asr.err.unknownProvider') }
+    return { kind: 'transcription', ok: false, check: { ok: false, at: Date.now(), reason: t('asr.err.unknownProvider') }, message: t('asr.err.unknownProvider') }
+  }
+  if (entry.liveOnly) {
+    try {
+      const result = await testAsrConnection(profile, language)
+      if (!result.ok) {
+        const message = result.message || t('asr.msg.liveHandshakeFailed')
+        return { kind: 'handshake', ok: false, check: { ok: false, at: Date.now(), reason: message }, message }
+      }
+      return { kind: 'handshake', ok: true, check: { ok: true, at: Date.now() }, message: t('asr.msg.liveHandshakeOk') }
+    } catch (err) {
+      const friendly = describeProviderError(err)
+      return {
+        kind: 'handshake',
+        ok: false,
+        check: { ok: false, at: Date.now(), reason: friendly.message },
+        message: t('asr.msg.testFailed', { message: friendly.message }),
+        detail: friendly.detail,
+      }
+    }
+  }
+  if (!audio) {
+    return {
+      kind: 'transcription',
+      ok: false,
+      check: { ok: false, at: Date.now(), reason: t('asr.err.emptyText') },
+      message: t('asr.msg.testCrashed', { label: entry.label, message: t('asr.err.emptyText') }),
+    }
+  }
+  if ('error' in audio) {
+    return {
+      kind: 'preparation',
+      ok: false,
+      message: t('asr.msg.testCrashed', { label: entry.label, message: audio.error }),
+    }
   }
   try {
     const start = performance.now()
@@ -151,12 +191,14 @@ async function runAsrTest(
       // Connected but nothing came out. The clip matches the selected language,
       // so the service or the account is the likely cause.
       return {
+        kind: 'transcription',
         ok: false,
         check: { ok: false, at: Date.now(), reason: t('asr.err.emptyText') },
         message: t('asr.msg.emptyText'),
       }
     }
     return {
+      kind: 'transcription',
       ok: true,
       check: { ok: true, at: Date.now(), latencyMs, audioSec: audio.audioSec },
       text,
@@ -166,6 +208,7 @@ async function runAsrTest(
   } catch (err) {
     const friendly = describeProviderError(err)
     return {
+      kind: 'transcription',
       ok: false,
       check: { ok: false, at: Date.now(), reason: friendly.message },
       message: t('asr.msg.testFailed', { message: friendly.message }),
@@ -196,8 +239,15 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
    * Batch "Test all" runner. Its commit callback persists the collected checks and
    * posts the summary while the batch state still keeps the page busy.
    */
-  const { batch, isRunning, runBatch } = useBatchTest<AsrProfile, AsrTestOutcome, PreparedTestAudio>({
-    prepare: () => prepareTestPcm(speechLanguage),
+  const { batch, isRunning, runBatch } = useBatchTest<AsrProfile, AsrTestOutcome, PreparedAsrTestInput>({
+    prepare: async (items) => {
+      if (!items.some((profile) => !findAsrProvider(profile.provider)?.liveOnly)) return undefined
+      try {
+        return await prepareTestPcm(speechLanguage)
+      } catch (error) {
+        return { error: describeProviderError(error).message }
+      }
+    },
     runOne: (profile, audio) => runAsrTest(profile, audio, speechLanguage),
     commit: commitBatchResults,
   })
@@ -259,6 +309,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
     setProfiles(committed.profiles)
     setActiveId(committed.activeId)
     void refreshModeStatus()
+    return committed
   }
 
   async function persistChecks(updates: Array<{ profile: AsrProfile; check: AsrCheck }>) {
@@ -273,6 +324,11 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
 
   async function handleActivate(id: string) {
     if (id === activeId || activating) return
+    const profile = profiles.find((item) => item.id === id)
+    if (profile && isLiveOnlyAsrProvider(profile.provider)) {
+      setNotice({ tone: 'info', message: t('asr.msg.liveOnlyActivation') })
+      return
+    }
     setActivating(true)
     setNotice({ tone: 'info', message: t('asr.msg.activationPending') })
     try {
@@ -315,7 +371,11 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
     try {
       let outcome: AsrTestOutcome
       try {
-        outcome = await runAsrTest(profile, await prepareTestPcm(speechLanguage), speechLanguage)
+        outcome = await runAsrTest(
+          profile,
+          entry.liveOnly ? undefined : await prepareTestPcm(speechLanguage),
+          speechLanguage,
+        )
       } catch (err) {
         // Only the test-clip preparation reaches here; recognition failures are folded into outcomes by runAsrTest
         const friendly = describeProviderError(err)
@@ -323,18 +383,24 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
         return
       }
 
-      try {
-        await persistChecks([{ profile, check: outcome.check }])
-      } catch (err) {
-        // The recognition ran and was billed; only its verdict could not be stored. Reporting it
-        // as "the test didn't run" would invite a second paid run.
-        const friendly = describeProviderError(err)
-        setNotice({ tone: 'error', message: t('asr.msg.testSaveFailed', { message: friendly.message }), detail: friendly.detail })
-        return
+      if (outcome.kind !== 'preparation') {
+        try {
+          await persistChecks([{ profile, check: outcome.check }])
+        } catch (err) {
+          // The recognition ran and was billed; only its verdict could not be stored. Reporting it
+          // as "the test didn't run" would invite a second paid run.
+          const friendly = describeProviderError(err)
+          setNotice({ tone: 'error', message: t('asr.msg.testSaveFailed', { message: friendly.message }), detail: friendly.detail })
+          return
+        }
       }
 
       if (!outcome.ok) {
         setNotice({ tone: 'error', message: `${entry.label} ${outcome.message}`, detail: outcome.detail })
+        return
+      }
+      if (outcome.kind === 'handshake') {
+        setNotice({ tone: 'success', message: `${entry.label} ${outcome.message}` })
         return
       }
       const grade = gradeAsrLatency(outcome.latencyMs, outcome.audioSec)
@@ -372,11 +438,15 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
    */
   async function commitBatchResults(results: BatchRunResult<AsrProfile, AsrTestOutcome>[]) {
     // The test clip was prepared once and shared by every card by the batch runner
-    await persistChecks(results.map(({ item, result }) => ({ profile: item, check: result.check })))
+    const checkUpdates = results.flatMap(({ item, result }) => (
+      result.kind === 'preparation' ? [] : [{ profile: item, check: result.check }]
+    ))
+    if (checkUpdates.length > 0) await persistChecks(checkUpdates)
 
     const rows = results.map(({ item, result }) => {
       const label = findAsrProvider(item.provider)?.label ?? item.provider
       if (result.ok) {
+        if (result.kind === 'handshake') return { ok: true, line: `${label}: ${result.message}` }
         const grade = gradeAsrLatency(result.latencyMs, result.audioSec)
         return {
           ok: true,
@@ -390,7 +460,12 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
       return { ok: false, line: `${label}: ${result.message}` }
     })
 
-    setNotice(composeBatchSummary(rows, profiles.length, ASR_BATCH_SUMMARY_KEYS))
+    const summaryKeys = results.every(({ result }) => result.kind === 'handshake')
+      ? { ...ASR_BATCH_SUMMARY_KEYS, note: 'asr.msg.batchLiveNote' as const }
+      : results.some(({ result }) => result.kind === 'handshake')
+        ? { ...ASR_BATCH_SUMMARY_KEYS, note: 'asr.msg.batchMixedNote' as const }
+        : ASR_BATCH_SUMMARY_KEYS
+    setNotice(composeBatchSummary(rows, profiles.length, summaryKeys))
   }
 
   async function handleTestAll() {
@@ -451,7 +526,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
   function patchDraft(next: Partial<AsrProfile>) {
     if (!draft) return
     const merged = { ...draft, ...next }
-    if (findAsrProvider(merged.provider)?.platform !== 'deepgram') {
+    if (merged.provider !== 'deepgram') {
       delete merged.deepgramKeytermsEnabled
     }
     setDraft(merged)
@@ -508,14 +583,26 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
         ? [...profiles, saved]
         : profiles.map((p) => (p.id === saved.id ? saved : p))
       // Newly saved profile becomes active immediately: the user just configured it, so they most likely want to use it
-      await persist(next, draftIsNew ? saved.id : activeId)
+      const committed = await persist(next, draftIsNew ? saved.id : activeId)
 
       setDraft(null)
       setEngineDraftDirty(false)
       const missing = describeAsrMissing(saved)
-      setNotice(missing
-        ? { tone: 'warning', message: t('asr.msg.savedWithMissing', { missing }) }
-        : { tone: 'success', message: t('asr.msg.saved') })
+      const liveOnlySavedWithoutActivation = isLiveOnlyAsrProvider(saved.provider) && committed.activeId !== saved.id
+      if (liveOnlySavedWithoutActivation) {
+        setNotice({
+          tone: 'info',
+          message: t(
+            draftIsNew || before?.id !== activeId
+              ? 'asr.msg.liveOnlySavedNotActivated'
+              : 'asr.msg.liveOnlySavedReplacedActive',
+          ),
+        })
+      } else {
+        setNotice(missing
+          ? { tone: 'warning', message: t('asr.msg.savedWithMissing', { missing }) }
+          : { tone: 'success', message: t('asr.msg.saved') })
+      }
     } catch (err) {
       // The editor stays open with the user's input intact; the error is shown inside
       // the modal because the page-level notice is behind the overlay.
@@ -594,6 +681,14 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
         hint: t('asr.status.unavailableHint', { when: formatCheckedAt(check.at), reason }),
       }
     }
+    if (entry?.liveOnly && check.latencyMs === undefined) {
+      return {
+        label: t('asr.status.liveVerified'),
+        tone: isCheckFresh(check) ? 'ok' : 'neutral',
+        spoken: t('asr.status.liveVerified'),
+        hint: t('asr.status.liveVerifiedHint', { when: formatCheckedAt(check.at) }),
+      }
+    }
     const fresh = isCheckFresh(check)
     const ms = check.latencyMs
     if (ms === undefined) {
@@ -659,6 +754,11 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
           disabled: busy,
         }}
       >
+        {entry.liveOnly && (
+          <p className="mt-1 inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+            {t('asr.liveOnlyBadge')}
+          </p>
+        )}
         <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground/80">
           {entry.blurb}
           {/* Most providers have no region note (see asrAvailabilityLabel), so render the
@@ -766,7 +866,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
             </div>
           )}
 
-          {draftPlatform === 'deepgram' && (
+          {draft?.provider === 'deepgram' && (
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p id="deepgram-keyterms-label" className="text-sm font-medium">{t('asr.deepgramKeyterms')}</p>

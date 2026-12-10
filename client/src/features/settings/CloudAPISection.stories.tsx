@@ -34,6 +34,17 @@ const configuredProfiles = [
     omniPrompt: '',
   },
   {
+    id: 'asr-storybook-deepgram-flux',
+    provider: 'deepgram_flux',
+    model: 'flux-general-multi',
+    apiKey: '[redacted]',
+    appId: '',
+    console: 'new',
+    otherKey: '',
+    workspaceId: '',
+    omniPrompt: '',
+  },
+  {
     id: 'asr-storybook-qwen-omni',
     provider: 'qwen_omni_35_plus',
     model: 'qwen3.5-omni-plus',
@@ -121,6 +132,21 @@ export const QwenRealtimeLanguageHint: Story = {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText(/selected language is sent as a hint/i)).toBeVisible()
     expect(canvas.queryByText(/setting is not sent/i)).toBeNull()
+  },
+}
+
+export const FluxLiveOnly: Story = {
+  args: { speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      settings: settingsFor(configuredProfiles, 'asr-storybook-deepgram'),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText('Live subtitles only', { exact: true })).toBeVisible()
+    await userEvent.click(await canvas.findByRole('radio', { name: /Deepgram Flux/i }))
+    await expect(await canvas.findByText(/cannot be selected for normal dictation/i)).toBeVisible()
   },
 }
 

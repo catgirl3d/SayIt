@@ -32,6 +32,13 @@ const secondAsrProfile = {
   apiKey: 'storybook-doubao-key',
 }
 
+const fluxAsrProfile = {
+  ...asrProfile,
+  id: 'storybook-deepgram-flux',
+  provider: 'deepgram_flux',
+  model: 'flux-general-multi',
+}
+
 const incompleteAsrProfile = {
   ...asrProfile,
   id: 'storybook-incomplete-deepgram',
@@ -251,6 +258,35 @@ export const CloudConfigured: Story = {
         'systemAudio.liveRecognitionEnabled': true,
       },
     },
+  },
+}
+
+export const FluxLiveOnlyUnsupportedLanguage: Story = {
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: commands(),
+      settings: {
+        ...settings,
+        'systemAudio.sourceLanguage': 'uk',
+        'systemAudio.liveRecognitionEnabled': false,
+        'systemAudio.asrProfileId': fluxAsrProfile.id,
+        'cloudAsr.profiles': [asrProfile, fluxAsrProfile],
+        'cloudAsr.activeProfileId': asrProfile.id,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(/Deepgram Flux live subtitles support only Russian/i)).toBeVisible()
+    await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
+
+    const captions = await canvas.findByRole('button', { name: /^configure captions$/i })
+    await userEvent.click(captions)
+    const body = bodyOf(canvasElement)
+    const dialog = within(await body.findByRole('dialog', { name: /^captions$/i }))
+    await expect(await dialog.findByRole('switch', { name: /^live computer-audio recognition$/i })).toBeDisabled()
+    await expect(await dialog.findByText(/Deepgram Flux is for live subtitles only/i)).toBeVisible()
   },
 }
 

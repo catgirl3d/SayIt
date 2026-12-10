@@ -3,6 +3,7 @@
 pub mod ai_ollama;
 pub mod ai_openai_compat;
 pub mod asr_deepgram;
+pub mod asr_deepgram_flux;
 pub mod asr_doubao;
 pub mod asr_doubao_realtime;
 pub mod asr_doubao_stream;

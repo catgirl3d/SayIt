@@ -26,7 +26,7 @@ import {
 import { loadAsrProfiles } from '@/services/settings/asrProfileStore'
 import { loadAiProfiles } from '@/services/settings/aiProfileStore'
 import { addRuntimeEvent } from '@/services/debugLog'
-import { isLiveRecognitionProvider } from '@/lib/asrModels'
+import { getCloudAsrSupportedLanguages, isLiveOnlyAsrProvider, isLiveRecognitionProvider } from '@/lib/asrModels'
 import { isSpeechInputLanguage, type SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { getSystemAudioDualSubtitles, getSystemAudioMaxSegmentSeconds, getSystemAudioSourceLanguage, listSystemAudioDevices, systemAudioSession, type SubtitleTargetLanguage, type SystemAudioDevice, type SystemAudioState } from '@/services/systemAudio'
 import { DEFAULT_SEGMENT_SECONDS, MAX_SEGMENT_SECONDS, MIN_SEGMENT_SECONDS, SEGMENT_SECONDS_STEP } from '@/services/subtitleSegmentation'
@@ -233,9 +233,18 @@ export default function SystemAudio() {
     ? aiProfiles.find((profile) => profile.id === aiProfileId) ?? activeAiProfile
     : activeAiProfile
   // Mirrors the runtime gate: live recognition is implemented only by CloudAPIProvider, and only
-  // the Deepgram profile can open it; every other engine keeps batch recognition, so the page must
+  // a Deepgram profile can open it; every other engine keeps batch recognition, so the page must
   // not offer the setting at all.
   const liveRecognitionSupported = mode === 'cloud_api' && isLiveRecognitionProvider(selectedAsrProvider)
+  const liveOnlySelected = liveRecognitionSupported && isLiveOnlyAsrProvider(selectedAsrProvider)
+  const liveOnlyLanguages = getCloudAsrSupportedLanguages(selectedAsrProvider) ?? []
+  const liveOnlySourceLanguageUnsupported = liveOnlySelected
+    && sourceLanguage !== 'auto'
+    && !liveOnlyLanguages.includes(sourceLanguage)
+  const liveOnlySourceLanguageProblem = liveOnlySourceLanguageUnsupported
+    ? t('systemAudio.deepgramFluxLanguageUnsupported')
+    : ''
+  const effectiveLiveRecognitionEnabled = liveRecognitionEnabled || liveOnlySelected
   // The overlap experiment is a Deepgram request shape: the session only attaches the previous
   // fragment's tail when the provider accepts leading context, which no other engine does. Offering
   // the switch elsewhere would advertise a setting that changes nothing.
@@ -255,7 +264,7 @@ export default function SystemAudio() {
     ? t('systemAudio.asrProfileIncomplete', { reason: asrProfileMissing })
     : ''
   const aiProfileProblem = !active && aiProfileMissing ? t('systemAudio.aiProfileIncomplete') : ''
-  const providerProblem = asrProfileProblem || aiProfileProblem
+  const providerProblem = asrProfileProblem || aiProfileProblem || liveOnlySourceLanguageProblem
   // One-line state shown on the captions row, kept in step with what will actually run: recognition-only
   // mode ignores translation and dual subtitles, and live recognition counts only where it is offered.
   // Empty until the saved values have loaded, so a row never advertises a default that the stored
@@ -264,7 +273,7 @@ export default function SystemAudio() {
     ? [
       t('systemAudio.summaryMaxLength', { duration: t('duration.seconds', { count: maxSegmentSeconds }) }),
       asrOnlyTest ? t('systemAudio.summaryRecognitionOnly') : dualSubtitles ? t('systemAudio.summaryDual') : t('systemAudio.summaryTranslationOnly'),
-      liveRecognitionSupported && liveRecognitionEnabled ? t('systemAudio.summaryLive') : '',
+      liveRecognitionSupported && effectiveLiveRecognitionEnabled ? t('systemAudio.summaryLive') : '',
     ].filter(Boolean).join(' · ')
     : ''
   // One-line state of the diagnostics row, so a test mode that was left on stays visible with the
@@ -355,7 +364,7 @@ export default function SystemAudio() {
       aiValue={aiProfileId}
       asrOptions={asrProviderOptions}
       aiOptions={aiProviderOptions}
-      asrProblem={asrProfileProblem}
+      asrProblem={asrProfileProblem || liveOnlySourceLanguageProblem}
       aiProblem={aiProfileProblem}
       disabled={active || pending || providerChoicesLoading}
       onAsrChange={(value) => {
@@ -436,7 +445,9 @@ export default function SystemAudio() {
       } else {
         await systemAudioSession[action]()
       }
-    } catch { setLoadError(t('systemAudio.notReady')) } finally { setPending(false) }
+    } catch (reason) {
+      setLoadError(reason instanceof Error && reason.message ? reason.message : t('systemAudio.notReady'))
+    } finally { setPending(false) }
   }
 
   // Read-only summary of what the running session was started with; the page selects are locked meanwhile.
@@ -644,14 +655,14 @@ export default function SystemAudio() {
                 <span>{t('duration.seconds', { count: MAX_SEGMENT_SECONDS })}</span>
               </div>
               <p className="text-xs text-muted-foreground">{t('systemAudio.segmentLengthHint')}</p>
-              {liveRecognitionSupported && liveRecognitionEnabled && <p className="text-xs text-muted-foreground">{t('systemAudio.liveTargetHelp')}</p>}
+              {liveRecognitionSupported && effectiveLiveRecognitionEnabled && <p className="text-xs text-muted-foreground">{t('systemAudio.liveTargetHelp')}</p>}
             </div>
             {liveRecognitionSupported && (
               <div className="space-y-1">
                 <Switch
-                  checked={liveRecognitionEnabled}
+                  checked={effectiveLiveRecognitionEnabled}
                   onChange={() => {
-                    if (!liveRecognitionReady || active || pending) return
+                    if (liveOnlySelected || !liveRecognitionReady || active || pending) return
                     const enabled = !liveRecognitionEnabled
                     setPending(true)
                     void setSetting('systemAudio.liveRecognitionEnabled', enabled).then(() => {
@@ -662,9 +673,9 @@ export default function SystemAudio() {
                     }).finally(() => { setPending(false) })
                   }}
                   label={t('systemAudio.liveRecognitionLabel')}
-                  disabled={!liveRecognitionReady || active || pending}
+                  disabled={liveOnlySelected || !liveRecognitionReady || active || pending}
                 />
-                <p className="text-xs text-muted-foreground">{t('systemAudio.liveRecognitionHelp')}</p>
+                <p className="text-xs text-muted-foreground">{liveOnlySelected ? t('systemAudio.liveOnlyHelp') : t('systemAudio.liveRecognitionHelp')}</p>
               </div>
             )}
             <div className="space-y-1">

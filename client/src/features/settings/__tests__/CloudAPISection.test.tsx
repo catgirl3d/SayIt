@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import CloudAPISection from '../CloudAPISection'
@@ -20,6 +20,7 @@ const profileStoreMocks = vi.hoisted(() => ({
 
 const coreMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 const testAudioMocks = vi.hoisted(() => ({ prepareTestPcm: vi.fn() }))
+const diagnosticsMocks = vi.hoisted(() => ({ testAsrConnection: vi.fn() }))
 
 vi.mock('@/services/store', () => ({
   getSetting: storeMocks.getSetting,
@@ -39,6 +40,10 @@ vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
 
 vi.mock('../testAudio', () => ({
   prepareTestPcm: testAudioMocks.prepareTestPcm,
+}))
+
+vi.mock('@/services/diagnostics', () => ({
+  testAsrConnection: diagnosticsMocks.testAsrConnection,
 }))
 
 const profile = { ...emptyAsrProfile('mimo'), id: 'a-test', apiKey: 'test-key' }
@@ -347,5 +352,121 @@ describe('CloudAPISection status chip tones', () => {
       formatLatency(latencyMs),
       ['bg-muted', 'text-muted-foreground'],
     )
+  })
+})
+
+describe('CloudAPISection Deepgram Flux', () => {
+  const fluxProfile = {
+    ...emptyAsrProfile('deepgram_flux'),
+    id: 'flux-profile',
+    provider: 'deepgram_flux',
+    model: 'flux-general-multi',
+    apiKey: 'flux-key',
+  }
+
+  beforeEach(() => {
+    profileStoreMocks.loadAsrProfiles.mockReset()
+    profileStoreMocks.saveAsrProfiles.mockReset()
+    profileStoreMocks.saveAsrProfileChecks.mockReset()
+    diagnosticsMocks.testAsrConnection.mockReset()
+    testAudioMocks.prepareTestPcm.mockReset()
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [profile, fluxProfile], activeId: profile.id })
+    profileStoreMocks.saveAsrProfileChecks.mockResolvedValue({ profiles: [profile, fluxProfile], activeId: profile.id })
+  })
+
+  it('refuses activation while keeping the Flux card available for editing and testing', async () => {
+    render(<CloudAPISection speechLanguage="en" />)
+
+    const fluxCard = await screen.findByRole('radio', { name: /Deepgram Flux/i })
+    fireEvent.click(fluxCard)
+
+    expect(screen.getByText('Live subtitles only', { exact: true })).toBeTruthy()
+    expect(profileStoreMocks.saveAsrProfiles).not.toHaveBeenCalled()
+
+    fireEvent.click(await screen.findByLabelText(t('asr.editAria', { title: 'Deepgram Flux' })))
+    expect(screen.queryByText(t('asr.deepgramKeyterms'))).toBeNull()
+  })
+
+  it('tests Flux with the connection handshake without preparing or transcribing audio', async () => {
+    diagnosticsMocks.testAsrConnection.mockResolvedValue({ ok: true })
+
+    render(<CloudAPISection speechLanguage="en" />)
+    const testButton = await screen.findByLabelText(t('asr.testAria', { title: 'Deepgram Flux' }))
+    fireEvent.click(testButton)
+
+    await screen.findByText(/live connection verified/i)
+    expect(diagnosticsMocks.testAsrConnection).toHaveBeenCalledWith(fluxProfile, 'en')
+    expect(testAudioMocks.prepareTestPcm).not.toHaveBeenCalled()
+    expect(coreMocks.invoke).not.toHaveBeenCalledWith('cloud_transcribe', expect.anything())
+  })
+
+  it('runs Test all for a Flux-only list without preparing audio', async () => {
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [fluxProfile], activeId: '' })
+    profileStoreMocks.saveAsrProfileChecks.mockResolvedValue({ profiles: [fluxProfile], activeId: '' })
+    diagnosticsMocks.testAsrConnection.mockResolvedValue({ ok: true })
+
+    render(<CloudAPISection speechLanguage="en" />)
+    fireEvent.click(await screen.findByRole('button', { name: t('asr.testAll') }))
+
+    await screen.findByText(/live connection verified/i)
+    expect(diagnosticsMocks.testAsrConnection).toHaveBeenCalledWith(fluxProfile, 'en')
+    expect(testAudioMocks.prepareTestPcm).not.toHaveBeenCalled()
+  })
+
+  it('still runs the Flux handshake when mixed Test all audio preparation fails', async () => {
+    const novaProfile = { ...profile, id: 'nova-profile', check: { ok: true, at: 1, latencyMs: 20, audioSec: 1 } }
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [novaProfile, fluxProfile], activeId: novaProfile.id })
+    diagnosticsMocks.testAsrConnection.mockResolvedValue({ ok: true })
+    testAudioMocks.prepareTestPcm.mockRejectedValue(new Error('decode failed'))
+
+    render(<CloudAPISection speechLanguage="en" />)
+    fireEvent.click(await screen.findByRole('button', { name: t('asr.testAll') }))
+
+    await screen.findByText(/live connection verified/i)
+    expect(diagnosticsMocks.testAsrConnection).toHaveBeenCalledWith(fluxProfile, 'en')
+    expect(profileStoreMocks.saveAsrProfileChecks).toHaveBeenCalledWith([
+      { profile: fluxProfile, check: { ok: true, at: expect.any(Number) } },
+    ])
+  })
+
+  it('shows that a new Flux profile was saved without activating it', async () => {
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+    profileStoreMocks.saveAsrProfiles.mockImplementation(async ({ profiles }: { profiles: typeof profile[] }) => ({
+      profiles,
+      activeId: profile.id,
+    }))
+
+    render(<CloudAPISection speechLanguage="en" />)
+    fireEvent.click(await screen.findByRole('button', { name: t('common.new') }))
+
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { expanded: false }))
+    fireEvent.click(screen.getByRole('button', { name: /Deepgram Flux/ }))
+    fireEvent.change(await screen.findByLabelText('API Key'), { target: { value: 'flux-key' } })
+    fireEvent.click(dialog.getByRole('button', { name: t('common.save') }))
+
+    expect(await screen.findByText(t('asr.msg.liveOnlySavedNotActivated'))).toBeTruthy()
+    const fluxRadio = screen.getAllByRole('radio').find((radio) => radio.getAttribute('aria-label')?.includes('Deepgram Flux'))
+    expect(fluxRadio?.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('explains that editing the active dictation profile into Flux switched the active service', async () => {
+    const activeNova = { ...emptyAsrProfile('deepgram'), id: 'active-nova', apiKey: 'nova-key' }
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [activeNova], activeId: activeNova.id })
+    profileStoreMocks.saveAsrProfiles.mockImplementation(async ({ profiles }: { profiles: typeof activeNova[] }) => ({
+      profiles,
+      activeId: '',
+    }))
+
+    render(<CloudAPISection speechLanguage="en" />)
+    fireEvent.click(await screen.findByLabelText(t('asr.editAria', { title: 'Deepgram' })))
+
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { expanded: false }))
+    fireEvent.click(screen.getByRole('button', { name: /Deepgram Flux/ }))
+    fireEvent.click(dialog.getByRole('button', { name: t('common.save') }))
+
+    expect(await screen.findByText(t('asr.msg.liveOnlySavedReplacedActive'))).toBeTruthy()
+    expect(screen.getAllByRole('radio')[0]?.getAttribute('aria-checked')).toBe('false')
   })
 })

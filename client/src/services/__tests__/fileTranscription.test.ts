@@ -321,6 +321,31 @@ describe('file transcription service', () => {
     await expect(load('gone', 'gone', [])).resolves.toMatchObject({ cloudProfileId: '' })
   })
 
+  it('excludes Flux from file transcription and falls back to an eligible profile', async () => {
+    const fluxProfile = {
+      ...cloudProfile,
+      id: 'flux-profile',
+      provider: 'deepgram_flux',
+      model: 'flux-general-multi',
+    }
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [fluxProfile, cloudProfile],
+      activeId: fluxProfile.id,
+    })
+    storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'fileTranscription.cloudProfileId' ? fluxProfile.id : getDefault(key, fallback)
+    ))
+    const harness = createHarness()
+    const service = new FileTranscriptionService(harness.bridge, harness.admission)
+
+    const options = await service.loadJobOptions()
+
+    expect(options.cloudProfiles).toEqual([
+      expect.objectContaining({ id: cloudProfile.id, provider: cloudProfile.provider }),
+    ])
+    expect(options.cloudProfileId).toBe(cloudProfile.id)
+  })
+
   it('captures model and cloud profile errors independently', async () => {
     const modelFailureHarness = createHarness()
     modelFailureHarness.invoke.mockImplementation(async (command: string) => {
@@ -516,6 +541,24 @@ describe('file transcription service', () => {
     expect(request).toHaveProperty('language', 'en')
     expect(request).not.toHaveProperty('accelerator')
     expect(harness.admission.reserveFileTranscription).not.toHaveBeenCalled()
+  })
+
+  it('rejects a Flux profile before starting the batch file worker', async () => {
+    const fluxProfile = { ...cloudProfile, id: 'flux-profile', provider: 'deepgram_flux', model: 'flux-general-multi' }
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [fluxProfile], activeId: fluxProfile.id })
+    const harness = createHarness()
+    const service = new FileTranscriptionService(harness.bridge, harness.admission)
+
+    await expect(service.startWithCurrentSettings({
+      filePath: 'C:/recording.mp4',
+      outputDirectory: 'C:/output',
+      ffmpegDirectory: null,
+      audioStreamIndex: null,
+      engine: 'cloud',
+      cloudProfileId: fluxProfile.id,
+      language: 'en',
+    })).rejects.toThrow(/streaming-only/i)
+    expect(harness.invoke).not.toHaveBeenCalledWith('start_file_transcription', expect.anything())
   })
 
   it('exposes the Deepgram keyterm opt-in in profile metadata without credentials', async () => {
