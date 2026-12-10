@@ -21,12 +21,17 @@
 //    {"type":"Metadata"}, and closes the connection. Empty finals must not be
 //    appended to the transcript, and Metadata is the reliable end-of-stream marker.
 
+use super::asr_deepgram_live;
+use super::asr_deepgram_live::{
+    ASR_PARTIAL_EVENT, DEEPGRAM_LIVE_ERROR_EVENT, DEEPGRAM_LIVE_RESULT_EVENT, EventEmitter, WsSink,
+    WsStream, encode_query_value,
+};
 use super::diag;
 use super::types::{
     AsrProviderConfig, AsrResult, AsrWarningCode, CloudTranscribeResult, TestResult,
 };
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
+use futures_util::stream::SplitStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -34,9 +39,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite;
-use tungstenite::client::IntoClientRequest;
-use tungstenite::http::HeaderValue;
-use tungstenite::http::header::{AUTHORIZATION, USER_AGENT};
+#[cfg(test)]
+use tungstenite::http::header::AUTHORIZATION;
 
 const SCOPE: &str = "deepgram/asr";
 const WS_BASE: &str = "wss://api.deepgram.com/v1/listen";
@@ -49,13 +53,6 @@ const MULTILINGUAL_LANGUAGE: &str = "multi";
 /// recommended chunk size.
 const FRAME_BYTES: usize = 3200;
 const FINISH_TIMEOUT: Duration = Duration::from_secs(15);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-const TASK_RETIRE_TIMEOUT: Duration = Duration::from_secs(5);
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(4);
-const MAX_LIVE_PCM_BYTES: usize = 384_000;
-const MAX_LIVE_PCM_BASE64_BYTES: usize = ((MAX_LIVE_PCM_BYTES + 2) / 3) * 4;
 const HOTWORD_LIMIT: usize = 100;
 /// Lowercase marker inside Deepgram's `err_msg` that identifies the keyterm-overflow
 /// rejection. Matching the marker instead of the full sentence keeps the recovery path
@@ -68,11 +65,6 @@ const MAX_KEYTERM_ERROR_BODY_BYTES: usize = 16 * 1024;
 pub fn hotword_limit_for_docs() -> usize {
     HOTWORD_LIMIT
 }
-
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-type WsSink = SplitSink<WsStream, tungstenite::Message>;
-type EventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
 /// Realtime mode shared state.
 #[derive(Default)]
@@ -429,21 +421,6 @@ fn resolve_keyterms(config: &AsrProviderConfig, hotwords: &[String]) -> Vec<Stri
     keyterms
 }
 
-/// Percent-encode a query value. The values come from local config (model and
-/// language), and a stray `&` or `=` must not add or override listen parameters.
-fn encode_query_value(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char)
-            }
-            _ => encoded.push_str(&format!("%{:02X}", byte)),
-        }
-    }
-    encoded
-}
-
 fn build_listen_url(
     base: &str,
     model: &str,
@@ -478,42 +455,6 @@ fn missing_key_error() -> String {
     )
 }
 
-/// Log the cause of a transport failure as its own diagnostic line.
-///
-/// The detail must be stripped of its request URL first (`reqwest::Error::without_url`):
-/// Deepgram query strings carry the user's dictionary terms, and the diagnostic log
-/// never receives user content (see diag.rs). The entry is bounded like every failure log.
-fn log_transport_error(stage: &str, detail: &str) {
-    diag::log(SCOPE, stage, &diag::truncate(detail, 400));
-}
-
-fn build_request(url: &str, api_key: &str) -> Result<tungstenite::http::Request<()>, String> {
-    let mut request = url.into_client_request().map_err(|error| {
-        log_transport_error("build_request_error", &error.to_string());
-        diag::fail(
-            SCOPE,
-            "build_request",
-            "Failed to build WebSocket request".to_string(),
-        )
-    })?;
-    request.headers_mut().insert(
-        AUTHORIZATION,
-        HeaderValue::from_str(&format!("Token {}", api_key)).map_err(|_| {
-            diag::fail_code(
-                SCOPE,
-                "authorization_header",
-                "provider_bad_key",
-                "Invalid Authorization header".to_string(),
-            )
-        })?,
-    );
-    request.headers_mut().insert(
-        USER_AGENT,
-        HeaderValue::from_static(super::http_client::USER_AGENT),
-    );
-    Ok(request)
-}
-
 fn has_keyterm_limit_message(body: &[u8]) -> bool {
     if body.len() > MAX_KEYTERM_ERROR_BODY_BYTES {
         return false;
@@ -538,45 +479,25 @@ async fn connect_attempt(
     config: &AsrProviderConfig,
     keyterms: &[String],
 ) -> Result<WsStream, WsConnectFailure> {
-    let request = build_request(url, config.api_key.trim()).map_err(WsConnectFailure::Failed)?;
-    let result = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
-        .await
-        .map_err(|_| {
-            WsConnectFailure::Failed(diag::fail(
-                SCOPE,
-                "connect",
-                "Deepgram WebSocket connection timed out".to_string(),
-            ))
-        })?;
-    match result {
-        Ok((ws, response)) => {
-            diag::log(SCOPE, "connected", &format!("status={}", response.status()));
-            Ok(ws)
-        }
-        Err(tungstenite::Error::Http(response)) => {
-            let status = response.status();
-            if status.as_u16() == 400
-                && !keyterms.is_empty()
-                && response
-                    .body()
-                    .as_ref()
-                    .map_or(false, |body| has_keyterm_limit_message(body))
-            {
+    match asr_deepgram_live::connect_websocket(url, config.api_key.trim(), SCOPE, "Deepgram").await
+    {
+        Ok(ws) => Ok(ws),
+        Err(failure @ asr_deepgram_live::ConnectFailure::Http { status, .. }) => {
+            let keyterm_limit = match &failure {
+                asr_deepgram_live::ConnectFailure::Http { body, .. } => {
+                    status == 400 && !keyterms.is_empty() && has_keyterm_limit_message(body)
+                }
+                asr_deepgram_live::ConnectFailure::Failed(_) => false,
+            };
+            if keyterm_limit {
                 return Err(WsConnectFailure::KeytermLimit);
             }
-            Err(WsConnectFailure::Failed(diag::fail(
-                SCOPE,
-                "connect",
-                format!("WebSocket connection failed: HTTP {}", status.as_u16()),
-            )))
+            Err(WsConnectFailure::Failed(
+                asr_deepgram_live::connect_failure_error(SCOPE, "Deepgram", failure),
+            ))
         }
-        Err(error) => {
-            log_transport_error("connect_error", &error.to_string());
-            Err(WsConnectFailure::Failed(diag::fail(
-                SCOPE,
-                "connect",
-                "WebSocket connection failed".to_string(),
-            )))
+        Err(asr_deepgram_live::ConnectFailure::Failed(error)) => {
+            Err(WsConnectFailure::Failed(error))
         }
     }
 }
@@ -613,12 +534,13 @@ async fn connect_for_stream(
     }
 }
 
+fn close_stream_text() -> String {
+    serde_json::json!({ "type": "CloseStream" }).to_string()
+}
+
+#[cfg(test)]
 fn close_stream_message() -> tungstenite::Message {
-    tungstenite::Message::Text(
-        serde_json::json!({ "type": "CloseStream" })
-            .to_string()
-            .into(),
-    )
+    tungstenite::Message::Text(close_stream_text().into())
 }
 
 /// Read Results until Metadata, an error, or a close; returns whether Metadata
@@ -692,7 +614,11 @@ async fn send_batch(
         .await
         .map_err(|error| {
             let timed_out = error.is_timeout();
-            log_transport_error("http_send_error", &error.without_url().to_string());
+            asr_deepgram_live::log_transport_error(
+                SCOPE,
+                "http_send_error",
+                &error.without_url().to_string(),
+            );
             let detail = "Deepgram batch request failed".to_string();
             if timed_out {
                 diag::fail_code(SCOPE, "http_send", "provider_timeout", detail)
@@ -735,7 +661,11 @@ async fn is_keyterm_limit_response(mut response: reqwest::Response) -> bool {
             }
             Ok(None) => break,
             Err(error) => {
-                log_transport_error("http_body_error", &error.without_url().to_string());
+                asr_deepgram_live::log_transport_error(
+                    SCOPE,
+                    "http_body_error",
+                    &error.without_url().to_string(),
+                );
                 break;
             }
         }
@@ -753,7 +683,11 @@ async fn parse_batch_response(
 ) -> Result<String, String> {
     let body = response.text().await.map_err(|error| {
         let timed_out = error.is_timeout();
-        log_transport_error("http_body_error", &error.without_url().to_string());
+        asr_deepgram_live::log_transport_error(
+            SCOPE,
+            "http_body_error",
+            &error.without_url().to_string(),
+        );
         let detail = "Failed to read Deepgram batch response".to_string();
         if timed_out {
             diag::fail_code(SCOPE, "http_body", "provider_timeout", detail)
@@ -956,22 +890,52 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
 
     async fn probe(ws: &mut WsStream) -> Result<bool, String> {
         let silence = vec![0u8; FRAME_BYTES];
-        ws.send(tungstenite::Message::Binary(silence.into()))
-            .await
-            .map_err(|e| diag::fail(SCOPE, "send_audio", format!("Failed to send audio: {}", e)))?;
-        ws.send(close_stream_message()).await.map_err(|e| {
-            diag::fail(
-                SCOPE,
-                "send_finish",
-                format!("Failed to send CloseStream: {}", e),
-            )
-        })?;
+        match asr_deepgram_live::send_stream_binary(ws, silence).await {
+            asr_deepgram_live::WriteOutcome::Sent => {}
+            asr_deepgram_live::WriteOutcome::Failed(error) => {
+                return Err(diag::fail(
+                    SCOPE,
+                    "send_audio",
+                    format!("Failed to send audio: {}", error),
+                ));
+            }
+            asr_deepgram_live::WriteOutcome::TimedOut => {
+                return Err(diag::fail(
+                    SCOPE,
+                    "send_audio_timeout",
+                    "Deepgram audio write timed out".to_string(),
+                ));
+            }
+            asr_deepgram_live::WriteOutcome::Skipped => {
+                unreachable!("Deepgram probe sends audio without an active-state gate")
+            }
+        }
+        match asr_deepgram_live::send_stream_text(ws, close_stream_text()).await {
+            asr_deepgram_live::WriteOutcome::Sent => {}
+            asr_deepgram_live::WriteOutcome::Failed(error) => {
+                return Err(diag::fail(
+                    SCOPE,
+                    "send_finish",
+                    format!("Failed to send CloseStream: {}", error),
+                ));
+            }
+            asr_deepgram_live::WriteOutcome::TimedOut => {
+                return Err(diag::fail(
+                    SCOPE,
+                    "send_finish_timeout",
+                    "Deepgram CloseStream write timed out".to_string(),
+                ));
+            }
+            asr_deepgram_live::WriteOutcome::Skipped => {
+                unreachable!("Deepgram probe sends CloseStream without an active-state gate")
+            }
+        }
         let mut transcript = Transcript::default();
         collect_results(ws, &mut transcript).await
     }
 
     let outcome = tokio::time::timeout(Duration::from_secs(10), probe(&mut ws)).await;
-    let _ = ws.close(None).await;
+    let _ = asr_deepgram_live::close_stream(&mut ws).await;
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
     match outcome {
@@ -1080,65 +1044,38 @@ async fn open_realtime_session(
         active.clone(),
     ));
     let keepalive = if session_id.is_some() {
-        let keepalive_sink = sink.clone();
         let keepalive_active = active.clone();
-        let keepalive_last_audio = last_audio_at.clone();
         let keepalive_emitter = emitter.clone();
         let keepalive_session_id = session_id.clone().unwrap();
-        Some(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(KEEPALIVE_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                if !keepalive_active.load(Ordering::SeqCst) {
-                    break;
-                }
-                if keepalive_last_audio.lock().await.elapsed() < KEEPALIVE_INTERVAL {
-                    continue;
-                }
-                let outcome = tokio::time::timeout(WRITE_TIMEOUT, async {
-                    let mut sink = keepalive_sink.lock().await;
-                    if !keepalive_active.load(Ordering::SeqCst) {
-                        return Ok(false);
+        let on_error: Arc<dyn Fn(asr_deepgram_live::KeepAliveError) + Send + Sync> =
+            Arc::new(move |failure| {
+                keepalive_active.store(false, Ordering::SeqCst);
+                let message = match failure {
+                    asr_deepgram_live::KeepAliveError::Write(error) => {
+                        format!("Deepgram KeepAlive write failed: {}", error)
                     }
-                    sink.send(tungstenite::Message::Text(
-                        serde_json::json!({ "type": "KeepAlive" })
-                            .to_string()
-                            .into(),
-                    ))
-                    .await
-                    .map(|_| true)
-                })
-                .await;
-                match outcome {
-                    Ok(Ok(true)) => {}
-                    Ok(Ok(false)) => break,
-                    Ok(Err(error)) => {
-                        keepalive_active.store(false, Ordering::SeqCst);
-                        keepalive_emitter(
-                            "deepgram-live-error",
-                            serde_json::json!({
-                                "sessionId": keepalive_session_id,
-                                "message": format!("Deepgram KeepAlive write failed: {}", error),
-                            }),
-                        );
-                        break;
+                    asr_deepgram_live::KeepAliveError::TimedOut => {
+                        "Deepgram KeepAlive write timed out".to_string()
                     }
-                    Err(_) => {
-                        keepalive_active.store(false, Ordering::SeqCst);
-                        keepalive_emitter(
-                            "deepgram-live-error",
-                            serde_json::json!({
-                                "sessionId": keepalive_session_id,
-                                "message": "Deepgram KeepAlive write timed out",
-                            }),
-                        );
-                        break;
-                    }
-                }
-            }
-        }))
+                };
+                keepalive_emitter(
+                    asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
+                    serde_json::json!({
+                        "sessionId": keepalive_session_id,
+                        "message": message,
+                    }),
+                );
+            });
+        Some(asr_deepgram_live::spawn_keepalive_task(
+            sink.clone(),
+            active.clone(),
+            last_audio_at.clone(),
+            None,
+            asr_deepgram_live::KeepAliveFrame::Json(
+                serde_json::json!({ "type": "KeepAlive" }).to_string(),
+            ),
+            on_error,
+        ))
     } else {
         None
     };
@@ -1177,7 +1114,7 @@ async fn run_realtime_reader(
                 if active.load(Ordering::SeqCst) {
                     if let Some(session_id) = &session_id {
                         emitter(
-                            "deepgram-live-error",
+                            DEEPGRAM_LIVE_ERROR_EVENT,
                             serde_json::json!({
                                 "sessionId": session_id,
                                 "message": "Deepgram closed the live stream unexpectedly",
@@ -1196,7 +1133,7 @@ async fn run_realtime_reader(
                 if active.load(Ordering::SeqCst) {
                     if let Some(session_id) = &session_id {
                         emitter(
-                            "deepgram-live-error",
+                            DEEPGRAM_LIVE_ERROR_EVENT,
                             serde_json::json!({
                                 "sessionId": session_id,
                                 "message": format!("Deepgram WebSocket reader failed: {}", error),
@@ -1216,7 +1153,7 @@ async fn run_realtime_reader(
                 ServerEvent::Results(result) => {
                     result_id += 1;
                     emitter(
-                        "deepgram-live-result",
+                        DEEPGRAM_LIVE_RESULT_EVENT,
                         serde_json::json!({
                             "sessionId": session_id,
                             "resultId": result_id,
@@ -1232,7 +1169,7 @@ async fn run_realtime_reader(
                 ServerEvent::Metadata => {
                     if active.load(Ordering::SeqCst) {
                         emitter(
-                            "deepgram-live-error",
+                            DEEPGRAM_LIVE_ERROR_EVENT,
                             serde_json::json!({
                                 "sessionId": session_id,
                                 "message": "Deepgram ended the live stream unexpectedly",
@@ -1244,7 +1181,7 @@ async fn run_realtime_reader(
                 }
                 ServerEvent::Error(message) => {
                     emitter(
-                        "deepgram-live-error",
+                        DEEPGRAM_LIVE_ERROR_EVENT,
                         serde_json::json!({ "sessionId": session_id, "message": message }),
                     );
                     terminal_error_emitted = true;
@@ -1297,7 +1234,7 @@ async fn run_realtime_reader(
                     );
                 }
                 emitter(
-                    "asr-partial",
+                    ASR_PARTIAL_EVENT,
                     serde_json::json!({ "text": display, "provider": "deepgram" }),
                 );
             }
@@ -1314,7 +1251,7 @@ async fn run_realtime_reader(
     if !terminal_error_emitted && active.load(Ordering::SeqCst) {
         if let Some(session_id) = &session_id {
             emitter(
-                "deepgram-live-error",
+                DEEPGRAM_LIVE_ERROR_EVENT,
                 serde_json::json!({
                     "sessionId": session_id,
                     "message": "Deepgram ended the live stream unexpectedly",
@@ -1335,11 +1272,10 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
 
     session.active.store(false, Ordering::SeqCst);
     if let Some(keepalive) = session.keepalive.as_mut() {
-        keepalive.abort();
-        match tokio::time::timeout(TASK_RETIRE_TIMEOUT, keepalive).await {
-            Ok(Ok(())) => session.keepalive = None,
-            Ok(Err(error)) if error.is_cancelled() => session.keepalive = None,
-            Ok(Err(error)) => {
+        match asr_deepgram_live::retire_task(keepalive, true).await {
+            asr_deepgram_live::TaskRetirement::Completed
+            | asr_deepgram_live::TaskRetirement::Cancelled => session.keepalive = None,
+            asr_deepgram_live::TaskRetirement::Failed(error) => {
                 session.keepalive = None;
                 return Err(diag::fail(
                     SCOPE,
@@ -1347,7 +1283,7 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
                     format!("Deepgram KeepAlive task did not retire cleanly: {}", error),
                 ));
             }
-            Err(_) => {
+            asr_deepgram_live::TaskRetirement::TimedOut => {
                 return Err(diag::fail(
                     SCOPE,
                     "keepalive_cleanup_timeout",
@@ -1357,21 +1293,17 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
         }
     }
 
-    let close_result = tokio::time::timeout(CLOSE_TIMEOUT, async {
-        let mut sink = session.sink.lock().await;
-        sink.close().await
-    })
-    .await;
+    let close_result = asr_deepgram_live::close_socket(session.sink.clone()).await;
     match close_result {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
+        asr_deepgram_live::CloseOutcome::Closed => {}
+        asr_deepgram_live::CloseOutcome::Failed(error) => {
             return Err(diag::fail(
                 SCOPE,
                 "close_stream",
                 format!("Failed to close Deepgram stream: {}", error),
             ));
         }
-        Err(_) => {
+        asr_deepgram_live::CloseOutcome::TimedOut => {
             return Err(diag::fail(
                 SCOPE,
                 "close_stream_timeout",
@@ -1381,17 +1313,18 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
     }
 
     if let Some(reader) = session.reader.as_mut() {
-        match tokio::time::timeout(TASK_RETIRE_TIMEOUT, reader).await {
-            Ok(Ok(())) => session.reader = None,
-            Ok(Err(error)) => {
+        match asr_deepgram_live::retire_task(reader, false).await {
+            asr_deepgram_live::TaskRetirement::Completed => session.reader = None,
+            asr_deepgram_live::TaskRetirement::Cancelled
+            | asr_deepgram_live::TaskRetirement::Failed(_) => {
                 session.reader = None;
                 return Err(diag::fail(
                     SCOPE,
                     "reader_cleanup",
-                    format!("Deepgram reader task failed during cleanup: {}", error),
+                    "Deepgram reader task failed during cleanup".to_string(),
                 ));
             }
-            Err(_) => {
+            asr_deepgram_live::TaskRetirement::TimedOut => {
                 return Err(diag::fail(
                     SCOPE,
                     "reader_cleanup_timeout",
@@ -1412,28 +1345,7 @@ pub async fn deepgram_stream_send(
     pcm_b64: String,
     session_id: Option<String>,
 ) -> Result<(), String> {
-    if pcm_b64.len() > MAX_LIVE_PCM_BASE64_BYTES {
-        return Err(diag::fail(
-            SCOPE,
-            "audio_chunk_too_large",
-            format!("Deepgram PCM chunk exceeds {} bytes", MAX_LIVE_PCM_BYTES),
-        ));
-    }
-    let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &pcm_b64)
-        .map_err(|e| {
-            diag::fail(
-                SCOPE,
-                "decode_b64",
-                format!("Failed to decode base64 audio: {}", e),
-            )
-        })?;
-    if pcm.len() > MAX_LIVE_PCM_BYTES {
-        return Err(diag::fail(
-            SCOPE,
-            "audio_chunk_too_large",
-            format!("Deepgram PCM chunk exceeds {} bytes", MAX_LIVE_PCM_BYTES),
-        ));
-    }
+    let pcm = asr_deepgram_live::decode_live_pcm(SCOPE, &pcm_b64, "Deepgram", "base64 audio")?;
 
     let _lifecycle = RT_LIFECYCLE.try_lock().map_err(|_| {
         diag::fail(
@@ -1469,30 +1381,22 @@ pub async fn deepgram_stream_send(
     let last_audio_at = session.last_audio_at.clone();
     let emitter = session.emitter.clone();
     let owner_id = session.session_id.clone();
-    let result = tokio::time::timeout(WRITE_TIMEOUT, async {
-        let mut sink = sink.lock().await;
-        if !active.load(Ordering::SeqCst) {
-            return Ok(false);
+    match asr_deepgram_live::send_binary(sink, pcm, Some(active.clone())).await {
+        asr_deepgram_live::WriteOutcome::Sent => {
+            *last_audio_at.lock().await = Instant::now();
         }
-        sink.send(tungstenite::Message::Binary(pcm.into()))
-            .await
-            .map(|_| true)
-    })
-    .await;
-    match result {
-        Ok(Ok(true)) => *last_audio_at.lock().await = Instant::now(),
-        Ok(Ok(false)) => {
+        asr_deepgram_live::WriteOutcome::Skipped => {
             return Err(diag::fail(
                 SCOPE,
                 "send_without_session",
                 "Session stopped before the audio write began".to_string(),
             ));
         }
-        Ok(Err(error)) => {
+        asr_deepgram_live::WriteOutcome::Failed(error) => {
             active.store(false, Ordering::SeqCst);
             if let Some(session_id) = owner_id {
                 emitter(
-                    "deepgram-live-error",
+                    asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                     serde_json::json!({
                         "sessionId": session_id,
                         "message": format!("Deepgram audio write failed: {}", error),
@@ -1505,11 +1409,11 @@ pub async fn deepgram_stream_send(
                 format!("Failed to send audio: {}", error),
             ));
         }
-        Err(_) => {
+        asr_deepgram_live::WriteOutcome::TimedOut => {
             active.store(false, Ordering::SeqCst);
             if let Some(session_id) = owner_id {
                 emitter(
-                    "deepgram-live-error",
+                    asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                     serde_json::json!({
                         "sessionId": session_id,
                         "message": "Deepgram audio write timed out",
@@ -1555,29 +1459,23 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
     let sink = session.sink.clone();
     let active = session.active.clone();
     let emitter = session.emitter.clone();
-    let result = tokio::time::timeout(WRITE_TIMEOUT, async {
-        let mut sink = sink.lock().await;
-        if !active.load(Ordering::SeqCst) {
-            return Ok(false);
-        }
-        sink.send(tungstenite::Message::Text(
-            serde_json::json!({ "type": "Finalize" }).to_string().into(),
-        ))
-        .await
-        .map(|_| true)
-    })
-    .await;
-    match result {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err(diag::fail(
+    match asr_deepgram_live::send_text(
+        sink,
+        serde_json::json!({ "type": "Finalize" }).to_string(),
+        Some(active.clone()),
+    )
+    .await
+    {
+        asr_deepgram_live::WriteOutcome::Sent => Ok(()),
+        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail(
             SCOPE,
             "finalize_without_session",
             "Session stopped before Finalize could be sent".to_string(),
         )),
-        Ok(Err(error)) => {
+        asr_deepgram_live::WriteOutcome::Failed(error) => {
             active.store(false, Ordering::SeqCst);
             emitter(
-                "deepgram-live-error",
+                asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                 serde_json::json!({
                     "sessionId": session_id,
                     "message": format!("Deepgram Finalize write failed: {}", error),
@@ -1589,10 +1487,10 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
                 format!("Failed to send Deepgram Finalize: {}", error),
             ))
         }
-        Err(_) => {
+        asr_deepgram_live::WriteOutcome::TimedOut => {
             active.store(false, Ordering::SeqCst);
             emitter(
-                "deepgram-live-error",
+                asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                 serde_json::json!({ "sessionId": session_id, "message": "Deepgram Finalize write timed out" }),
             );
             Err(diag::fail(
@@ -1670,25 +1568,23 @@ pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String
     };
 
     if !state.lock().await.finished {
-        let result = tokio::time::timeout(WRITE_TIMEOUT, async {
-            let mut sink = sink.lock().await;
-            sink.send(close_stream_message()).await
-        })
-        .await;
-        match result {
-            Ok(Ok(())) => active.store(false, Ordering::SeqCst),
-            Ok(Err(error)) => {
+        match asr_deepgram_live::send_text(sink, close_stream_text(), None).await {
+            asr_deepgram_live::WriteOutcome::Sent => active.store(false, Ordering::SeqCst),
+            asr_deepgram_live::WriteOutcome::Failed(error) => {
                 active.store(false, Ordering::SeqCst);
                 crate::logging::write_log_line(&format!(
                     "[RUST] [deepgram_stream] finish send CloseStream failed: {}",
                     error
                 ));
             }
-            Err(_) => {
+            asr_deepgram_live::WriteOutcome::TimedOut => {
                 active.store(false, Ordering::SeqCst);
                 crate::logging::write_log_line(
                     "[RUST] [deepgram_stream] finish send CloseStream timed out",
                 );
+            }
+            asr_deepgram_live::WriteOutcome::Skipped => {
+                unreachable!("Deepgram finish sends CloseStream without an active-state gate")
             }
         }
     }
@@ -1753,6 +1649,7 @@ pub async fn deepgram_stream_close(session_id: Option<String>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::SinkExt;
     use std::sync::Mutex as StdMutex;
 
     static REALTIME_TEST_LOCK: once_cell::sync::Lazy<StdMutex<()>> =
@@ -2467,7 +2364,7 @@ mod tests {
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [8u8]);
         assert!(deepgram_stream_send(untagged_audio, None).await.is_err());
         assert!(deepgram_stream_close(None).await.is_err());
-        let oversized_pcm = vec![0u8; MAX_LIVE_PCM_BYTES + 1];
+        let oversized_pcm = vec![0u8; asr_deepgram_live::MAX_LIVE_PCM_BYTES + 1];
         let oversized_audio =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, oversized_pcm);
         assert!(

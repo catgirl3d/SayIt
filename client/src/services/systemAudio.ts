@@ -1,6 +1,6 @@
 import * as bridge from './bridge'
 import { t } from '@/i18n'
-import { getCloudAsrSupportedLanguages, isLiveOnlyAsrProvider } from '@/lib/asrModels'
+import { isLiveOnlyAsrProvider, validateLiveSourceLanguage } from '@/lib/asrModels'
 import { getPromptPresets, getSetting, TRANSLATION_PRESET_PREFIX } from './store'
 import { normalizeSpeechInputLanguage, type SpeechInputLanguage } from './speechInputLanguage'
 import { cleanBatchCaptionText, endsSentence } from './batchCaptionText'
@@ -61,7 +61,7 @@ import {
   updateSubtitleOverlay,
 } from './recorder'
 import { getProvider } from './transcription'
-import { describeAsrMissing, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { describeAsrMissing, findAsrProvider, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
 import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
 import { loadAiProfileById } from '@/services/settings/aiProfileStore'
@@ -726,13 +726,13 @@ export class SystemAudioSession {
         this.provider = provider
         this.localModelId = this.provider.mode === 'local' ? await getSetting<string>('localAsr.modelId') : ''
         this.liveRequired = isLiveOnlyAsrProvider(this.asrProfileSnapshot?.provider ?? '')
-        if (this.liveRequired) {
-          const supported = getCloudAsrSupportedLanguages(this.asrProfileSnapshot?.provider ?? '') ?? []
-          if (language !== 'auto' && !supported.includes(language)) {
-            const message = t('systemAudio.deepgramFluxLanguageUnsupported')
-            this.fail(message, message)
-            return
-          }
+        const asrProvider = this.asrProfileSnapshot?.provider ?? ''
+        const liveSourceLanguageError = validateLiveSourceLanguage(asrProvider, language)
+        if (liveSourceLanguageError) {
+          const label = findAsrProvider(asrProvider)?.label ?? asrProvider
+          const message = t(liveSourceLanguageError, { label })
+          this.fail(message, message)
+          return
         }
         this.liveRequested = this.liveRequired || (liveRecognitionEnabled === true && typeof this.provider.openLive === 'function')
         this.liveSelected = false

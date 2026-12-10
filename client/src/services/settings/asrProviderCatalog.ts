@@ -635,11 +635,11 @@ export function resolveActiveAsrProfile(
   profiles: AsrProfile[],
   activeId: string,
 ): AsrProfile | null {
-  const eligible = profiles.filter(isAsrProfileEligibleForDictation)
+  const eligible = profiles.filter(supportsBatchAsr)
   return eligible.find((p) => p.id === activeId) ?? eligible[0] ?? null
 }
 
-export function isAsrProfileEligibleForDictation(profile: AsrProfile): boolean {
+export function supportsBatchAsr(profile: AsrProfile): boolean {
   return findAsrProvider(profile.provider)?.liveOnly !== true
 }
 

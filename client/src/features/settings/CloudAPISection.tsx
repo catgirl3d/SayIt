@@ -326,7 +326,8 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
     if (id === activeId || activating) return
     const profile = profiles.find((item) => item.id === id)
     if (profile && isLiveOnlyAsrProvider(profile.provider)) {
-      setNotice({ tone: 'info', message: t('asr.msg.liveOnlyActivation') })
+      const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+      setNotice({ tone: 'info', message: t('asr.msg.liveOnlyActivation', { label }) })
       return
     }
     setActivating(true)
@@ -589,6 +590,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
       setEngineDraftDirty(false)
       const missing = describeAsrMissing(saved)
       const liveOnlySavedWithoutActivation = isLiveOnlyAsrProvider(saved.provider) && committed.activeId !== saved.id
+      const savedLabel = findAsrProvider(saved.provider)?.label ?? saved.provider
       if (liveOnlySavedWithoutActivation) {
         setNotice({
           tone: 'info',
@@ -596,6 +598,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
             draftIsNew || before?.id !== activeId
               ? 'asr.msg.liveOnlySavedNotActivated'
               : 'asr.msg.liveOnlySavedReplacedActive',
+            { label: savedLabel },
           ),
         })
       } else {

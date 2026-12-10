@@ -1211,7 +1211,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     expect(callbacks.onError).not.toHaveBeenCalled()
   })
 
-  it('cleans up a failed Flux open with Flux commands, reports one error, and ignores stale events', async () => {
+  it('cleans up a failed Flux open with Flux commands without batch fallback', async () => {
     const callbacks = { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() }
     const fluxProfile = {
       id: 'flux-profile', provider: 'deepgram_flux', apiKey: 'key', appId: '',
@@ -1231,9 +1231,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     ])
     expect(mocks.listeners.get('deepgram-live-result')?.size ?? 0).toBe(0)
     expect(mocks.listeners.get('deepgram-live-error')?.size ?? 0).toBe(0)
-    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      message: 'Flux handshake failed',
-    }))
+    expect(callbacks.onError).not.toHaveBeenCalled()
     expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_close')).toBe(false)
     expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
   })

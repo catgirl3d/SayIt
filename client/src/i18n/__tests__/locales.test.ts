@@ -84,6 +84,23 @@ describe('locale 表', () => {
     }
   })
 
+  it('uses the selected provider label in every live-only message', () => {
+    const liveOnlyKeys = [
+      'asr.msg.liveOnlyActivation',
+      'asr.msg.liveOnlySavedNotActivated',
+      'asr.msg.liveOnlySavedReplacedActive',
+      'asr.err.liveOnlyDictation',
+      'asr.err.liveOnlyBatch',
+      'asr.err.deepgramFluxLanguageUnsupported',
+      'systemAudio.liveOnlyHelp',
+    ] as const
+    for (const key of liveOnlyKeys) {
+      expect(en[key], `en.${key}`).toContain('{label}')
+      expect(uk[key], `uk.${key}`).toContain('{label}')
+      expect(t(key, { label: 'Deepgram Flux' }), `rendered ${key}`).not.toContain('{label}')
+    }
+  })
+
   it('keeps exactly one named version slot in the release notes title', () => {
     for (const [locale, table] of [['en', en], ['uk', uk]] as const) {
       expect(table['about.releaseNotes'].match(/\{\w+\}/g), locale).toEqual(['{versionLabel}'])

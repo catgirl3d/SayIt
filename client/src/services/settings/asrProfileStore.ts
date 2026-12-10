@@ -20,7 +20,7 @@ import {
   ASR_PROVIDERS,
   effectiveAsrCredentials,
   emptyAsrProfile,
-  isAsrProfileEligibleForDictation,
+  supportsBatchAsr,
   parseAsrProfiles,
   resolveActiveAsrProfile,
   sameAsrProfileConfiguration,
@@ -215,7 +215,7 @@ async function loadAsrProfilesUnlocked(): Promise<AsrProfileState> {
   }
 
   // Active profile: when no ID is stored, preserve the runtime provider used before migration.
-  const eligibleProfiles = profiles.filter(isAsrProfileEligibleForDictation)
+  const eligibleProfiles = profiles.filter(supportsBatchAsr)
   if (!activeId && eligibleProfiles.length > 0) {
     const legacyProvider = await getSetting<string>('cloudAsr.provider')
     activeId = eligibleProfiles.find((p) => p.provider === legacyProvider)?.id ?? eligibleProfiles[0].id
