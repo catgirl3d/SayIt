@@ -18,7 +18,6 @@ export interface FilterableModel {
   languages?: string[]
   languages_label?: string
   quant?: string
-  featured?: boolean
   speed?: number
   accuracy?: number
   memory_mb?: number

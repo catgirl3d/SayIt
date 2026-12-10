@@ -95,11 +95,9 @@ interface ModelInfo {
   sources: DownloadSource[]
   speed?: number
   accuracy?: number
-  recommended?: boolean
   memory_mb?: number
   languages_label?: string
   quant?: string
-  featured?: boolean
 }
 
 interface LocalModelInfo {

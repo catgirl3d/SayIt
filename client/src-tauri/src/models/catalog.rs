@@ -33,9 +33,6 @@ pub struct ModelInfo {
     /// Accuracy rating 0-10 (decimal allowed, 10 is most accurate).
     #[serde(default)]
     pub accuracy: f32,
-    /// Whether this is the recommended (default) model.
-    #[serde(default)]
-    pub recommended: bool,
     /// Resident memory after loading (MB, measured working set, not derived from weight size —
     /// beyond weights, autoregressive models like Qwen3 allocate KV cache and compute buffers
     /// adding ~700 MB to 1 GB. For measurement methods, see gguf_asr.rs `footprint_report`).
@@ -48,10 +45,6 @@ pub struct ModelInfo {
     /// Quantization tier ("Q8_0", "Q4_K_M", etc.). Kept as metadata for offline download guidance and tooltips.
     #[serde(default)]
     pub quant: String,
-    /// Whether the model is shown directly in the featured list.
-    /// Fast / balanced / accurate tiers are featured; others are collapsed under "More".
-    #[serde(default)]
-    pub featured: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,9 +168,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_UNIFIED_EN_Q4.size,
             speed: 9.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 900,
-            featured: true,
             languages_label: "English".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(&["en"]),
@@ -193,9 +184,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: GIGAAM_V4_E2E_RNNT_Q8.size,
             speed: 9.0,
             accuracy: 9.2,
-            recommended: false,
             memory_mb: 650,
-            featured: true,
             languages_label: "Russian and English".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["ru", "en"]),
@@ -210,9 +199,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: COHERE_TRANSCRIBE_2_NANO_Q4.size,
             speed: 8.6,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 1000,
-            featured: true,
             languages_label: "14 languages (incl. zh, ja, ko)".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(COHERE_LANGUAGES),
@@ -229,9 +216,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: SENSEVOICE.size,
             speed: 8.5,
             accuracy: 7.0,
-            recommended: false,
             memory_mb: 350,
-            featured: true,
             languages_label: "5 languages (zh, en, ja, ko, yue)".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["zh", "en", "ja", "ko", "yue"]),
@@ -246,9 +231,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_TDT_V3_Q8.size,
             speed: 8.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 900,
-            featured: true,
             languages_label: "25 European languages".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(EUROPEAN_25_LANGUAGES),
@@ -263,9 +246,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_ULTRA_Q4.size,
             speed: 8.2,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 900,
-            featured: true,
             languages_label: "25 European languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(EUROPEAN_25_LANGUAGES),
@@ -280,9 +261,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: NEMOTRON_LABS_UNIFIED_Q4.size,
             speed: 8.0,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 1050,
-            featured: false,
             languages_label: "25 European languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(EUROPEAN_25_LANGUAGES),
@@ -302,9 +281,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: NEMOTRON_STREAMING_Q4.size,
             speed: 8.0,
             accuracy: 7.5,
-            recommended: true,
             memory_mb: 1050,
-            featured: true,
             languages_label: "36 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(NEMOTRON_LANGUAGES),
@@ -321,9 +298,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: GIGAAM_V3_E2E_RNNT_Q8.size,
             speed: 8.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 650,
-            featured: true,
             languages_label: "Russian".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["ru"]),
@@ -338,9 +313,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: GIGAAM_V3_E2E_CTC_Q8.size,
             speed: 8.0,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 650,
-            featured: false,
             languages_label: "Russian".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["ru"]),
@@ -358,9 +331,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: FUNASR_NANO_Q8.size,
             speed: 7.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 1400,
-            featured: true,
             languages_label: "3 languages (zh, en, ja)".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["zh", "en", "ja"]),
@@ -375,9 +346,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: FUNASR_MLT_NANO_Q8.size,
             speed: 7.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 1400,
-            featured: false,
             languages_label: "31 languages".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(FUNASR_MLT_LANGUAGES),
@@ -394,9 +363,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: QWEN3_06B_Q8.size,
             speed: 7.0,
             accuracy: 8.5,
-            recommended: false,
             memory_mb: 1500,
-            featured: false,
             languages_label: "30 languages".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(QWEN3_LANGUAGES),
@@ -412,9 +379,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: WHISPER_SMALL_Q4.size,
             speed: 6.5,
             accuracy: 7.0,
-            recommended: false,
             memory_mb: 700,
-            featured: false,
             languages_label: "100 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(WHISPER_LANGUAGES),
@@ -429,9 +394,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: PARAKEET_TDT_11B_Q8.size,
             speed: 6.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 1600,
-            featured: false,
             languages_label: "English".into(),
             quant: "Q8_0".into(),
             languages: lang_vec(&["en"]),
@@ -446,9 +409,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: CANARY_1B_V2_Q4.size,
             speed: 5.8,
             accuracy: 8.5,
-            recommended: false,
             memory_mb: 1700,
-            featured: false,
             languages_label: "25 European languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(EUROPEAN_25_LANGUAGES),
@@ -465,9 +426,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: QWEN3_17B_Q4.size,
             speed: 4.5,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 2300,
-            featured: false,
             languages_label: "30 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(QWEN3_LANGUAGES),
@@ -483,9 +442,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: QWEN3_17B_Q5.size,
             speed: 4.0,
             accuracy: 9.0,
-            recommended: false,
             memory_mb: 2600,
-            featured: true,
             languages_label: "30 languages".into(),
             quant: "Q5_K_M".into(),
             languages: lang_vec(QWEN3_LANGUAGES),
@@ -501,9 +458,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: WHISPER_LARGE_V3_TURBO_Q4.size,
             speed: 3.5,
             accuracy: 8.5,
-            recommended: false,
             memory_mb: 1800,
-            featured: false,
             languages_label: "100 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(WHISPER_LANGUAGES),
@@ -518,9 +473,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             total_size_bytes: WHISPER_LARGE_V3_Q4.size,
             speed: 3.0,
             accuracy: 8.8,
-            recommended: false,
             memory_mb: 2000,
-            featured: false,
             languages_label: "100 languages".into(),
             quant: "Q4_K_M".into(),
             languages: lang_vec(WHISPER_LANGUAGES),
@@ -749,29 +702,11 @@ mod tests {
                 }
             }
         }
-
-        // Exactly one recommended model: used as default highlight in UI.
-        assert_eq!(
-            models.iter().filter(|m| m.recommended).count(),
-            1,
-            "Exactly one model must be marked recommended"
-        );
-
-        // At least three featured models; recommended model must be featured.
-        assert!(
-            models.iter().filter(|m| m.featured).count() >= 3,
-            "Featured models must be at least three"
-        );
-        assert!(
-            models.iter().any(|m| m.recommended && m.featured),
-            "Recommended model must be featured"
-        );
     }
 
     /// The startup warm-up fallback must exist in the catalog, otherwise a fresh install
     /// preloads a model id that can never be downloaded. The catalog entry keeps its own id
-    /// literal on purpose, so this test cannot become circular; `recommended` is a separate
-    /// product rule and is intentionally not involved.
+    /// literal on purpose, so this test cannot become circular.
     #[test]
     fn default_local_model_exists_in_catalog() {
         let models = get_available_models();
@@ -833,7 +768,6 @@ mod tests {
             assert_eq!(model.model_type, "whisper-gguf");
             assert!(model.languages.iter().any(|language| language == "uk"));
             assert_eq!(model.quant, "Q4_K_M");
-            assert!(!model.featured);
             assert_eq!(model.total_size_bytes, size);
             assert_eq!(file.size_bytes, size);
             assert_eq!(file.sha256.as_deref(), Some(sha256));

@@ -24,10 +24,8 @@ export const availableModels = [
     ],
     speed: 8,
     accuracy: 8,
-    recommended: true,
     memory_mb: 900,
     quant: 'Q4_K_M',
-    featured: true,
   },
   {
     id: secondaryModelId,
@@ -53,7 +51,6 @@ export const availableModels = [
     accuracy: 7,
     memory_mb: 650,
     quant: 'Q8_0',
-    featured: false,
   },
 ]
 
@@ -93,7 +90,6 @@ export const gigaamVariantModels = [
     accuracy: 9,
     memory_mb: 1200,
     quant: 'Q8_0',
-    featured: true,
   },
   {
     id: 'gigaam-v3-e2e-rnnt-gguf',
@@ -119,7 +115,6 @@ export const gigaamVariantModels = [
     accuracy: 8,
     memory_mb: 1100,
     quant: 'Q8_0',
-    featured: true,
   },
   {
     id: 'gigaam-v3-e2e-ctc-gguf',
@@ -145,7 +140,6 @@ export const gigaamVariantModels = [
     accuracy: 7,
     memory_mb: 1000,
     quant: 'Q8_0',
-    featured: false,
   },
 ]
 
