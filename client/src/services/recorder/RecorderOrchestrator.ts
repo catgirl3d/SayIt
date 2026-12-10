@@ -102,6 +102,7 @@ function classifyHistoryProviderFailure(message: string): HistoryFailReasonCode 
     case 'provider_unreachable':
     case 'provider_bad_key':
     case 'provider_insufficient_balance':
+    case 'provider_invalid_audio':
     case 'provider_forbidden':
     case 'provider_rate_limit':
     case 'provider_no_model':
@@ -1427,6 +1428,7 @@ export class RecorderOrchestrator {
             || result.asrEngine === 'gemini_transcribe'
             || result.asrEngine === 'gemini_live'
             || result.asrEngine === 'openrouter_transcribe'
+            || result.asrEngine === 'soniox'
             || result.asrEngine === CUSTOM_ASR_PROVIDER
           )
         void (async () => {

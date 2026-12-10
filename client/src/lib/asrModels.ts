@@ -133,6 +133,7 @@ export function resolveQwenOmniModel(provider: string): string | undefined {
 }
 
 export const ELEVENLABS_ASR_MODEL = 'scribe_v3'
+export const SONIOX_ASR_MODEL = 'stt-async-v6'
 
 /** ASR 供应商 key → 显示用的模型 ID */
 const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
@@ -149,6 +150,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   deepgram: 'nova-3',
   deepgram_flux: 'flux-general-multi',
   elevenlabs: ELEVENLABS_ASR_MODEL,
+  soniox: SONIOX_ASR_MODEL,
   ...QWEN_OMNI_MODEL_MAP,
 }
 
@@ -213,6 +215,7 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
       : undefined
   }
   if (provider === 'elevenlabs') return language === 'auto' ? undefined : language
+  if (provider === 'soniox') return language === 'auto' ? undefined : language
   if (provider === 'qwen_realtime') return language === 'auto' ? undefined : language
   return undefined
 }
@@ -224,6 +227,7 @@ export function getCloudAsrSupportedLanguages(provider: string): readonly Speech
   if (provider === 'deepgram_flux') return DEEPGRAM_FLUX_LANGUAGES
   if (provider === 'elevenlabs') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'gemini_live') return ['ru', 'uk', 'en', 'de', 'zh']
+  if (provider === 'soniox') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
 }
 
@@ -292,9 +296,9 @@ export function resolveBadgeLanguage(
 /**
  * Build the `extra` payload for a cloud ASR request. Omni providers carry the
  * resolved model ID plus system-prompt instructions. OpenAI, Gemini, OpenRouter,
- * custom endpoints, Groq, Deepgram and ElevenLabs carry a model and/or a language; MiMo and
- * Qwen realtime carry the language when one is set. Providers without any of
- * these fields need no payload.
+ * custom endpoints, Groq, Deepgram and ElevenLabs carry a model and/or a language; MiMo,
+ * Soniox and Qwen realtime carry the language when one is set. Providers without
+ * any of these fields need no payload.
  */
 export function buildCloudAsrExtra(
   provider: string,

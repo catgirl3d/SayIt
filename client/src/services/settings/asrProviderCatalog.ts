@@ -23,6 +23,7 @@ import {
   ELEVENLABS_ASR_MODEL,
   isQwenOmniProvider,
   resolveQwenOmniModel,
+  SONIOX_ASR_MODEL,
 } from '@/lib/asrModels'
 export { CUSTOM_ASR_PROVIDER } from '@/lib/asrModels'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
@@ -30,7 +31,7 @@ import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 /** 凭据归属的平台。同平台的服务用同一种密钥形态。 */
 import { getLocale, t } from '@/i18n'
 
-export type AsrPlatform = 'doubao' | 'qwen' | 'mimo' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'deepgram' | 'elevenlabs' | 'custom'
+export type AsrPlatform = 'doubao' | 'qwen' | 'mimo' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'deepgram' | 'elevenlabs' | 'soniox' | 'custom'
 
 export interface AsrPlatformInfo {
   label: string
@@ -61,6 +62,7 @@ export const ASR_PLATFORMS: Record<AsrPlatform, AsrPlatformInfo> = {
   // $200 free credit and strong Nova-3 models with live captions, hence recommended too.
   deepgram: { label: 'Deepgram', consoleUrl: 'https://console.deepgram.com', recommended: true },
   elevenlabs: { get label() { return t('asrPlatform.elevenlabs') }, consoleUrl: 'https://elevenlabs.io/app/settings/api-keys' },
+  soniox: { get label() { return t('asrProvider.soniox') }, consoleUrl: 'https://console.soniox.com' },
   custom: { get label() { return t('asrPlatform.openaiCompat') }, consoleUrl: '' },
 }
 
@@ -311,6 +313,17 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     platform: 'openrouter',
     availability: 'global',
     get blurb() { return t('asrProvider.openrouterBlurb') },
+  },
+  // Soniox async API: text arrives after the whole recording is uploaded and processed,
+  // so this is intentionally a batch-only card. The model supports all SayIt speech
+  // languages; "auto" omits the language hint and lets the engine detect it.
+  {
+    id: 'soniox',
+    get label() { return t('asrProvider.soniox') },
+    model: SONIOX_ASR_MODEL,
+    platform: 'soniox',
+    availability: 'global',
+    get blurb() { return t('asrProvider.sonioxBlurb') },
   },
   {
     id: CUSTOM_ASR_PROVIDER,

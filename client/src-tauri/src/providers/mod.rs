@@ -19,6 +19,7 @@ pub mod asr_qwen;
 pub mod asr_qwen_audio_stream;
 pub mod asr_qwen_omni;
 pub mod asr_qwen_realtime;
+pub mod asr_soniox;
 pub mod capabilities;
 pub mod connection;
 pub mod diag;

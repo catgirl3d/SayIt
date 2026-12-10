@@ -143,6 +143,15 @@ fn profile(provider: &str) -> Profile {
             timeout: Some(Duration::from_secs(120)),
             budget: None,
         },
+        // Soniox documents a 300-minute limit per file but no upload byte
+        // limit; a 300-second WAV is about 9.6 MB. Each window is a separate
+        // async job (upload, create, poll, delete), so shorter windows
+        // multiply the per-window overhead.
+        "soniox" => Profile {
+            window_seconds: 300,
+            timeout: Some(Duration::from_secs(300)),
+            budget: None,
+        },
         // WebSocket transports: no documented safe long-session limit, so the
         // window stays conservative and the provider keeps its own budgets.
         "doubao_v2"
@@ -248,6 +257,7 @@ mod tests {
         assert_eq!(window_seconds("qwen"), 180);
         assert_eq!(window_seconds("aliyun"), 180);
         assert_eq!(window_seconds("qwen_realtime"), 180);
+        assert_eq!(window_seconds("soniox"), 300);
     }
 
     #[test]
@@ -285,6 +295,7 @@ mod tests {
             ("qwen", vec![20, 60, 180]),
             ("aliyun", vec![20, 60, 180]),
             ("qwen_realtime", vec![20, 60, 180]),
+            ("soniox", vec![20, 60, 180, 300]),
             ("groq_whisper", Vec::new()),
             ("gemini_live", Vec::new()),
             ("mystery-provider", Vec::new()),
@@ -332,6 +343,7 @@ mod tests {
         );
         assert_eq!(request_timeout("doubao"), Some(Duration::from_secs(300)));
         assert_eq!(request_timeout("qwen"), Some(Duration::from_secs(240)));
+        assert_eq!(request_timeout("soniox"), Some(Duration::from_secs(300)));
         assert_eq!(
             request_timeout("groq_whisper"),
             Some(Duration::from_secs(60))

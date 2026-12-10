@@ -183,13 +183,23 @@ describe('describeProviderError', () => {
     expect(describeProviderError(new Error('HTTP 429 rate limit')).message).toContain('rate-limited')
   })
 
-  it('maps an explicit OpenRouter insufficient-balance code to a dedicated message', () => {
+  it('maps an explicit insufficient-balance code to a provider-neutral message', () => {
     const detail = 'OpenRouter transcription request returned HTTP status 402'
     const result = describeProviderError(`sayit_error:provider_insufficient_balance:${detail}`)
 
     expect(result.code).toBe('provider_insufficient_balance')
-    expect(result.message).toContain('OpenRouter')
+    expect(result.message).not.toContain('OpenRouter')
     expect(result.message.toLowerCase()).toContain('balance')
+    expect(result.detail).toBe(detail)
+    expect(result.action).toBe('none')
+  })
+
+  it('maps an invalid-audio job failure without offering a retry', () => {
+    const detail = 'Soniox transcription failed: invalid_audio_file: broken audio'
+    const result = describeProviderError(`sayit_error:provider_invalid_audio:${detail}`)
+
+    expect(result.code).toBe('provider_invalid_audio')
+    expect(result.message).toContain('could not process')
     expect(result.detail).toBe(detail)
     expect(result.action).toBe('none')
   })

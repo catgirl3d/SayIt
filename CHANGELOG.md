@@ -12,6 +12,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Speech Recognition and Models
 - ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
+- Soniox is now available as a cloud speech-to-text provider for dictation and file transcription. It supports Auto, Russian, Ukrainian, English, German, and Chinese, and needs only a Soniox API key. On the Files page, Soniox sends 5-minute audio windows by default, and the Fragment duration selector offers shorter ones.
 - Local speech recognition now uses transcribe.cpp 0.6.0, which adds support for five newer GGUF model checkpoints.
 - GigaAM v4 is a newer Russian model than GigaAM v3: it also recognizes English, makes fewer errors, and keeps built-in punctuation.
 - Parakeet Ultra is a retrained Parakeet TDT v3 with lower error rates across the same 25 European languages; it is the better choice in the Parakeet family.

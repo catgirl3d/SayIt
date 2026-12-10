@@ -413,6 +413,7 @@ fn stable_error_code(message: &str) -> Option<&'static str> {
         ("rate limit", "provider_rate_limit"),
         ("insufficient_balance", "provider_insufficient_balance"),
         ("insufficient balance", "provider_insufficient_balance"),
+        ("invalid_audio", "provider_invalid_audio"),
         ("no model", "provider_no_model"),
         ("model not found", "provider_no_model"),
         ("connect failed", "connect_failed"),
@@ -777,6 +778,21 @@ mod tests {
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["category"], "network");
         assert_eq!(value["errorCode"], "provider_insufficient_balance");
+        assert_eq!(value.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn invalid_audio_emits_stable_code() {
+        let now = chrono::Local::now();
+        let line = format!(
+            "[{}] [ERROR] [provider] soniox/asr http_status FAILED code=provider_invalid_audio Soniox ASR error 400: invalid_audio_file: broken audio",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        let events = public_events_from_bytes(line.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+        let value = serde_json::to_value(&events[0]).unwrap();
+        assert_eq!(value["category"], "network");
+        assert_eq!(value["errorCode"], "provider_invalid_audio");
         assert_eq!(value.as_object().unwrap().len(), 5);
     }
 

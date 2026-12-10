@@ -9,7 +9,7 @@ import { pickVoiceDurationSec } from '@/services/timeModel'
 import { invoke } from '@tauri-apps/api/core'
 import { getLocale, t } from '@/i18n'
 import { useT } from '@/i18n/useT'
-import { CUSTOM_ASR_PROVIDER } from '@/lib/asrModels'
+import { CUSTOM_ASR_PROVIDER, SONIOX_ASR_MODEL } from '@/lib/asrModels'
 import { errorDetailText } from '@/lib/errorMessages'
 import { historyAiNotAppliedDisplay, historyFailureReasonDisplay } from '@/i18n/displayNames'
 import { addRuntimeEvent } from '@/services/debugLog'
@@ -28,6 +28,7 @@ const ASR_PROVIDER_DISPLAY: Record<string, string> = {
   qwen_omni_flash: 'qwen3-omni-flash-realtime',
   qwen_omni_turbo: 'qwen-omni-turbo-realtime',
   qwen_omni_plus: 'qwen3.5-omni-plus-realtime',
+  soniox: SONIOX_ASR_MODEL,
 }
 
 function asrProviderDisplay(provider: string): string {

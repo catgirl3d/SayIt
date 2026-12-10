@@ -41,6 +41,7 @@ const CLOUD_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
     ("openai_compat", HotwordDelivery::Instruction, None),
     ("deepgram", HotwordDelivery::Vocabulary, Some(100)),
     ("deepgram_flux", HotwordDelivery::ProtocolHasNoSlot, None),
+    ("soniox", HotwordDelivery::NotWiredUp, None),
 ];
 
 const UI_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
@@ -236,7 +237,7 @@ pub async fn test_asr_connection() {}
                 "{provider}"
             );
         }
-        for provider in ["elevenlabs", "mimo", "local"] {
+        for provider in ["elevenlabs", "mimo", "local", "soniox"] {
             assert_eq!(
                 hotword_capability(provider).delivery,
                 HotwordDelivery::NotWiredUp,
@@ -347,6 +348,7 @@ pub async fn test_asr_connection() {}
             ("deepgram", (HotwordDelivery::Vocabulary, Some(100))),
             ("deepgram_flux", (HotwordDelivery::ProtocolHasNoSlot, None)),
             ("openai_compat", (HotwordDelivery::Instruction, None)),
+            ("soniox", (HotwordDelivery::NotWiredUp, None)),
             ("server", (HotwordDelivery::Context, None)),
         ]
         .into_iter()
