@@ -120,4 +120,33 @@ describe('ProfileCard', () => {
 
     expect(screen.getByText('Region: China')).toBeTruthy()
   })
+
+  it('renders subtitleBadge inline while actions are hidden and on its own row when actionsVisible is true', () => {
+    const badge = <span>Subtitles only</span>
+    const { rerender } = render(<ProfileCard {...cardProps({ subtitleBadge: badge })} />)
+
+    const badgeNode = screen.getByText('Subtitles only')
+    const badgeWrapper = badgeNode.parentElement
+    expect(badgeWrapper?.className).toContain('group-hover:opacity-0')
+    expect(badgeWrapper?.className).toContain('peer-focus-within:opacity-0')
+
+    const hiddenContainer = screen.getByLabelText('run test').closest('div')
+    expect(hiddenContainer?.className).toContain('peer')
+    expect(hiddenContainer?.className).toContain('absolute')
+    expect(hiddenContainer?.className).toContain('opacity-0')
+    expect(hiddenContainer?.className).toContain('pointer-events-none')
+    expect(hiddenContainer?.className).toContain('focus-within:pointer-events-auto')
+    expect(hiddenContainer?.className).toContain('group-hover:pointer-events-auto')
+
+    rerender(<ProfileCard {...cardProps({ subtitleBadge: badge, actionsVisible: true })} />)
+    const visibleContainer = screen.getByLabelText('run test').closest('div')
+    expect(visibleContainer?.className).toContain('opacity-100')
+    expect(visibleContainer?.className).not.toContain('absolute')
+
+    const stackedWrapper = screen.getByText('Subtitles only').parentElement
+    expect(stackedWrapper?.className).not.toContain('opacity-0')
+    expect(stackedWrapper?.className).not.toContain('group-hover:opacity-0')
+    expect(stackedWrapper?.contains(screen.getByLabelText('run test'))).toBe(false)
+    expect(screen.getAllByText('Subtitles only')).toHaveLength(1)
+  })
 })

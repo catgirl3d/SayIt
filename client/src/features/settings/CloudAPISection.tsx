@@ -688,7 +688,7 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
       return {
         label: t('asr.status.liveVerified'),
         tone: isCheckFresh(check) ? 'ok' : 'neutral',
-        spoken: t('asr.status.liveVerified'),
+        spoken: t('asr.status.liveVerifiedSpoken'),
         hint: t('asr.status.liveVerifiedHint', { when: formatCheckedAt(check.at) }),
       }
     }
@@ -738,6 +738,11 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
         ariaLabel={t('common.cardStatusAria', { title, subtitle: model, status: status.spoken })}
         title={title}
         subtitle={model}
+        subtitleBadge={entry.liveOnly ? (
+          <span className="inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+            {t('asr.liveOnlyBadge')}
+          </span>
+        ) : undefined}
         statusChip={<StatusChip tone={chipTone[status.tone]} hint={status.hint}>{status.label}</StatusChip>}
         actionsVisible={status.needsSetup}
         test={{
@@ -757,11 +762,6 @@ export default function CloudAPISection({ speechLanguage }: { speechLanguage: Sp
           disabled: busy,
         }}
       >
-        {entry.liveOnly && (
-          <p className="mt-1 inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-            {t('asr.liveOnlyBadge')}
-          </p>
-        )}
         <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground/80">
           {entry.blurb}
           {/* Most providers have no region note (see asrAvailabilityLabel), so render the

@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
 import { StatusChip } from '@/components/ui/status-chip'
 import { ProfileCard } from './ProfileCard'
 
@@ -83,4 +84,66 @@ export const DisabledActions: Story = {
       />
     </div>
   ),
+}
+
+export const WithSubtitleBadge: Story = {
+  args: baseArgs,
+  render: () => (
+    <div className="w-full max-w-sm">
+      <ProfileCard
+        active={false}
+        onActivate={() => undefined}
+        ariaLabel="Deepgram Flux profile, connected"
+        title="Deepgram Flux"
+        subtitle="flux-general-multi"
+        subtitleBadge={(
+          <span className="inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+            Subtitles only
+          </span>
+        )}
+        statusChip={<StatusChip tone="success" hint="Verified 10m ago; recognition was not tested">OK</StatusChip>}
+        test={{ ariaLabel: 'Test Deepgram Flux', onClick: () => undefined }}
+        edit={{ ariaLabel: 'Edit Deepgram Flux', onClick: () => undefined }}
+        delete={{ ariaLabel: 'Delete Deepgram Flux', onClick: () => undefined }}
+      >
+        <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground/80">
+          $0.0078/min · Russian, English, German (no uk/zh). For international accounts.
+        </p>
+      </ProfileCard>
+    </div>
+  ),
+}
+
+export const WithSubtitleBadgeNeedsSetup: Story = {
+  args: baseArgs,
+  render: () => (
+    <div className="w-full max-w-sm">
+      <ProfileCard
+        active={false}
+        onActivate={() => undefined}
+        ariaLabel="Deepgram Flux profile, needs setup"
+        title="Deepgram Flux"
+        subtitle="flux-general-multi"
+        subtitleBadge={(
+          <span className="inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+            Subtitles only
+          </span>
+        )}
+        actionsVisible
+        statusChip={<StatusChip tone="warning">Needs setup</StatusChip>}
+        test={{ ariaLabel: 'Test Deepgram Flux', onClick: () => undefined }}
+        edit={{ ariaLabel: 'Edit Deepgram Flux', onClick: () => undefined }}
+        delete={{ ariaLabel: 'Delete Deepgram Flux', onClick: () => undefined }}
+      >
+        <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground/80">
+          $0.0078/min · Russian, English, German (no uk/zh). For international accounts.
+        </p>
+      </ProfileCard>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Subtitles only', { exact: true })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Edit Deepgram Flux' })).toBeVisible()
+  },
 }

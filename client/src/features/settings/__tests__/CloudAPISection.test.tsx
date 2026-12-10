@@ -380,7 +380,7 @@ describe('CloudAPISection Deepgram Flux', () => {
     const fluxCard = await screen.findByRole('radio', { name: /Deepgram Flux/i })
     fireEvent.click(fluxCard)
 
-    expect(screen.getByText('Live subtitles only', { exact: true })).toBeTruthy()
+    expect(screen.getByText(t('asr.liveOnlyBadge'), { exact: true })).toBeTruthy()
     expect(screen.getByText(t('asr.msg.liveOnlyActivation', { label: 'Deepgram Flux' }))).toBeTruthy()
     expect(profileStoreMocks.saveAsrProfiles).not.toHaveBeenCalled()
 
@@ -469,5 +469,30 @@ describe('CloudAPISection Deepgram Flux', () => {
 
     expect(await screen.findByText(t('asr.msg.liveOnlySavedReplacedActive', { label: 'Deepgram Flux' }))).toBeTruthy()
     expect(screen.getAllByRole('radio')[0]?.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('shows the short OK chip for a freshly verified Flux profile and speaks the full status', async () => {
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [{ ...fluxProfile, check: { ok: true, at: Date.now() } }],
+      activeId: '',
+    })
+
+    render(<CloudAPISection speechLanguage="en" />)
+    const chip = await screen.findByText(t('asr.status.liveVerified'))
+    expect(chip.className).toContain('bg-success/10')
+    expect(chip.className).toContain('text-success-strong')
+    expect(screen.getByRole('radio', { name: new RegExp(t('asr.status.liveVerifiedSpoken')) })).toBeTruthy()
+    expect(screen.getByText(t('asr.liveOnlyBadge'), { exact: true })).toBeTruthy()
+  })
+
+  it('keeps the subtitles-only badge on a Flux card that still needs its API key', async () => {
+    profileStoreMocks.loadAsrProfiles.mockResolvedValue({
+      profiles: [{ ...fluxProfile, apiKey: '' }],
+      activeId: '',
+    })
+
+    render(<CloudAPISection speechLanguage="en" />)
+    expect(await screen.findByText(t('asr.status.needsSetup'))).toBeTruthy()
+    expect(screen.getByText(t('asr.liveOnlyBadge'), { exact: true })).toBeTruthy()
   })
 })
