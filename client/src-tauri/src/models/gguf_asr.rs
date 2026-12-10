@@ -406,19 +406,19 @@ fn ensure_loaded_locked(
 ) -> Result<(), String> {
     if let Some(ref c) = *cache {
         if c.model_id == model_id && c.accelerator == accelerator {
-            // 与空闲卸载共用同一把锁更新时间，保证守护线程拿到锁后不会
-            // 把刚被复用、即将开始推理的模型当成过期模型卸载。
+            // Share the same lock with idle unloading when updating the timestamp, so the watchdog cannot
+            // unload a model that was just reused and is about to start inference.
             touch_activity();
             return Ok(());
         }
     }
 
-    // 从这里开始就算"加载中"了：卸旧引擎本身也要时间，而这段时间里状态查询
-    // 应该说"正在加载"，不是"未加载"。
+    // From here on, the model is considered "loading": unloading the old engine takes time, and during that interval
+    // status queries should report "loading", not "not loaded".
     mark_loading(model_id);
     let _loading_guard = LoadingGuard;
 
-    // 先释放旧引擎再建新的，避免同时驻留两份权重（GGUF 动辄几百 MB ~ 数 GB）。
+    // Release the old engine before creating the new one to avoid keeping two copies of the weights resident (GGUF files can range from hundreds of MB to several GB).
     *cache = None;
 
     let path = find_gguf(&model_dir(model_id))?;
@@ -427,13 +427,16 @@ fn ensure_loaded_locked(
 
     let options = ModelOptions {
         backend: resolve_backend(accelerator),
-        gpu_device: 0, // 0 = 自动/首个匹配
+        device: None,
+        ..ModelOptions::default()
     };
     let model = Model::load_with(&path, &options)
         .map_err(|e| format!("Failed to load model ({}): {}", model_id, e))?;
 
     let backend = model.backend();
-    let caps = model.capabilities();
+    let caps = model
+        .capabilities()
+        .map_err(|e| format!("Failed to read model capabilities ({}): {}", model_id, e))?;
     let arch = model.arch();
     let languages = caps.languages.clone();
     let n_langs = languages.len();
@@ -460,8 +463,8 @@ fn ensure_loaded_locked(
     };
     let load_ms = start.elapsed().as_millis();
 
-    // 预热：见 warmup() 的说明。必须在放进缓存之前做完，否则并发的第一次转写会
-    // 抢在预热之前跑，白付一次 pipeline 编译。
+    // Warm up: see warmup() for details. It must finish before inserting the entry into the cache; otherwise a concurrent first transcription could
+    // run before warmup and pay the pipeline compilation cost again.
     let warmup_ms = warmup(&mut entry);
 
     log::info!(
@@ -480,8 +483,8 @@ fn ensure_loaded_locked(
 
     mark_loaded(&entry.backend);
     *cache = Some(entry);
-    // 必须在释放 CACHE 锁之前刷新；否则空闲守护线程可能在这里插入并卸载
-    // 刚加载完成、马上要用于推理的模型。
+    // Refresh the timestamp before releasing the CACHE lock; otherwise the idle watchdog could run here and unload
+    // the model that has just finished loading and is about to be used for inference.
     touch_activity();
     Ok(())
 }
@@ -1424,12 +1427,12 @@ mod tests {
         unload();
     }
 
-    /// 候选新模型族的落地探针：能力、输出形态、语言参数、速度。
+    /// Bring-up probe for a candidate new model family: capabilities, output shape, language parameters, and speed.
     ///
-    /// 加一个**新架构**（不只是新量化档）之前必须先过这一关 —— 尤其 audio-LLM
-    /// 类的族带 chat template，很可能把模板前缀吐进文本里（上一代 ONNX 的
-    /// funasr-nano 就需要额外清洗）。权重放到
-    /// `%LOCALAPPDATA%\com.sayit.app\models\<dir>\` 下即可，不必先进 catalog。
+    /// This gate is required before adding a **new architecture** (not just a new quantization variant), especially for audio-LLM
+    /// families with a chat template, which may emit the template prefix as part of the text (the previous ONNX
+    /// funasr-nano required extra cleanup). Put the weights under
+    /// `%LOCALAPPDATA%\com.sayit.app\models\<dir>\`; they do not need to be added to the catalog first.
     #[test]
     #[ignore]
     fn new_family_probe() {
@@ -1454,12 +1457,15 @@ mod tests {
                 &path,
                 &ModelOptions {
                     backend: Backend::Auto,
-                    gpu_device: 0,
+                    device: None,
+                    ..ModelOptions::default()
                 },
             )
-            .expect("加载失败");
+            .expect("model load failed");
             let load_ms = t_load.elapsed().as_millis();
-            let caps = model.capabilities();
+            let caps = model
+                .capabilities()
+                .expect("failed to read model capabilities");
             eprintln!(
                 "[probe] {dir}: arch={} variant={} backend={} load={load_ms}ms itn={} pnc={} \
                  lang_detect={} n_langs={} max_ts={:?} max_audio={:.1}min",
@@ -1474,14 +1480,14 @@ mod tests {
                 caps.max_audio_ms as f64 / 60_000.0,
             );
 
-            let mut s = model.session().expect("session 失败");
-            // lang_detect=false 的族传 None（自动）会怎样？和显式 "zh" 对照。
+            let mut s = model.session().expect("failed to open session");
+            // What happens when a family with lang_detect=false receives None (auto)? Compare it with explicit "zh".
             for lang in [None, Some("zh")] {
                 let opts = RunOptions {
                     language: lang.map(str::to_string),
                     ..Default::default()
                 };
-                let _ = s.run(&pcm, &opts); // 预热
+                let _ = s.run(&pcm, &opts); // warmup
                 let mem = process_memory_mb();
                 let t = std::time::Instant::now();
                 match s.run(&pcm, &opts) {
@@ -1491,20 +1497,20 @@ mod tests {
                         tr.language,
                         tr.text.trim()
                     ),
-                    Err(e) => eprintln!("[probe] {dir} lang={lang:?}: 失败 {e}"),
+                    Err(e) => eprintln!("[probe] {dir} lang={lang:?}: transcription failed: {e}"),
                 }
             }
         }
     }
 
-    /// 语言自动检测的稳定性探针：qwen3 在**短音频 + auto** 下会不会误判语种
-    /// （用户报告：识别测试里 1.7B 把 3 秒普通话测试音频判成了粤语）。
-    /// 三组对照：冷启动直跑 / 预热后跑（复刻生产路径）/ 显式 zh。
+    /// Stability probe for automatic language detection: does qwen3 misclassify **short audio + auto**?
+    /// (User report: in the recognition test, the 1.7B model classified a 3-second Mandarin test clip as Cantonese.)
+    /// Three comparisons: cold-start direct run / run after warmup (matching the production path) / explicit zh.
     #[test]
     #[ignore]
     fn language_detect_report() {
         init_backends();
-        // 单遍、不重复 —— 和识别测试 run_asr_benchmark 用的时长一致
+        // Single pass, no repetition - use the same duration as run_asr_benchmark in the recognition test.
         let base = read_test_wav();
         eprintln!("[lang] clip = {:.2}s", base.len() as f64 / SR_U as f64);
         for id in [
@@ -1513,7 +1519,7 @@ mod tests {
             "qwen3-asr-1.7b-gguf",
         ] {
             if !model_present(id) {
-                eprintln!("skip: {id} 未下载");
+                eprintln!("skip: {id} not downloaded");
                 continue;
             }
             let path = find_gguf(&model_dir(id)).unwrap();
@@ -1521,23 +1527,28 @@ mod tests {
                 &path,
                 &ModelOptions {
                     backend: Backend::Auto,
-                    gpu_device: 0,
+                    device: None,
+                    ..ModelOptions::default()
                 },
             )
-            .expect("加载失败");
-            let mut s = model.session().expect("session 失败");
+            .expect("model load failed");
+            let mut s = model.session().expect("failed to open session");
             for i in 0..3 {
-                let tr = s.run(&base, &RunOptions::default()).expect("推理失败");
+                let tr = s
+                    .run(&base, &RunOptions::default())
+                    .expect("transcription failed");
                 eprintln!(
                     "[lang] {id} auto#{i}: detected={:?} text={}",
                     tr.language,
                     tr.text.trim()
                 );
             }
-            // 复刻生产路径：先用前 2 秒预热，再跑整段
+            // Reproduce the production path: warm up with the first 2 seconds, then run the full clip.
             let warm: Vec<f32> = base.iter().copied().take(2 * SR_U).collect();
             let _ = s.run(&warm, &RunOptions::default());
-            let tr = s.run(&base, &RunOptions::default()).expect("推理失败");
+            let tr = s
+                .run(&base, &RunOptions::default())
+                .expect("transcription failed");
             eprintln!(
                 "[lang] {id} after-warmup: detected={:?} text={}",
                 tr.language,
@@ -1551,7 +1562,7 @@ mod tests {
                         ..Default::default()
                     },
                 )
-                .expect("推理失败");
+                .expect("transcription failed");
             eprintln!(
                 "[lang] {id} lang=zh: detected={:?} text={}",
                 tr.language,
@@ -1560,8 +1571,8 @@ mod tests {
         }
     }
 
-    /// 解码旋钮扫描：投机解码的 draft 长度、解码上下文上限、时间戳粒度。
-    /// 只扫最慢的两个自回归模型 —— 它们才有可观的解码开销可省。
+    /// Decode-knob scan: speculative decoding draft length, decoding context limit, and timestamp granularity.
+    /// Scan only the two slowest autoregressive models - they are the only ones with substantial decoding overhead to save.
     #[test]
     #[ignore]
     fn decode_knobs_report() {
@@ -1575,7 +1586,7 @@ mod tests {
 
         for id in ["qwen3-asr-0.6b-gguf", "qwen3-asr-1.7b-gguf"] {
             if !model_present(id) {
-                eprintln!("skip: {id} 未下载");
+                eprintln!("skip: {id} not downloaded");
                 continue;
             }
             let path = find_gguf(&model_dir(id)).unwrap();
@@ -1583,11 +1594,14 @@ mod tests {
                 &path,
                 &ModelOptions {
                     backend: Backend::Auto,
-                    gpu_device: 0,
+                    device: None,
+                    ..ModelOptions::default()
                 },
             )
-            .expect("加载失败");
-            let caps = model.capabilities();
+            .expect("model load failed");
+            let caps = model
+                .capabilities()
+                .expect("failed to read model capabilities");
             eprintln!(
                 "[caps] {id}: backend={} spec_decode={} streaming={} max_ts={:?} max_audio_ms={}",
                 model.backend(),
@@ -1597,23 +1611,23 @@ mod tests {
                 caps.max_audio_ms
             );
 
-            // (1) n_ctx：0 = 模型上限。关心三件事：max_kv_bytes、实际内存、以及
-            // **能吃多长音频**（n_ctx 同时决定 effective_max_audio_ms，砍太小会让
-            // 长口述被迫分段）。顺序故意来回走，用来排除"先跑的那个偏慢"这种
-            // 升频/缓存导致的假象。
+            // (1) n_ctx: 0 = model limit. Track three things: max_kv_bytes, actual memory, and
+            // **how much audio it can handle** (n_ctx also determines effective_max_audio_ms; setting it too low forces
+            // long dictation into chunks). The order intentionally alternates to rule out the illusion that "the one run first is slower"
+            // caused by frequency scaling/cache effects.
             for n_ctx in [0, 8192, 2048, 8192, 0] {
                 let mut s = model
                     .session_with(&SessionOptions {
                         n_ctx,
                         ..Default::default()
                     })
-                    .expect("session 失败");
+                    .expect("failed to open session");
                 let limits = s.limits().unwrap();
                 let opts = RunOptions::default();
-                let _ = s.run(&pcm, &opts); // 预热
+                let _ = s.run(&pcm, &opts); // warmup
                 let mem = process_memory_mb();
                 let t = std::time::Instant::now();
-                let _ = s.run(&pcm, &opts).expect("推理失败");
+                let _ = s.run(&pcm, &opts).expect("transcription failed");
                 eprintln!(
                     "[n_ctx] {id} n_ctx={n_ctx}: eff={} max_audio={:.1}min max_kv={:.0}MB mem={mem}MB rtf={:.3}",
                     limits.effective_n_ctx,
@@ -1623,14 +1637,14 @@ mod tests {
                 );
             }
 
-            // (2) spec_k_drafts：-1 = 族默认，0 = 关，正数 = 每步猜几个 token。
-            let mut s = model.session().expect("session 失败");
+            // (2) spec_k_drafts: -1 = family default, 0 = off, positive values = number of tokens to guess per step.
+            let mut s = model.session().expect("failed to open session");
             for k in [-1, 0, 2, 4, 8] {
                 let opts = RunOptions {
                     spec_k_drafts: k,
                     ..Default::default()
                 };
-                let _ = s.run(&pcm, &opts); // 预热该配置
+                let _ = s.run(&pcm, &opts); // warm up this configuration
                 let t = std::time::Instant::now();
                 let out = s.run(&pcm, &opts);
                 match out {
@@ -1639,11 +1653,11 @@ mod tests {
                         t.elapsed().as_secs_f64() / audio_sec,
                         tr.text.chars().count()
                     ),
-                    Err(e) => eprintln!("[spec] {id} k={k}: 失败 {e}"),
+                    Err(e) => eprintln!("[spec] {id} k={k}: transcription failed: {e}"),
                 }
             }
 
-            // (3) 时间戳粒度：我们从不用时间戳，Auto 会让库产出"模型支持的最细"。
+            // (3) Timestamp granularity: we never use timestamps; Auto lets the library produce "the finest granularity supported by the model".
             for ts in [TimestampKind::Auto, TimestampKind::None] {
                 let opts = RunOptions {
                     timestamps: ts,
@@ -1651,7 +1665,7 @@ mod tests {
                 };
                 let _ = s.run(&pcm, &opts);
                 let t = std::time::Instant::now();
-                let _ = s.run(&pcm, &opts).expect("推理失败");
+                let _ = s.run(&pcm, &opts).expect("transcription failed");
                 eprintln!(
                     "[ts] {id} {:?}: rtf={:.3}",
                     ts,
@@ -1659,6 +1673,102 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn new_models_probe() {
+        init_backends();
+        let base = read_test_en_wav();
+        let audio_sec = base.len() as f64 / 16000.0;
+
+        for id in [
+            "gigaam-v4-e2e-rnnt-gguf",
+            "parakeet-ultra-gguf",
+            "nemotron-labs-unified-asr-0.6b-gguf",
+            "canary-1b-v2-gguf",
+            "cohere-transcribe-2-nano-gguf",
+            "sensevoice-small-gguf",
+            "nemotron-asr-streaming-0.6b-gguf",
+        ] {
+            if !model_present(id) {
+                eprintln!("skip: {id} not downloaded");
+                continue;
+            }
+
+            unload();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let before = process_memory_mb();
+
+            eprintln!("[new-probe] {id}: starting first run");
+            let t0 = Instant::now();
+            let text = run_with(id, 1, base.clone(), "en");
+            let first_secs = t0.elapsed().as_secs_f64();
+
+            eprintln!("[new-probe] {id}: starting steady run");
+            let t1 = Instant::now();
+            let text2 = run_with(id, 1, base.clone(), "en");
+            let steady_secs = t1.elapsed().as_secs_f64();
+
+            let after = process_memory_mb();
+            let backend = current_backend().unwrap_or_else(|| "?".into());
+            let rtf = steady_secs / audio_sec;
+            let delta = i128::from(after) - i128::from(before);
+            eprintln!(
+                "[new-probe] id={id} backend={backend} first_secs={first_secs:.3} steady_secs={steady_secs:.3} rtf={rtf:.3} before={before} after={after} delta={delta} text_len={} text={}",
+                text2.chars().count(),
+                text2.trim()
+            );
+            assert!(
+                !text.trim().is_empty(),
+                "{id} first run returned empty text"
+            );
+            assert!(
+                !text2.trim().is_empty(),
+                "{id} steady run returned empty text"
+            );
+        }
+
+        for (id, language, wav_name, expected_word) in [
+            (
+                "gigaam-v4-e2e-rnnt-gguf",
+                "ru",
+                "test_ru.wav",
+                Some("распознавание"),
+            ),
+            ("parakeet-ultra-gguf", "uk", "test_uk.wav", None),
+            (
+                "nemotron-labs-unified-asr-0.6b-gguf",
+                "uk",
+                "test_uk.wav",
+                None,
+            ),
+            ("canary-1b-v2-gguf", "uk", "test_uk.wav", None),
+            ("cohere-transcribe-2-nano-gguf", "zh", "test_zh.wav", None),
+        ] {
+            if !model_present(id) {
+                eprintln!("skip: {id} not downloaded");
+                continue;
+            }
+
+            let pcm = read_wav(wav_name);
+            unload();
+            eprintln!("[new-probe-lang] {id} lang={language}: starting spot check");
+            let text = run_with(id, 1, pcm, language);
+            if let Some(expected_word) = expected_word {
+                eprintln!(
+                    "[new-probe-lang] {id} lang={language}: {text} (expected sanity word: {expected_word})"
+                );
+            } else {
+                eprintln!("[new-probe-lang] {id} lang={language}: {text}");
+            }
+            assert!(
+                !text.trim().is_empty(),
+                "{id} language spot check returned empty text for {language}"
+            );
+        }
+
+        unload();
     }
 
     /// 超过模型音频上限时要能自动分段，而不是报错或截断。

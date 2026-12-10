@@ -92,9 +92,13 @@ pub const NEMOTRON_LANGUAGES: &[&str] = &[
     "el", "lt", "lv", "mt", "sl", "he", "th", "nn",
 ];
 
-pub const PARAKEET_V3_LANGUAGES: &[&str] = &[
+pub const EUROPEAN_25_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
     "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+];
+
+pub const COHERE_LANGUAGES: &[&str] = &[
+    "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
 ];
 
 pub const FUNASR_MLT_LANGUAGES: &[&str] = &[
@@ -178,6 +182,41 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             languages: lang_vec(&["en"]),
             sources: PARAKEET_UNIFIED_EN_Q4.sources(),
         },
+        // GigaAM v4: high-accuracy Russian and English transcription with native punctuation.
+        ModelInfo {
+            id: "gigaam-v4-e2e-rnnt-gguf".into(),
+            name: "GigaAM v4".into(),
+            description: "Highest accuracy for Russian and English, with built-in punctuation"
+                .into(),
+            model_type: "gigaam-gguf".into(),
+            total_size_bytes: GIGAAM_V4_E2E_RNNT_Q8.size,
+            speed: 9.0,
+            accuracy: 9.2,
+            recommended: false,
+            memory_mb: 650,
+            featured: true,
+            languages_label: "Russian and English".into(),
+            quant: "Q8_0".into(),
+            languages: lang_vec(&["ru", "en"]),
+            sources: GIGAAM_V4_E2E_RNNT_Q8.sources(),
+        },
+        // Cohere Transcribe 2 Nano: compact multilingual transcription with Asian language support.
+        ModelInfo {
+            id: "cohere-transcribe-2-nano-gguf".into(),
+            name: "Cohere Transcribe 2 Nano".into(),
+            description: "Compact multilingual dictation with Asian language support".into(),
+            model_type: "cohere-gguf".into(),
+            total_size_bytes: COHERE_TRANSCRIBE_2_NANO_Q4.size,
+            speed: 8.6,
+            accuracy: 8.8,
+            recommended: false,
+            memory_mb: 1000,
+            featured: true,
+            languages_label: "14 languages (incl. zh, ja, ko)".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(COHERE_LANGUAGES),
+            sources: COHERE_TRANSCRIBE_2_NANO_Q4.sources(),
+        },
         // ── SenseVoice Small GGUF (ggml engine) ──
         // Punctuation is controlled via RunOptions itn=on (default is <|woitn|> branch, without punctuation).
         // Measured RTF 0.063 on 9s audio on pure CPU.
@@ -211,8 +250,42 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             featured: true,
             languages_label: "25 European languages".into(),
             quant: "Q8_0".into(),
-            languages: lang_vec(PARAKEET_V3_LANGUAGES),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
             sources: PARAKEET_TDT_V3_Q8.sources(),
+        },
+        // Parakeet Ultra: fast European transcription with improved accuracy.
+        ModelInfo {
+            id: "parakeet-ultra-gguf".into(),
+            name: "Parakeet Ultra".into(),
+            description: "Fast European transcription with improved accuracy".into(),
+            model_type: "parakeet-gguf".into(),
+            total_size_bytes: PARAKEET_ULTRA_Q4.size,
+            speed: 8.2,
+            accuracy: 9.0,
+            recommended: false,
+            memory_mb: 900,
+            featured: true,
+            languages_label: "25 European languages".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
+            sources: PARAKEET_ULTRA_Q4.sources(),
+        },
+        // Nemotron Labs Unified: accurate European dictation from NVIDIA.
+        ModelInfo {
+            id: "nemotron-labs-unified-asr-0.6b-gguf".into(),
+            name: "Nemotron Labs Unified 0.6B".into(),
+            description: "Accurate European dictation from NVIDIA".into(),
+            model_type: "parakeet-gguf".into(),
+            total_size_bytes: NEMOTRON_LABS_UNIFIED_Q4.size,
+            speed: 8.0,
+            accuracy: 8.8,
+            recommended: false,
+            memory_mb: 1050,
+            featured: false,
+            languages_label: "25 European languages".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
+            sources: NEMOTRON_LABS_UNIFIED_Q4.sources(),
         },
         // ── Nemotron 3.5 ASR Streaming 0.6B GGUF (NVIDIA, parakeet family) ──
         // 40 language-locales across three tiers (19 transcription-ready, 13 broad-coverage, 8 adaptation-ready),
@@ -362,6 +435,23 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             quant: "Q8_0".into(),
             languages: lang_vec(&["en"]),
             sources: PARAKEET_TDT_11B_Q8.sources(),
+        },
+        // Canary 1B v2: accurate European transcription.
+        ModelInfo {
+            id: "canary-1b-v2-gguf".into(),
+            name: "Canary 1B v2".into(),
+            description: "Accurate European transcription".into(),
+            model_type: "canary-gguf".into(),
+            total_size_bytes: CANARY_1B_V2_Q4.size,
+            speed: 5.8,
+            accuracy: 8.5,
+            recommended: false,
+            memory_mb: 1700,
+            featured: false,
+            languages_label: "25 European languages".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(EUROPEAN_25_LANGUAGES),
+            sources: CANARY_1B_V2_Q4.sources(),
         },
         // ── Qwen3-ASR 1.7B GGUF Q4_K_M (1.7B lightweight tier) ──
         // Upstream WER 1.81%, substantially better than 0.6B Q8_0 (2.11%), only 448 MB larger.
@@ -552,6 +642,41 @@ const QWEN3_17B_Q5: GgufWeight = GgufWeight {
     file: "Qwen3-ASR-1.7B-Q5_K_M.gguf",
     size: 1_517_290_464,
     sha256: "034c557fe92ff8fcd9a9c041cbdaad347be0a86a58d3a348f63cf3f0180879d0",
+};
+
+const GIGAAM_V4_E2E_RNNT_Q8: GgufWeight = GgufWeight {
+    repo: "handy-computer/gigaam-v4-e2e-rnnt-gguf",
+    file: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+    size: 255_076_352,
+    sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+};
+
+const PARAKEET_ULTRA_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/parakeet-ultra-gguf",
+    file: "parakeet-ultra-Q4_K_M.gguf",
+    size: 486_280_096,
+    sha256: "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
+};
+
+const NEMOTRON_LABS_UNIFIED_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/nemotron-labs-unified-asr-0.6b-gguf",
+    file: "nemotron-labs-unified-asr-0.6b-Q4_K_M.gguf",
+    size: 485_229_440,
+    sha256: "60135c7fea8cfcce6df60da3edfc2de7cd372238b6dc32f8308d1e1b78eb3e21",
+};
+
+const CANARY_1B_V2_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/canary-1b-v2-gguf",
+    file: "canary-1b-v2-Q4_K_M.gguf",
+    size: 735_476_448,
+    sha256: "49e0a67e219bec95a254c2348460b6350e75a7ac6f93a131e48244b4c7cb53b9",
+};
+
+const COHERE_TRANSCRIBE_2_NANO_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    file: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+    size: 334_728_224,
+    sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
 };
 
 #[cfg(test)]
@@ -752,9 +877,12 @@ mod tests {
             "uk", "pl", "sv", "cs", "nb", "da", "bg", "fi", "hr", "sk", "zh", "hu", "ro", "et",
             "el", "lt", "lv", "mt", "sl", "he", "th", "nn",
         ];
-        let parakeet_v3_25: &[&str] = &[
+        let european_25: &[&str] = &[
             "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv",
             "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+        ];
+        let cohere_14: &[&str] = &[
+            "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
         ];
         let funasr_mlt_31: &[&str] = &[
             "zh", "en", "yue", "ja", "ko", "vi", "id", "th", "ms", "tl", "ar", "hi", "bg", "hr",
@@ -769,13 +897,18 @@ mod tests {
         );
         assert_eq!(qwen3_30.len(), 30);
         assert_eq!(nemotron_36.len(), 36);
-        assert_eq!(parakeet_v3_25.len(), 25);
+        assert_eq!(european_25.len(), 25);
+        assert_eq!(cohere_14.len(), 14);
         assert_eq!(funasr_mlt_31.len(), 31);
 
         let expected: Vec<(&str, &[&str])> = vec![
             ("parakeet-unified-en-0.6b-gguf", &["en"]),
+            ("gigaam-v4-e2e-rnnt-gguf", &["ru", "en"]),
+            ("cohere-transcribe-2-nano-gguf", cohere_14),
             ("sensevoice-small-gguf", &["zh", "en", "ja", "ko", "yue"]),
-            ("parakeet-tdt-0.6b-v3-gguf", parakeet_v3_25),
+            ("parakeet-tdt-0.6b-v3-gguf", european_25),
+            ("parakeet-ultra-gguf", european_25),
+            ("nemotron-labs-unified-asr-0.6b-gguf", european_25),
             ("nemotron-asr-streaming-0.6b-gguf", nemotron_36),
             ("gigaam-v3-e2e-rnnt-gguf", &["ru"]),
             ("gigaam-v3-e2e-ctc-gguf", &["ru"]),
@@ -797,6 +930,82 @@ mod tests {
                 "{} language list differs from upstream expectation",
                 id
             );
+        }
+    }
+
+    #[test]
+    fn new_gguf_models_match_upstream_coordinates() {
+        let models = get_available_models();
+        let expected = [
+            (
+                "gigaam-v4-e2e-rnnt-gguf",
+                "gigaam-gguf",
+                "Q8_0",
+                255_076_352,
+                "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+                "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+            ),
+            (
+                "parakeet-ultra-gguf",
+                "parakeet-gguf",
+                "Q4_K_M",
+                486_280_096,
+                "parakeet-ultra-Q4_K_M.gguf",
+                "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
+            ),
+            (
+                "nemotron-labs-unified-asr-0.6b-gguf",
+                "parakeet-gguf",
+                "Q4_K_M",
+                485_229_440,
+                "nemotron-labs-unified-asr-0.6b-Q4_K_M.gguf",
+                "60135c7fea8cfcce6df60da3edfc2de7cd372238b6dc32f8308d1e1b78eb3e21",
+            ),
+            (
+                "canary-1b-v2-gguf",
+                "canary-gguf",
+                "Q4_K_M",
+                735_476_448,
+                "canary-1b-v2-Q4_K_M.gguf",
+                "49e0a67e219bec95a254c2348460b6350e75a7ac6f93a131e48244b4c7cb53b9",
+            ),
+            (
+                "cohere-transcribe-2-nano-gguf",
+                "cohere-gguf",
+                "Q4_K_M",
+                334_728_224,
+                "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+                "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+            ),
+        ];
+
+        for (id, model_type, quant, size, file_name, sha256) in expected {
+            let model = models
+                .iter()
+                .find(|model| model.id == id)
+                .unwrap_or_else(|| panic!("{id} must be present in the catalog"));
+            assert_eq!(model.model_type, model_type, "{id} model type differs");
+            assert_eq!(model.quant, quant, "{id} quantization differs");
+            assert_eq!(model.total_size_bytes, size, "{id} total size differs");
+            assert_eq!(
+                model.sources.len(),
+                2,
+                "{id} must have two download sources"
+            );
+            assert_eq!(model.sources[0].source, "HuggingFace Mirror");
+            assert_eq!(model.sources[1].source, "HuggingFace");
+
+            for source in &model.sources {
+                assert_eq!(source.files.len(), 1, "{id} source must contain one file");
+                let file = &source.files[0];
+                assert_eq!(file.name, file_name, "{id} file name differs");
+                assert!(
+                    file.url.ends_with(file_name),
+                    "{id} URL does not end with file name"
+                );
+                assert_eq!(file.size_bytes, size, "{id} file size differs");
+                assert_eq!(file.sha256.as_deref(), Some(sha256), "{id} SHA-256 differs");
+            }
         }
     }
 

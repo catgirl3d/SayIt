@@ -12,6 +12,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Speech Recognition and Models
 - ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
+- Local speech recognition now uses transcribe.cpp 0.6.0 and offers five more GGUF models: GigaAM v4, Parakeet Ultra, Nemotron Labs Unified 0.6B, Canary 1B v2, and Cohere Transcribe 2 Nano.
 
 #### Desktop Client
 - Gemini Live is now available as a live-caption recognition option that shows text as you speak.
