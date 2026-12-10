@@ -4,7 +4,7 @@ import { localModelDisplayName } from '@/i18n/displayNames'
 import { modelSupportsSpeechLanguage, sortModelsBySpeechLanguageSupport } from '@/lib/asrModels'
 import { matchesModelSearch, type FilterableModel, type ModelFilterTab } from './modelFilter'
 
-export interface ModelVariantSpec {
+interface ModelVariantSpec {
   /** Short pill label rendered inside the family switcher (e.g. "v4", "Ultra", "0.6B"). */
   label: string
   /** Key for a localized suffix appended to `label` when needed. */
@@ -14,7 +14,7 @@ export interface ModelVariantSpec {
 interface FamilyDefinition {
   id: string
   title: string
-  /** Ordered variant IDs inside this family (first entries represent preferred/flagship choices). */
+  /** Variant IDs in variant-switcher (pill) order. The default variant is chosen by FAMILY_DEFAULT_VARIANT_ID, not by position. */
   modelIds: readonly string[]
 }
 

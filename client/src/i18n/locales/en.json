@@ -1016,7 +1016,6 @@
   "local.download": "Download",
   "local.preloading": "Loading \"{name}\"…",
   "local.preloadingNote": "The whole model file has to be read and warmed up once. Tens of seconds is normal for the larger models.",
-  "local.moreModels": "More models ({count})",
   "local.selectModel": "Use",
   "local.variantSwitcherAria": "{family} variants",
   "local.activeVariantElsewhere": "Active: {variant}",

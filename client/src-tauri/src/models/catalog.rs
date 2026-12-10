@@ -155,8 +155,9 @@ impl GgufWeight {
 /// Available local models. All models are GGUF (ggml / transcribe.cpp).
 /// Legacy ONNX models were removed alongside sherpa-onnx; legacy directories are reclaimed by `local_asr::reclaim_legacy_models`.
 ///
-/// List order = UI display order (frontend does not sort).
-/// Ordered from fastest to slowest.
+/// The settings UI groups models into families and orders them itself (see
+/// `client/src/features/settings/modelFamilies.ts`); list order only decides where models
+/// that belong to no family appear, and which model's sources the download-source selector reads.
 pub fn get_available_models() -> Vec<ModelInfo> {
     vec![
         // ── Parakeet Unified EN 0.6B GGUF (NVIDIA, parakeet family) ──

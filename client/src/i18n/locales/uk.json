@@ -1015,7 +1015,6 @@
   "local.download": "Завантажити",
   "local.preloading": "Завантаження «{name}»…",
   "local.preloadingNote": "Файл моделі має бути повністю прочитаний та підготовлений до роботи. Для великих моделей це зазвичай займає кілька десятків секунд.",
-  "local.moreModels": "Інші моделі ({count})",
   "local.selectModel": "Вибрати",
   "local.variantSwitcherAria": "Варіанти {family}",
   "local.activeVariantElsewhere": "Активна: {variant}",
