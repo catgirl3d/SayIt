@@ -35,6 +35,13 @@ interface ProfileCardProps {
   subtitle: string
   /** Tooltip of the subtitle, when it differs from the visible text. */
   subtitleTitle?: string
+  /**
+   * Optional badge for the subtitle row. While the actions are hover-only it sits
+   * at the end of that row and yields to the actions on hover or focus; when
+   * `actionsVisible` keeps the actions on screen it moves to its own row below,
+   * so the badge stays visible in every card state.
+   */
+  subtitleBadge?: ReactNode
   /** Pre-built status chip (each section owns its tone vocabulary). */
   statusChip: ReactNode
   /**
@@ -59,6 +66,7 @@ export function ProfileCard({
   title,
   subtitle,
   subtitleTitle,
+  subtitleBadge,
   statusChip,
   actionsVisible,
   test,
@@ -68,6 +76,8 @@ export function ProfileCard({
   className,
 }: ProfileCardProps) {
   const t = useT()
+  const showSubtitleBadge = Boolean(subtitleBadge) && !actionsVisible
+  const showStackedBadge = Boolean(subtitleBadge) && Boolean(actionsVisible)
   return (
     <div
       className={cn(
@@ -99,7 +109,7 @@ export function ProfileCard({
         {statusChip}
       </div>
 
-      <div className="mt-1 flex items-center gap-1.5">
+      <div className={cn('mt-1 flex items-center gap-1.5', showSubtitleBadge && 'relative min-h-[22px]')}>
         <span
           className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
           title={subtitleTitle ?? subtitle}
@@ -108,7 +118,8 @@ export function ProfileCard({
         </span>
         <div
           className={cn(
-            'relative z-10 flex shrink-0 items-center gap-0.5 transition-opacity',
+            'z-10 flex shrink-0 items-center gap-0.5 transition-opacity',
+            showSubtitleBadge ? 'peer absolute right-0 top-1/2 -translate-y-1/2' : 'relative',
             actionsVisible
               ? 'pointer-events-auto opacity-100'
               : 'pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100',
@@ -148,7 +159,14 @@ export function ProfileCard({
             </button>
           </Tooltip>
         </div>
+        {showSubtitleBadge && (
+          <span className="pointer-events-none flex min-w-[4.5rem] shrink-0 justify-end transition-opacity group-hover:opacity-0 peer-focus-within:opacity-0">
+            {subtitleBadge}
+          </span>
+        )}
       </div>
+
+      {showStackedBadge && <div className="mt-1 flex">{subtitleBadge}</div>}
 
       {children}
     </div>

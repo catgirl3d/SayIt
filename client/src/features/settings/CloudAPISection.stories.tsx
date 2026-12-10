@@ -43,6 +43,10 @@ const configuredProfiles = [
     otherKey: '',
     workspaceId: '',
     omniPrompt: '',
+    check: {
+      ok: true,
+      at: Date.now() - 10 * 60 * 1000,
+    },
   },
   {
     id: 'asr-storybook-qwen-omni',
@@ -155,7 +159,8 @@ export const FluxLiveOnly: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(await canvas.findByText('Live subtitles only', { exact: true })).toBeVisible()
+    await expect(await canvas.findByText('OK', { exact: true })).toBeVisible()
+    await expect(await canvas.findByText('Subtitles only', { exact: true })).toBeVisible()
     await userEvent.click(await canvas.findByRole('radio', { name: /Deepgram Flux/i }))
     await expect(await canvas.findByText(/cannot be selected for normal dictation/i)).toBeVisible()
   },
