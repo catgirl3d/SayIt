@@ -27,6 +27,7 @@ use super::asr_deepgram_live::{
     WsStream, encode_query_value,
 };
 use super::diag;
+use super::pcm_stream;
 use super::types::{
     AsrProviderConfig, AsrResult, AsrWarningCode, CloudTranscribeResult, TestResult,
 };
@@ -49,9 +50,6 @@ const DEFAULT_MODEL: &str = "nova-3";
 /// "multi" enables Nova-3 multilingual code-switching; it is also the fallback
 /// when the app sends no language or an "auto" marker.
 const MULTILINGUAL_LANGUAGE: &str = "multi";
-/// 100 ms of 16 kHz mono PCM16 — matches the app's send cadence and Deepgram's
-/// recommended chunk size.
-const FRAME_BYTES: usize = 3200;
 const FINISH_TIMEOUT: Duration = Duration::from_secs(15);
 const HOTWORD_LIMIT: usize = 100;
 /// Lowercase marker inside Deepgram's `err_msg` that identifies the keyterm-overflow
@@ -871,7 +869,16 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let model = resolve_model(config);
     let language = resolve_language(config);
 
-    let mut ws = match connect_for_stream(WS_BASE, &model, &language, 16000, config, &[]).await {
+    let mut ws = match connect_for_stream(
+        WS_BASE,
+        &model,
+        &language,
+        pcm_stream::SAMPLE_RATE,
+        config,
+        &[],
+    )
+    .await
+    {
         Ok((ws, _)) => ws,
         Err(e) => {
             return TestResult {
@@ -884,7 +891,9 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     };
 
     async fn probe(ws: &mut WsStream) -> Result<bool, String> {
-        let silence = vec![0u8; FRAME_BYTES];
+        // 3200 bytes is 100 ms of 16 kHz mono PCM16: this frame size matches the
+        // app's send cadence and Deepgram's recommended chunk size.
+        let silence = vec![0u8; pcm_stream::FRAME_BYTES];
         match asr_deepgram_live::send_stream_binary(ws, silence).await {
             asr_deepgram_live::WriteOutcome::Sent => {}
             asr_deepgram_live::WriteOutcome::Failed(error) => {
@@ -2359,7 +2368,7 @@ mod tests {
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [8u8]);
         assert!(deepgram_stream_send(untagged_audio, None).await.is_err());
         assert!(deepgram_stream_close(None).await.is_err());
-        let oversized_pcm = vec![0u8; asr_deepgram_live::MAX_LIVE_PCM_BYTES + 1];
+        let oversized_pcm = vec![0u8; pcm_stream::MAX_LIVE_SEND_PCM_BYTES + 1];
         let oversized_audio =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, oversized_pcm);
         assert!(
@@ -2588,7 +2597,7 @@ mod tests {
         ])
         .await;
 
-        let pcm = vec![7u8; FRAME_BYTES * 2];
+        let pcm = vec![7u8; pcm_stream::FRAME_BYTES * 2];
         let (text, metadata) =
             collect_fixture_result(&base, &pcm, &test_config(serde_json::json!({})))
                 .await
@@ -2647,7 +2656,7 @@ mod tests {
 
         let error = collect_fixture_result(
             &base,
-            &[1u8; FRAME_BYTES],
+            &[1u8; pcm_stream::FRAME_BYTES],
             &test_config(serde_json::json!({})),
         )
         .await
@@ -2666,7 +2675,7 @@ mod tests {
 
         let (text, metadata) = collect_fixture_result(
             &base,
-            &[1u8; FRAME_BYTES],
+            &[1u8; pcm_stream::FRAME_BYTES],
             &test_config(serde_json::json!({})),
         )
         .await
@@ -2683,7 +2692,7 @@ mod tests {
 
         let (text, metadata) = collect_fixture_result(
             &base,
-            &[1u8; FRAME_BYTES],
+            &[1u8; pcm_stream::FRAME_BYTES],
             &test_config(serde_json::json!({})),
         )
         .await
@@ -2700,7 +2709,7 @@ mod tests {
             200,
             r#"{"metadata":{"request_id":"fixture"},"results":{"channels":[{"alternatives":[{"transcript":"Hello world."}]}]}}"#.to_string(),
         );
-        let pcm = vec![7u8; FRAME_BYTES * 2];
+        let pcm = vec![7u8; pcm_stream::FRAME_BYTES * 2];
         let config =
             test_config(serde_json::json!({ "model": "nova&keyterm=x", "language": "uk" }));
         let result = run_batch(
@@ -2751,7 +2760,7 @@ mod tests {
         );
         let result = run_batch(
             &base,
-            &[0u8; FRAME_BYTES],
+            &[0u8; pcm_stream::FRAME_BYTES],
             16000,
             &test_config(serde_json::json!({})),
             &[],
@@ -2784,7 +2793,7 @@ mod tests {
             );
             let result = run_batch(
                 &base,
-                &[1u8; FRAME_BYTES],
+                &[1u8; pcm_stream::FRAME_BYTES],
                 16000,
                 &test_config(serde_json::json!({})),
                 &[],
@@ -2826,7 +2835,7 @@ mod tests {
             );
             let error = run_batch(
                 &base,
-                &[1u8; FRAME_BYTES],
+                &[1u8; pcm_stream::FRAME_BYTES],
                 16000,
                 &test_config(serde_json::json!({})),
                 &[],
@@ -3198,7 +3207,7 @@ mod tests {
         let config = test_config(serde_json::json!({}));
         let result = run_batch_with_context(
             &base,
-            &[3u8; FRAME_BYTES],
+            &[3u8; pcm_stream::FRAME_BYTES],
             16000,
             &config,
             &[],
@@ -3222,7 +3231,7 @@ mod tests {
         let terms = ["Ada".to_string()];
         let result = run_batch_with_context(
             &base,
-            &[3u8; FRAME_BYTES],
+            &[3u8; pcm_stream::FRAME_BYTES],
             16000,
             &config,
             &terms,
@@ -3249,7 +3258,7 @@ mod tests {
         let config = test_config(serde_json::json!({}));
         let error = run_batch_with_context(
             &base,
-            &[3u8; FRAME_BYTES],
+            &[3u8; pcm_stream::FRAME_BYTES],
             16000,
             &config,
             &[],
@@ -3281,7 +3290,7 @@ mod tests {
 
         let result = run_batch(
             &base,
-            &[3u8; FRAME_BYTES],
+            &[3u8; pcm_stream::FRAME_BYTES],
             16000,
             &config,
             &hotwords,
@@ -3375,7 +3384,7 @@ mod tests {
             let config = test_config(serde_json::json!({ "keyterms_enabled": true }));
             let error = run_batch(
                 &base,
-                &[3u8; FRAME_BYTES],
+                &[3u8; pcm_stream::FRAME_BYTES],
                 16000,
                 &config,
                 &["private term".to_string()],
@@ -3405,7 +3414,7 @@ mod tests {
             let (base, server) = spawn_sequence_server(vec![(400, KEYTERM_LIMIT_BODY.to_string())]);
             let error = run_batch(
                 &base,
-                &[3u8; FRAME_BYTES],
+                &[3u8; pcm_stream::FRAME_BYTES],
                 16000,
                 &test_config(extra),
                 &hotwords,
@@ -3435,7 +3444,7 @@ mod tests {
         let (base, server) = spawn_sequence_server(vec![(400, body)]);
         let error = run_batch(
             &base,
-            &[3u8; FRAME_BYTES],
+            &[3u8; pcm_stream::FRAME_BYTES],
             16000,
             &test_config(serde_json::json!({ "keyterms_enabled": true })),
             &["term".to_string()],
@@ -3457,7 +3466,7 @@ mod tests {
         ]);
         let error = run_batch(
             &base,
-            &[3u8; FRAME_BYTES],
+            &[3u8; pcm_stream::FRAME_BYTES],
             16000,
             &test_config(serde_json::json!({ "keyterms_enabled": true })),
             &["private term".to_string()],
@@ -3916,7 +3925,7 @@ mod tests {
         ))
         .unwrap();
         let pcm = pcm_from_wav(&wav).unwrap();
-        for frame in pcm.chunks(FRAME_BYTES) {
+        for frame in pcm.chunks(pcm_stream::FRAME_BYTES) {
             ws.send(tungstenite::Message::Binary(frame.to_vec().into()))
                 .await
                 .unwrap();

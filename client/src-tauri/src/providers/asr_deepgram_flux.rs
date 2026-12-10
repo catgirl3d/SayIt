@@ -4,6 +4,7 @@ use super::asr_deepgram_flux_protocol::{
 };
 use super::asr_deepgram_live::{self, EventEmitter, WsSink, WsStream};
 use super::diag;
+use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrWarningCode, TestResult};
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
@@ -21,7 +22,7 @@ const FLUX_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const FLUX_PROBE_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn validate_sample_rate(sample_rate: u32) -> Result<(), String> {
-    if sample_rate != 16000 {
+    if sample_rate != pcm_stream::SAMPLE_RATE {
         return Err(diag::fail(
             SCOPE,
             "sample_rate",
@@ -1160,7 +1161,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     if let Err(error) = resolve_flux_language_hint(config) {
         return test_failure(start, error);
     }
-    let ws = match connect_and_wait_ready(config, 16000, None).await {
+    let ws = match connect_and_wait_ready(config, pcm_stream::SAMPLE_RATE, None).await {
         Ok(ws) => ws,
         Err(error) => return test_failure(start, error),
     };

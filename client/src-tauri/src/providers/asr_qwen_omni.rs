@@ -3,6 +3,7 @@
 // Acts as both ASR and AI; the output modality is text only.
 
 use super::diag;
+use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use base64::Engine;
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -579,7 +580,7 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
 
     // Send audio in chunks (PCM 16 kHz, 16-bit, mono). Qwen Omni accepts raw
     // PCM; no WAV header is needed, but the sample rate must still be 16 kHz.
-    let chunk_size = 3200; // 100 ms at 16 kHz, 16-bit mono
+    let chunk_size = pcm_stream::FRAME_BYTES; // 100 ms at 16 kHz, 16-bit mono
     let total_chunks = pcm.len().div_ceil(chunk_size);
     let mut transcript = OmniTranscript::default();
     let mut completed_while_sending = false;

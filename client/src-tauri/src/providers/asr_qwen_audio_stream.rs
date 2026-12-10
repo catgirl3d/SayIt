@@ -26,6 +26,7 @@
 //     does not need sleeps to simulate real-time delivery.
 
 use super::diag;
+use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -46,12 +47,6 @@ const WS_PATH: &str = "/api-ws/v1/inference";
 /// Generic host when no workspace ID is supplied. The historical 3.0 probe
 /// confirmed it; 3.1 has not been live-tested.
 const GENERIC_HOST: &str = "dashscope.aliyuncs.com";
-
-/// 音频帧大小：16kHz 单声道 16-bit 下正好 100ms。
-///
-/// 官方示例用的就是 3200 字节，probe 脚本也是按这个尺寸实测通过的 ——
-/// 一次性路径不改成"一大帧发完"是因为那个形状没验证过，而这个验证过。
-const FRAME_BYTES: usize = 3200;
 
 /// 即时热词权重。文档区间 [1,5]，越大越倾向输出该词；50 是「超级热词」
 /// （召回大幅提升但最多 50 个）。取 4 是要偏置效果又不想把普通词条推成超级热词。
@@ -400,7 +395,11 @@ async fn send_frames<S>(sink: &mut S, pcm: &[u8], stage: &'static str) -> Result
 where
     S: Sink<tungstenite::Message, Error = tungstenite::Error> + Unpin,
 {
-    for frame in pcm.chunks(FRAME_BYTES) {
+    // 3200 bytes is exactly 100 ms of 16 kHz mono 16-bit audio. The official example
+    // uses this frame size, and the probe script was verified live with it. The
+    // one-shot path is not changed to send the whole recording as one large frame,
+    // because that shape has not been verified, while this one has.
+    for frame in pcm.chunks(pcm_stream::FRAME_BYTES) {
         sink.send(tungstenite::Message::Binary(frame.to_vec().into()))
             .await
             .map_err(|e| diag::fail(SCOPE, stage, format!("Failed to send audio: {}", e)))?;
@@ -560,7 +559,8 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             .get("workspaceId")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let Task { mut ws, task_id } = start_task(config, workspace, 16000, &[]).await?;
+        let Task { mut ws, task_id } =
+            start_task(config, workspace, pcm_stream::SAMPLE_RATE, &[]).await?;
         let _ = ws
             .send(tungstenite::Message::Text(
                 serde_json::to_string(&finish_task_payload(&task_id))
@@ -615,7 +615,8 @@ pub async fn qwen_audio_stream_open(
 
     let hotwords = hotwords.unwrap_or_default();
     let workspace = workspace_id.unwrap_or_default();
-    let Task { ws, task_id } = start_task(&config, &workspace, 16000, &hotwords).await?;
+    let Task { ws, task_id } =
+        start_task(&config, &workspace, pcm_stream::SAMPLE_RATE, &hotwords).await?;
 
     let (sink, stream) = ws.split();
     *STATE.lock().await = Transcript::default();
