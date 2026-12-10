@@ -3,8 +3,8 @@
 use super::types::*;
 use super::{
     ai_ollama, ai_openai_compat, asr_deepgram, asr_deepgram_flux, asr_doubao, asr_doubao_stream,
-    asr_elevenlabs, asr_gemini, asr_groq, asr_mimo, asr_openai_compat, asr_openrouter, asr_qwen,
-    asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime, asr_soniox,
+    asr_elevenlabs, asr_gemini, asr_gemini_live, asr_groq, asr_mimo, asr_openai_compat,
+    asr_openrouter, asr_qwen, asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime, asr_soniox,
 };
 use crate::error_protocol;
 use tauri::Emitter;
@@ -301,7 +301,7 @@ pub async fn test_asr_connection(config: AsrProviderConfig) -> Result<TestResult
         "openai_transcribe" => Ok(asr_groq::test_connection(&config).await),
         "gemini_transcribe" => Ok(asr_gemini::test_connection(&config).await),
         "elevenlabs" => Ok(asr_elevenlabs::test_connection(&config).await),
-        "gemini_live" => Ok(asr_gemini::test_connection(&config).await),
+        "gemini_live" => Ok(asr_gemini_live::test_connection(&config).await),
         "openrouter_transcribe" => Ok(asr_openrouter::test_connection(&config).await),
         "soniox" => Ok(asr_soniox::test_connection(&config).await),
         "openai_compat" => Ok(asr_openai_compat::test_connection(&config).await),
