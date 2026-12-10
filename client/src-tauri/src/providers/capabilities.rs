@@ -31,6 +31,7 @@ const CLOUD_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
     ("groq_whisper", HotwordDelivery::Context, None),
     ("openai_transcribe", HotwordDelivery::Vocabulary, None),
     ("gemini_transcribe", HotwordDelivery::Vocabulary, Some(100)),
+    ("elevenlabs", HotwordDelivery::NotWiredUp, None),
     (
         "openrouter_transcribe",
         HotwordDelivery::Vocabulary,
@@ -328,6 +329,7 @@ pub async fn test_asr_connection() {}
                 "openrouter_transcribe",
                 (HotwordDelivery::Vocabulary, Some(1000)),
             ),
+            ("elevenlabs", (HotwordDelivery::NotWiredUp, None)),
             ("deepgram", (HotwordDelivery::Vocabulary, Some(100))),
             ("openai_compat", (HotwordDelivery::Instruction, None)),
             ("server", (HotwordDelivery::Context, None)),

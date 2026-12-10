@@ -2,9 +2,9 @@
 
 use super::types::*;
 use super::{
-    ai_ollama, ai_openai_compat, asr_deepgram, asr_doubao, asr_doubao_stream, asr_gemini, asr_groq,
-    asr_mimo, asr_openai_compat, asr_openrouter, asr_qwen, asr_qwen_audio_stream, asr_qwen_omni,
-    asr_qwen_realtime,
+    ai_ollama, ai_openai_compat, asr_deepgram, asr_doubao, asr_doubao_stream, asr_elevenlabs,
+    asr_gemini, asr_groq, asr_mimo, asr_openai_compat, asr_openrouter, asr_qwen,
+    asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime,
 };
 use crate::error_protocol;
 use tauri::Emitter;
@@ -249,6 +249,10 @@ pub(crate) async fn dispatch_cloud_transcribe(
         "gemini_transcribe" => {
             asr_gemini::transcribe(audio_b64, sample_rate, config, hotwords, request_timeout).await
         }
+        "elevenlabs" => {
+            asr_elevenlabs::transcribe(audio_b64, sample_rate, config, hotwords, request_timeout)
+                .await
+        }
         "openrouter_transcribe" => {
             asr_openrouter::transcribe(audio_b64, sample_rate, config, hotwords, request_timeout)
                 .await
@@ -279,6 +283,7 @@ pub async fn test_asr_connection(config: AsrProviderConfig) -> Result<TestResult
         "groq_whisper" => Ok(asr_groq::test_connection(&config).await),
         "openai_transcribe" => Ok(asr_groq::test_connection(&config).await),
         "gemini_transcribe" => Ok(asr_gemini::test_connection(&config).await),
+        "elevenlabs" => Ok(asr_elevenlabs::test_connection(&config).await),
         "openrouter_transcribe" => Ok(asr_openrouter::test_connection(&config).await),
         "openai_compat" => Ok(asr_openai_compat::test_connection(&config).await),
         "deepgram" => Ok(asr_deepgram::test_connection(&config).await),
@@ -306,7 +311,7 @@ mod tests {
 
     #[tokio::test]
     async fn leading_context_is_refused_by_every_provider_except_deepgram() {
-        for provider in ["doubao", "qwen", "openai_compat"] {
+        for provider in ["doubao", "qwen", "openai_compat", "elevenlabs"] {
             let error = cloud_transcribe(CloudTranscribeRequest {
                 audio_b64: String::new(),
                 sample_rate: 16000,
@@ -394,6 +399,10 @@ mod tests {
             (
                 "openrouter_transcribe",
                 "OpenRouter transcription is missing the API Key",
+            ),
+            (
+                "elevenlabs",
+                "ElevenLabs transcription is missing the API Key",
             ),
             ("deepgram", "Deepgram ASR is missing the API Key"),
         ] {
@@ -526,6 +535,10 @@ mod tests {
             (
                 "openrouter_transcribe",
                 "OpenRouter transcription is missing the API Key",
+            ),
+            (
+                "elevenlabs",
+                "ElevenLabs transcription is missing the API Key",
             ),
             ("deepgram", "Deepgram ASR is missing the API Key"),
             ("qwen_realtime", "Qwen realtime ASR is missing the API Key"),
