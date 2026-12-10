@@ -55,3 +55,11 @@
 - Cover the meaningful supported states and behaviors, as applicable: default/selected, empty, loading, error, disabled, and edge data. Add `storybook/test` play functions for important interaction flows, including controlled value updates where relevant.
 - Use deterministic fixtures and the existing Storybook mocks instead of real backend or native calls; use `parameters.tauri.settings` where applicable for settings-backed UI. Stories and play functions must stay compatible with the portable-stories smoke suite under Vitest/jsdom.
 - Before completing UI work, run the Storybook smoke suite (`client/src/storybook/__tests__/storiesSmoke.test.tsx`) and, from `client/`, `npm run storybook:typecheck`; both must pass. Preview the affected stories with `npm run storybook` to check visual states jsdom cannot validate.
+
+## 10. No Merges, Linear Branches (Hard Prohibition)
+- **An AI agent never merges anything into any branch.** This covers `git merge` in any direction, `git pull` without `--ff-only` (a plain pull is a merge), `gh pr merge` including `--auto`, the merge API, and the GitHub merge button. Merging a pull request is the maintainer's action: the agent prepares the branch, opens the PR, and stops.
+- Pull only with `git pull --ff-only`. If it refuses because the branches diverged, stop and report; do not merge, reset, or rebase `main` to get past it.
+- Force-push, and any other rewrite of a pushed branch's history (`main` included), happens only after the maintainer explicitly approves that specific push. Ask first, naming the branch, the commit it points to now, and the commit it will point to; then wait for a yes. One approval covers one push. Always use `git push --force-with-lease`, never plain `--force`.
+- Pull request branches stay linear, with no merge commits inside them. To bring a feature branch up to date with its base, rebase it onto the base. The `Merge pull request #N` commits on `main` come only from the maintainer merging a PR.
+- One feature = one branch = one pull request. Never re-land commits that already exist on a base branch, re-merge an already merged branch, or open a duplicate PR for work that has already landed.
+- If the history is already wrong (a duplicate merge, a stray merge commit, a branch diverged from `main`), stop and describe the state to the maintainer. Do not try to repair it.
