@@ -101,6 +101,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
 
     expect(labelsOf(t('asrProvider.groupGlobal'))).toEqual([
       'Deepgram',
+      'Deepgram Flux',
       'ElevenLabs Scribe',
       'Gemini',
       'Groq Whisper',
@@ -273,6 +274,17 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(ASR_PLATFORMS.deepgram.consoleUrl).toContain('console.deepgram.com')
   })
 
+  it('lists Deepgram Flux as a global live-only provider on the Deepgram platform', () => {
+    expect(findAsrProvider('deepgram_flux')).toMatchObject({
+      id: 'deepgram_flux',
+      model: 'flux-general-multi',
+      platform: 'deepgram',
+      availability: 'global',
+      streaming: true,
+      liveOnly: true,
+    })
+  })
+
   it('lists ElevenLabs Scribe as a global batch provider with its own platform', () => {
     const elevenlabs = findAsrProvider('elevenlabs')
 
@@ -354,6 +366,17 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(buildAsrProviderConfig(staleNonDeepgramFlag, 'uk').extra).toEqual({
       model: 'whisper-large-v3-turbo',
       language: 'uk',
+    })
+
+    const fluxWithStaleFlag = profile({
+      provider: 'deepgram_flux',
+      model: 'flux-general-multi',
+      apiKey: 'flux-key',
+      deepgramKeytermsEnabled: true,
+    })
+    expect(buildAsrProviderConfig(fluxWithStaleFlag, 'ru').extra).toEqual({
+      model: 'flux-general-multi',
+      language: 'ru',
     })
   })
 
@@ -628,6 +651,14 @@ describe('resolveActiveAsrProfile', () => {
 
   it('空列表返回 null', () => {
     expect(resolveActiveAsrProfile([], 'a')).toBeNull()
+  })
+
+  it('never selects a live-only profile for normal dictation', () => {
+    const flux = profile({ id: 'flux', provider: 'deepgram_flux', model: 'flux-general-multi' })
+    const nova = profile({ id: 'nova', provider: 'deepgram', model: 'nova-3' })
+
+    expect(resolveActiveAsrProfile([flux, nova], flux.id)?.id).toBe(nova.id)
+    expect(resolveActiveAsrProfile([flux], flux.id)).toBeNull()
   })
 })
 

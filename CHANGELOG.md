@@ -7,6 +7,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ## v0.4.2 (unreleased)
 
 ### Added
+#### Computer subtitles
+- Deepgram Flux is now available for live computer-audio subtitles in Russian, English, and German.
+
 #### Speech Recognition and Models
 - ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
 

@@ -30,6 +30,7 @@ import { setRuntimeServerAiSource } from '../transcription/serverAiSource'
 import { addRuntimeEvent } from '../debugLog'
 import { DEEPGRAM_KEYTERM_LIMIT } from '../transcription/types'
 import { setBackendBaseUrl } from '../runtimeConfig'
+import { emptyAsrProfile } from '@/services/settings/asrProviderCatalog'
 import { t } from '@/i18n'
 import type {
   LiveAsrCallbacks,
@@ -3168,6 +3169,65 @@ describe('system audio subtitle session', () => {
       const payload = overlayCalls.find((call) => call.method === 'present')?.payload
       expect(payload).not.toHaveProperty('subtitleLiveRecognition')
       expect(payload).not.toHaveProperty('subtitleLiveText')
+    })
+
+    it('forces live recognition for Flux without changing the saved live preference', async () => {
+      native.settings.set('systemAudio.liveRecognitionEnabled', false)
+      const harness = createLiveProviderHarness()
+      const fluxProfile = { ...emptyAsrProfile('deepgram_flux'), id: 'flux', apiKey: 'flux-key' }
+      session = new SystemAudioSession({
+        getProvider: () => harness.provider,
+        loadActiveAsrProfile: async () => fluxProfile,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+
+      await session.start({ deviceId: 'speakers', targetLanguage: 'ru' })
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot()).toMatchObject({ state: 'listening', liveRecognition: true })
+      expect(harness.provider.start).not.toHaveBeenCalled()
+      expect(native.settings.get('systemAudio.liveRecognitionEnabled')).toBe(false)
+    })
+
+    it('blocks Flux before opening when the subtitle source language is unsupported', async () => {
+      native.settings.set('systemAudio.sourceLanguage', 'uk')
+      const harness = createLiveProviderHarness()
+      const fluxProfile = { ...emptyAsrProfile('deepgram_flux'), id: 'flux', apiKey: 'flux-key' }
+      session = new SystemAudioSession({
+        getProvider: () => harness.provider,
+        loadActiveAsrProfile: async () => fluxProfile,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+
+      await session.start({ deviceId: 'speakers', targetLanguage: 'ru' })
+
+      expect(harness.provider.openLive).not.toHaveBeenCalled()
+      expect(native.invoke.mock.calls.some(([name]) => name === 'start_system_audio_capture')).toBe(false)
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toMatch(/language|uk/i)
+    })
+
+    it('does not fall back to batch when Flux live opening returns null', async () => {
+      const harness = createLiveProviderHarness({ open: async () => null })
+      const fluxProfile = { ...emptyAsrProfile('deepgram_flux'), id: 'flux', apiKey: 'flux-key' }
+      session = new SystemAudioSession({
+        getProvider: () => harness.provider,
+        loadActiveAsrProfile: async () => fluxProfile,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+
+      await session.start({ deviceId: 'speakers', targetLanguage: 'ru' })
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(harness.provider.start).not.toHaveBeenCalled()
+      expect(native.invoke.mock.calls.some(([name]) => name === 'cloud_transcribe')).toBe(false)
+      expect(session.getSnapshot().state).toBe('error')
     })
 
     it('opens before capture and sends every frame once while interim revisions replace live text', async () => {

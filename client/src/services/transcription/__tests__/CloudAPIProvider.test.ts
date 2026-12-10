@@ -223,6 +223,94 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     await session?.close()
   })
 
+  it('routes Flux live controls through the Flux command family without hotwords', async () => {
+    const provider = new CloudAPIProvider()
+    const session = await provider.openLive({
+      runId: 2,
+      language: 'ru',
+      hotwords: ['stale-dictionary-term'],
+      asrProfile: {
+        id: 'flux-profile',
+        provider: 'deepgram_flux',
+        apiKey: 'flux-key',
+        appId: '',
+        console: 'new' as const,
+        otherKey: '',
+        workspaceId: '',
+        model: 'flux-general-multi',
+        omniPrompt: '',
+      },
+    }, { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() })
+
+    expect(session).not.toBeNull()
+    session?.sendAudio(new ArrayBuffer(16))
+    await session?.finalize()
+    await session?.close()
+
+    const commands = mocks.invoke.mock.calls.map(([command]) => command)
+    expect(commands).toContain('deepgram_flux_stream_open')
+    expect(commands).toContain('deepgram_flux_stream_send')
+    expect(commands).toContain('deepgram_flux_stream_finalize')
+    expect(commands).toContain('deepgram_flux_stream_close')
+    expect(commands).not.toContain('deepgram_stream_open')
+    expect(commands).not.toContain('deepgram_stream_send')
+    expect(commands).not.toContain('deepgram_stream_finalize')
+    expect(commands).not.toContain('deepgram_stream_close')
+
+    const openArgs = mocks.invoke.mock.calls
+      .find(([command]) => command === 'deepgram_flux_stream_open')?.[1] as Record<string, unknown>
+    expect(openArgs).toMatchObject({ sampleRate: 16_000 })
+    expect(openArgs).not.toHaveProperty('hotwords')
+  })
+
+  it.each(['uk', 'zh'] as const)('rejects unsupported Flux source language %s before subscribing or native open', async (language) => {
+    const provider = new CloudAPIProvider()
+
+    await expect(provider.openLive({
+      runId: 4,
+      language,
+      asrProfile: {
+        id: 'flux-profile',
+        provider: 'deepgram_flux',
+        apiKey: 'flux-key',
+        appId: '',
+        console: 'new' as const,
+        otherKey: '',
+        workspaceId: '',
+        model: 'flux-general-multi',
+        omniPrompt: '',
+      },
+    }, { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() })).rejects.toThrow(/Flux.*Russian|language/i)
+
+    expect(mocks.invoke).not.toHaveBeenCalledWith('deepgram_flux_stream_open', expect.anything())
+    expect(mocks.listeners.get('deepgram-live-result')?.size ?? 0).toBe(0)
+    expect(mocks.listeners.get('deepgram-live-error')?.size ?? 0).toBe(0)
+  })
+
+  it('rejects a live-only profile from normal dictation instead of falling back to batch', async () => {
+    mocks.loadActiveAsrProfile.mockResolvedValue({
+      id: 'flux-profile',
+      provider: 'deepgram_flux',
+      apiKey: 'flux-key',
+      appId: '',
+      model: 'flux-general-multi',
+      omniPrompt: '',
+    })
+    const provider = new CloudAPIProvider()
+    const onError = vi.fn()
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => { finish = resolve })
+    await provider.connect({ onError, onDone: finish })
+
+    provider.start({ runId: 3, disableStreaming: true })
+    provider.sendAudio(new ArrayBuffer(16_000))
+    provider.stop()
+    await done
+
+    expect(onError).toHaveBeenCalled()
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+  })
+
   it('keeps a dictionary-limit fallback successful and delivers its warning with the recognized text', async () => {
     mocks.loadActiveAsrProfile.mockResolvedValue({ id: 'dg', provider: 'deepgram', model: 'nova-3', apiKey: 'key', deepgramKeytermsEnabled: true })
     mocks.invoke.mockImplementation(async (command: string) => command === 'cloud_transcribe'
@@ -1106,10 +1194,11 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       return undefined
     })
     const provider = new CloudAPIProvider()
+    const callbacks = { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() }
 
     await expect(provider.openLive(
       { runId: 52 },
-      { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() },
+      callbacks,
     )).rejects.toThrow('Deepgram handshake failed')
 
     expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
@@ -1119,6 +1208,56 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     expect(mocks.invoke.mock.calls[1][1]).toEqual({ sessionId: expect.any(String) })
     expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
     expect(mocks.polishWithClientAi).not.toHaveBeenCalled()
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it('cleans up a failed Flux open with Flux commands, reports one error, and ignores stale events', async () => {
+    const callbacks = { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() }
+    const fluxProfile = {
+      id: 'flux-profile', provider: 'deepgram_flux', apiKey: 'key', appId: '',
+      console: 'new' as const, otherKey: '', workspaceId: '', model: 'flux-general-multi', omniPrompt: '',
+    }
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'deepgram_flux_stream_open') throw new Error('Flux handshake failed')
+      return undefined
+    })
+    const provider = new CloudAPIProvider()
+
+    await expect(provider.openLive({ runId: 55, asrProfile: fluxProfile }, callbacks)).rejects.toThrow('Flux handshake failed')
+
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
+      'deepgram_flux_stream_open',
+      'deepgram_flux_stream_close',
+    ])
+    expect(mocks.listeners.get('deepgram-live-result')?.size ?? 0).toBe(0)
+    expect(mocks.listeners.get('deepgram-live-error')?.size ?? 0).toBe(0)
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: 'Flux handshake failed',
+    }))
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_close')).toBe(false)
+    expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+  })
+
+  it('ignores a session-mismatched Flux event while the current session remains active', async () => {
+    const callbacks = { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() }
+    mocks.loadActiveAsrProfile.mockResolvedValue({
+      id: 'flux-profile', provider: 'deepgram_flux', apiKey: 'key', appId: '',
+      console: 'new', otherKey: '', workspaceId: '', model: 'flux-general-multi', omniPrompt: '',
+    })
+    const provider = new CloudAPIProvider()
+    const session = await provider.openLive({ runId: 56 }, callbacks)
+    const resultHandler = [...(mocks.listeners.get('deepgram-live-result') ?? [])][0]
+    const errorHandler = [...(mocks.listeners.get('deepgram-live-error') ?? [])][0]
+
+    resultHandler?.({ payload: {
+      sessionId: 'stale-flux-session', resultId: 1, audioStartMs: 0, audioEndMs: 10,
+      text: 'stale', isFinal: true, speechFinal: true, fromFinalize: false,
+    } })
+    errorHandler?.({ payload: { sessionId: 'stale-flux-session', message: 'stale error' } })
+
+    expect(callbacks.onResult).not.toHaveBeenCalled()
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    await session?.close()
   })
 
   it('rejects stale live events after closing and opening a replacement session', async () => {

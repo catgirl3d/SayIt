@@ -41,6 +41,6 @@ export async function loadDictationHotwordEngine(): Promise<DictationHotwordEngi
     capabilityKey: resolveAsrDispatchProvider(profile.provider),
     providerLabel: findAsrProvider(profile.provider)?.label ?? profile.provider,
     model: profile.model ?? null,
-    deepgramKeytermsEnabled: profile.deepgramKeytermsEnabled === true,
+    deepgramKeytermsEnabled: profile.provider === 'deepgram' && profile.deepgramKeytermsEnabled === true,
   }
 }

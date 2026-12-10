@@ -84,6 +84,8 @@ export interface AsrProviderEntry {
   availability: 'mainland_china' | 'global' | 'custom'
   /** 边说边出字（实时字幕） */
   streaming?: boolean
+  /** Available only to the Computer subtitles live-recognition flow. */
+  liveOnly?: boolean
   /** 识别与 AI 整理一步完成，不需要单独配 AI 服务 */
   omni?: boolean
   /** 需要百炼「业务空间 ID」才能用 */
@@ -243,6 +245,16 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     availability: 'global',
     get blurb() { return t('asrProvider.deepgramBlurb') },
     streaming: true,
+  },
+  {
+    id: 'deepgram_flux',
+    get label() { return t('asrProvider.deepgramFlux') },
+    model: 'flux-general-multi',
+    platform: 'deepgram',
+    availability: 'global',
+    get blurb() { return t('asrProvider.deepgramFluxBlurb') },
+    streaming: true,
+    liveOnly: true,
   },
   {
     id: 'elevenlabs',
@@ -462,7 +474,7 @@ export function emptyAsrProfile(provider = defaultAsrProviderId()): AsrProfile {
     otherKey: '',
     workspaceId: '',
     omniPrompt: '',
-    ...(entry?.platform === 'deepgram' && { deepgramKeytermsEnabled: false }),
+    ...(provider === 'deepgram' && { deepgramKeytermsEnabled: false }),
   }
 }
 
@@ -518,7 +530,7 @@ export function parseAsrProfiles(raw: unknown): AsrProfile[] {
       otherKey: str(v.otherKey),
       workspaceId: str(v.workspaceId),
       omniPrompt: str(v.omniPrompt),
-      ...(entry.platform === 'deepgram' && { deepgramKeytermsEnabled: v.deepgramKeytermsEnabled === true }),
+      ...(provider === 'deepgram' && { deepgramKeytermsEnabled: v.deepgramKeytermsEnabled === true }),
       check: storedModel !== '' && storedModel === model ? parseCheck(v.check) : undefined,
     })
   }
@@ -555,7 +567,7 @@ export function buildAsrProviderConfig(
         base_url: profile.baseUrl?.trim() ?? '',
         protocol: profile.protocol ?? 'transcriptions',
       }
-      : entry?.platform === 'deepgram' && profile.deepgramKeytermsEnabled === true
+      : profile.provider === 'deepgram' && profile.deepgramKeytermsEnabled === true
         ? { ...extra, keyterms_enabled: true }
         // Buffered realtime requests need the same WorkspaceId and language as the stream.
         : profile.provider === 'qwen_realtime'
@@ -625,17 +637,22 @@ export function changeAsrProfileProvider(profile: AsrProfile, provider: string):
       console: 'new' as const,
       workspaceId: '',
     }),
-    ...(nextEntry?.platform === 'deepgram' && { deepgramKeytermsEnabled: false }),
+    ...(provider === 'deepgram' && { deepgramKeytermsEnabled: false }),
     ...(nextEntry?.customEndpoint && { baseUrl: '', protocol: 'transcriptions' as const }),
   }
 }
 
-/** 启用项归一化：指向不存在的 id 时回落到第一条 */
+/** Normalize the active selection, falling back to the first eligible profile when needed. */
 export function resolveActiveAsrProfile(
   profiles: AsrProfile[],
   activeId: string,
 ): AsrProfile | null {
-  return profiles.find((p) => p.id === activeId) ?? profiles[0] ?? null
+  const eligible = profiles.filter(isAsrProfileEligibleForDictation)
+  return eligible.find((p) => p.id === activeId) ?? eligible[0] ?? null
+}
+
+export function isAsrProfileEligibleForDictation(profile: AsrProfile): boolean {
+  return findAsrProvider(profile.provider)?.liveOnly !== true
 }
 
 /**
@@ -686,7 +703,8 @@ export function sameAsrProfileConfiguration(left: AsrProfile, right: AsrProfile)
     && left.console === right.console
     && left.workspaceId === right.workspaceId
     && left.omniPrompt === right.omniPrompt
-    && (left.deepgramKeytermsEnabled === true) === (right.deepgramKeytermsEnabled === true)
+    && (left.provider !== 'deepgram' || left.deepgramKeytermsEnabled === true)
+      === (right.provider !== 'deepgram' || right.deepgramKeytermsEnabled === true)
 }
 
 export function asrProfileCheckShouldInvalidate(previous: AsrProfile, next: AsrProfile): boolean {

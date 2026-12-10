@@ -9,6 +9,7 @@ import SystemAudio, { buildTranslationOptions, defaultSubtitleTargetLanguage, Sy
 import type { SelectOption } from '@/components/ui/select'
 import type { PromptPreset } from '@/services/store'
 import { emptyAsrProfile, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import type { AiProfile } from '@/services/settings/aiProviderCatalog'
 
 const pageMocks = vi.hoisted(() => ({
@@ -22,6 +23,7 @@ const pageMocks = vi.hoisted(() => ({
   setSetting: vi.fn(),
   loadAsrProfiles: vi.fn(),
   loadAiProfiles: vi.fn(),
+  sourceLanguage: 'auto' as SpeechInputLanguage,
   selectProps: [] as Array<{
     labelledBy?: string
     value: string
@@ -90,7 +92,7 @@ vi.mock('@/services/systemAudio', async (importOriginal) => {
   return {
     ...actual,
     listSystemAudioDevices: vi.fn().mockResolvedValue([]),
-    getSystemAudioSourceLanguage: vi.fn().mockResolvedValue('auto'),
+    getSystemAudioSourceLanguage: vi.fn().mockImplementation(() => pageMocks.sourceLanguage),
     getSystemAudioMaxSegmentSeconds: vi.fn().mockResolvedValue(6),
     getSystemAudioDualSubtitles: vi.fn().mockResolvedValue(false),
   }
@@ -155,6 +157,7 @@ beforeEach(() => {
     activeId: 'deepgram-account',
   })
   pageMocks.loadAiProfiles.mockReset().mockResolvedValue({ profiles: [], activeId: '' })
+  pageMocks.sourceLanguage = 'auto'
   pageMocks.buttonProps.length = 0
   pageMocks.selectProps.length = 0
 })
@@ -879,6 +882,42 @@ describe('settings rows and dialogs', () => {
       .toBe(doubao.id)
     expect(markup).not.toContain('Live computer-audio recognition')
     expect(pageMocks.switchProps.some(({ label }) => label === 'Live computer-audio recognition')).toBe(false)
+  })
+
+  it('forces the live switch on and locked for a selected Flux profile', async () => {
+    const flux = { ...emptyAsrProfile('deepgram_flux'), id: 'flux-account', apiKey: 'flux-key' }
+    pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [flux], activeId: flux.id })
+
+    const { loaded } = await renderRows({
+      'systemAudio.asrProfileId': flux.id,
+      'systemAudio.liveRecognitionEnabled': false,
+    })
+    openSettingsDialog(CONFIGURE_CAPTIONS)
+    pageMocks.switchProps.length = 0
+    pageMocks.stateCursor = 0
+    const markup = page()
+
+    expect(pageMocks.switchProps.find(({ label }) => label === 'Live computer-audio recognition'))
+      .toMatchObject({ checked: true, disabled: true })
+    expect(markup).toMatch(/Deepgram Flux is for live subtitles only/i)
+    expect(loaded).toContain('live recognition')
+    expect(pageMocks.setSetting).not.toHaveBeenCalledWith('systemAudio.liveRecognitionEnabled', expect.anything())
+  })
+
+  it('shows the Flux source-language warning and disables Start for Ukrainian input', async () => {
+    pageMocks.sourceLanguage = 'uk'
+    const flux = { ...emptyAsrProfile('deepgram_flux'), id: 'flux-account', apiKey: 'flux-key' }
+    pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [flux], activeId: flux.id })
+
+    await renderRows({ 'systemAudio.asrProfileId': flux.id })
+    openSettingsDialog(CONFIGURE_CAPTIONS)
+    pageMocks.buttonProps.length = 0
+    pageMocks.stateCursor = 0
+    const markup = page()
+
+    expect(markup).toMatch(/Flux.*Russian|Flux.*мов/i)
+    expect(pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))?.disabled)
+      .toBe(true)
   })
 
   it('keeps the page provider pickers visible but locked during a session', async () => {

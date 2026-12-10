@@ -20,6 +20,7 @@ import {
   ASR_PROVIDERS,
   effectiveAsrCredentials,
   emptyAsrProfile,
+  isAsrProfileEligibleForDictation,
   parseAsrProfiles,
   resolveActiveAsrProfile,
   sameAsrProfileConfiguration,
@@ -213,10 +214,11 @@ async function loadAsrProfilesUnlocked(): Promise<AsrProfileState> {
     await setSetting(ASR_AUTO_CREATED_KEY, [...alreadyAuto, ...topUp.added])
   }
 
-  // 启用项：没有记录时沿用运行时那个 provider 对应的档案（升级前用的就是它）
-  if (!activeId && profiles.length > 0) {
+  // Active profile: when no ID is stored, preserve the runtime provider used before migration.
+  const eligibleProfiles = profiles.filter(isAsrProfileEligibleForDictation)
+  if (!activeId && eligibleProfiles.length > 0) {
     const legacyProvider = await getSetting<string>('cloudAsr.provider')
-    activeId = profiles.find((p) => p.provider === legacyProvider)?.id ?? profiles[0].id
+    activeId = eligibleProfiles.find((p) => p.provider === legacyProvider)?.id ?? eligibleProfiles[0].id
     needsWrite = true
   }
 

@@ -25,7 +25,7 @@ export interface BatchTestOptions<T, R, P = undefined> {
    * for resources that are expensive to prepare and safe to share (e.g. the
    * encoded test clip). The batch state is already visible while it runs.
    */
-  prepare?: () => Promise<P>
+  prepare?: (items: T[]) => Promise<P>
   runOne: (item: T, prepared: P) => Promise<R>
   /**
    * Receives the results in input order after every run has finished. Called
@@ -54,7 +54,7 @@ export function useBatchTest<T extends { id: string }, R, P = undefined>(
     setRunningIds(items.map((item) => item.id))
     let failed = false
     try {
-      const prepared = prepare ? await prepare() : (undefined as P)
+      const prepared = prepare ? await prepare(items) : (undefined as P)
       let done = 0
       const results = await Promise.all(items.map(async (item) => {
         const result = await runOne(item, prepared)

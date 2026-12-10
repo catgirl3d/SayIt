@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { buildAsrProviderConfig, CUSTOM_ASR_PROVIDER, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { isLiveOnlyAsrProvider } from '@/lib/asrModels'
+import { t } from '@/i18n'
 import { errorProtocolCode } from '@/lib/errorMessages'
 import type { SpeechInputLanguage } from '../speechInputLanguage'
 import { PCM_SAMPLE_RATE } from '../pcmFormat'
@@ -154,6 +156,9 @@ export interface CloudAsrInput {
  * run never surfaces a result or an error.
  */
 export async function transcribeWithAsrProfile(input: CloudAsrInput): Promise<CloudAsrResult | null> {
+  if (isLiveOnlyAsrProvider(input.profile.provider)) {
+    throw new Error(t('asr.err.liveOnlyBatch'))
+  }
   const hotwords = input.hotwords ?? []
   if (input.profile.provider === CUSTOM_ASR_PROVIDER) {
     return transcribeCustomAsr({

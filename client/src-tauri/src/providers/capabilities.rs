@@ -39,6 +39,7 @@ const CLOUD_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
     ),
     ("openai_compat", HotwordDelivery::Instruction, None),
     ("deepgram", HotwordDelivery::Vocabulary, Some(100)),
+    ("deepgram_flux", HotwordDelivery::ProtocolHasNoSlot, None),
 ];
 
 const UI_CAPABILITIES: &[(&str, HotwordDelivery, Option<usize>)] = &[
@@ -255,6 +256,11 @@ pub async fn test_asr_connection() {}
             );
         }
         assert_eq!(
+            hotword_capability("deepgram_flux").delivery,
+            HotwordDelivery::ProtocolHasNoSlot
+        );
+        assert_eq!(hotword_capability("deepgram_flux").client_cap, None);
+        assert_eq!(
             hotword_capability("server").delivery,
             HotwordDelivery::Context
         );
@@ -331,6 +337,7 @@ pub async fn test_asr_connection() {}
             ),
             ("elevenlabs", (HotwordDelivery::NotWiredUp, None)),
             ("deepgram", (HotwordDelivery::Vocabulary, Some(100))),
+            ("deepgram_flux", (HotwordDelivery::ProtocolHasNoSlot, None)),
             ("openai_compat", (HotwordDelivery::Instruction, None)),
             ("server", (HotwordDelivery::Context, None)),
         ]
