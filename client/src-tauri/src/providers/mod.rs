@@ -11,6 +11,7 @@ pub mod asr_doubao_realtime;
 pub mod asr_doubao_stream;
 pub mod asr_elevenlabs;
 pub mod asr_gemini;
+pub mod asr_gemini_live;
 pub mod asr_groq;
 pub mod asr_mimo;
 pub mod asr_openai_compat;
