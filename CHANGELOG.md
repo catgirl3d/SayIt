@@ -13,6 +13,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Speech Recognition and Models
 - ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
 
+#### Desktop Client
+- Gemini Live is now available as a live-caption recognition option that shows text as you speak.
+
 ### Changed
 #### Speech Recognition and Models
 - OpenRouter transcription now offers xAI Grok STT 2.0 (`x-ai/grok-stt-2.0`), NVIDIA Nemotron 3.5 Transcribe (`nvidia/nemotron-3.5-transcribe`), Qwen Audio 3.1 ASR Flash (`qwen/qwen-audio-3.1-asr-flash`), and Google Gemini 3.5 Transcribe (`google/gemini-3.5-transcribe`). SayIt no longer lists Qwen ASR Flash 2026-02-10 (`qwen/qwen3-asr-flash-2026-02-10`) or xAI Grok STT 1.0 (`x-ai/grok-stt-1.0`) because OpenRouter no longer offers them.
@@ -26,10 +29,6 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
-
-### Added
-#### Desktop Client
-- Gemini Live is now available as a live-caption recognition option that shows text as you speak.
 
 ## v0.4.1 — 2026-12-09
 

@@ -173,6 +173,35 @@ describe('history cloud ASR reprocessing', () => {
     expect(result.asrModel).toBe('whisper-1')
   })
 
+  it('stamps Gemini Live history reprocessing with the batch ASR model', async () => {
+    mocks.loadActiveAsrProfile.mockResolvedValue({
+      id: 'gemini-live-history-profile',
+      provider: 'gemini_live',
+      apiKey: 'gemini-history-key',
+      appId: '',
+      model: 'gemini-3.5-transcribe-live',
+      omniPrompt: '',
+    })
+    mocks.invoke.mockResolvedValue({ text: 'recognized again', elapsed_ms: 18 })
+
+    const result = await reprocessViaCloudApi(
+      new ArrayBuffer(32000),
+      ['SayIt'],
+      false,
+      undefined,
+      'uk',
+    )
+
+    expect(result).toMatchObject({
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    })
+    expect(result).not.toMatchObject({
+      asrEngine: 'gemini_live',
+      asrModel: 'gemini-3.5-transcribe-live',
+    })
+  })
+
   it('returns a Deepgram keyterm warning without changing the recognized result or AI outcome', async () => {
     const profile = Object.freeze({
       id: 'deepgram-history-profile',

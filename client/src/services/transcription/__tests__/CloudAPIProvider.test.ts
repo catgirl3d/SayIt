@@ -2296,10 +2296,28 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     })
     const commands = mocks.invoke.mock.calls.map(([command]) => command)
     expect(commands.indexOf('gemini_stream_close')).toBeLessThan(commands.indexOf('cloud_transcribe'))
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: 'buffered recovery',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
 
     provider.cancel()
     await Promise.resolve()
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1)
+  })
+
+  it('does not close Gemini when setup fails before the native open', async () => {
+    mocks.listen.mockRejectedValueOnce(new Error('partial subscription failed'))
+
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_open')).toHaveLength(0)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(0)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')).toHaveLength(1)
   })
 
   it.each([
@@ -2330,6 +2348,46 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     ))).toBe(false)
   })
 
+  it('stamps Gemini batch metadata on a captions-off one-shot result', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'streamingDisplayEnabled' ? false : getDefault(key, fallback)
+    ))
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: 'recognized',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+  })
+
+  it('stamps Gemini batch metadata on empty one-shot ASR results', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+      key === 'streamingDisplayEnabled' ? false : getDefault(key, fallback)
+    ))
+    mocks.invoke.mockImplementation(async (command: string) => (
+      command === 'cloud_transcribe' ? { text: '', elapsed_ms: 42 } : undefined
+    ))
+    const { provider, callbacks } = await prepareGeminiRun()
+    provider.sendAudio(new ArrayBuffer(16_000))
+    expect(provider.stop()).toBe(true)
+    await vi.waitFor(() => expect(callbacks.onDone).toHaveBeenCalled())
+
+    expect(callbacks.onASR).toHaveBeenCalledWith(expect.objectContaining({
+      text: '',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrText: '',
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
+  })
+
   it('falls back once with the full recording when stream finish fails', async () => {
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'gemini_stream_finish') throw new Error('live finish failed')
@@ -2351,6 +2409,10 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     })
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_finish')).toHaveLength(1)
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recovered text' }))
+    expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
+      asrEngine: 'gemini_transcribe',
+      asrModel: 'gemini-3.5-transcribe',
+    }))
     expect(callbacks.onError).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))
     const commands = mocks.invoke.mock.calls.map(([command]) => command)

@@ -5,6 +5,7 @@ import {
   isQwenOmniProvider,
 } from '@/lib/asrModels'
 import {
+  GEMINI_BATCH_MODEL,
   resolveAsrRequestMetadata,
 } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
@@ -322,6 +323,8 @@ export async function reprocessViaCloudApi(
   // Stamp the model this snapshot actually used; the metadata writer must not
   // consult the runtime provider setting, which can change during reprocessing.
   const { engine: requestEngine, model: requestModel } = resolveAsrRequestMetadata(profile)
+  const executedEngine = asrProvider === 'gemini_live' ? 'gemini_transcribe' : requestEngine
+  const executedModel = asrProvider === 'gemini_live' ? GEMINI_BATCH_MODEL : requestModel
 
   return {
     asrText,
@@ -334,7 +337,7 @@ export async function reprocessViaCloudApi(
     aiProvider: polish.aiProvider,
     aiModel: polish.aiModel,
     ...(asrWarning && { asrWarning }),
-    ...(requestModel && { asrEngine: requestEngine, asrModel: requestModel }),
+    ...(executedModel && { asrEngine: executedEngine, asrModel: executedModel }),
   }
 }
 

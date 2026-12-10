@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite;
 use tungstenite::client::IntoClientRequest;
@@ -14,6 +14,7 @@ use tungstenite::client::IntoClientRequest;
 const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_MODEL: &str = "gemini-3.5-transcribe";
 const SCOPE: &str = "gemini/asr";
+const TEST_SCOPE: &str = "gemini/asr-test";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const TRANSCRIBE_PROMPT: &str = "Transcribe this audio verbatim. Output only the transcript text with natural punctuation. Do not add explanations, prefixes, quotation marks, timestamps, or speaker labels. If the audio contains no intelligible speech, output nothing at all.";
 const HOTWORD_LIMIT: usize = 100;
@@ -22,12 +23,13 @@ const LIVE_WS_BASE: &str = "wss://generativelanguage.googleapis.com/ws/google.ai
 const LIVE_FRAME_BYTES: usize = 3200;
 const LIVE_MAX_SEND_PCM_BYTES: usize = 384_000;
 const LIVE_MAX_AUDIO_BYTES: usize = 19_200_000;
+const LIVE_SAMPLE_RATE: u32 = 16_000;
+const LIVE_PCM_MIME_TYPE: &str = "audio/pcm;rate=16000";
+const LIVE_SESSION_LIMIT_SECONDS: usize = LIVE_MAX_AUDIO_BYTES / (LIVE_SAMPLE_RATE as usize * 2);
 const LIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LIVE_SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const LIVE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const LIVE_FINISH_TIMEOUT: Duration = Duration::from_secs(15);
-const LIVE_POST_END_DRAIN_TIMEOUT: Duration = Duration::from_millis(750);
-const LIVE_ONESHOT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVE_STARTUP_CHECK_TIMEOUT: Duration = Duration::from_millis(100);
 const LIVE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_TASK_RETIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -56,11 +58,7 @@ fn live_model_resource(model: &str) -> String {
     }
 }
 
-fn build_live_setup(
-    config: &AsrProviderConfig,
-    hotwords: &[String],
-    manual_vad: bool,
-) -> serde_json::Value {
+fn build_live_setup(config: &AsrProviderConfig, hotwords: &[String]) -> serde_json::Value {
     let mut input_audio_transcription = serde_json::Map::new();
     input_audio_transcription.insert("mode".to_string(), serde_json::json!("VERBATIM"));
     if let Some(language) = resolve_language(config) {
@@ -75,21 +73,15 @@ fn build_live_setup(
         );
     }
 
-    let mut setup = serde_json::json!({
+    let setup = serde_json::json!({
         "model": live_model_resource(&resolve_live_model(config)),
         "generationConfig": { "responseModalities": ["TEXT"] },
         "inputAudioTranscription": input_audio_transcription,
-    });
-    if manual_vad {
-        setup["realtimeInputConfig"] = serde_json::json!({
+        "realtimeInputConfig": {
             "automaticActivityDetection": { "disabled": true }
-        });
-    }
+        },
+    });
     serde_json::json!({ "setup": setup })
-}
-
-fn build_live_stream_setup(config: &AsrProviderConfig, hotwords: &[String]) -> serde_json::Value {
-    build_live_setup(config, hotwords, true)
 }
 
 fn live_activity_start_payload() -> serde_json::Value {
@@ -100,39 +92,81 @@ fn live_activity_end_payload() -> serde_json::Value {
     serde_json::json!({ "realtimeInput": { "activityEnd": {} } })
 }
 
-fn live_request_url(api_key: &str) -> Result<reqwest::Url, String> {
-    let mut url = reqwest::Url::parse(LIVE_WS_BASE)
+fn live_request_url_at(base_url: &str, api_key: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(base_url)
         .map_err(|_| "Could not build the Gemini Live WebSocket URL".to_string())?;
     url.query_pairs_mut().append_pair("key", api_key.trim());
     Ok(url)
 }
 
-fn build_live_request(api_key: &str) -> Result<tungstenite::http::Request<()>, String> {
-    let url = live_request_url(api_key)?;
+fn build_live_request_at(
+    base_url: &str,
+    api_key: &str,
+) -> Result<tungstenite::http::Request<()>, String> {
+    let url = live_request_url_at(base_url, api_key)?;
     url.as_str()
         .into_client_request()
         .map_err(|_| "Could not build the Gemini Live WebSocket request".to_string())
 }
 
-fn redact_live_error(message: &str, api_key: &str) -> String {
-    let mut redacted = message.to_string();
-    let key = api_key.trim();
-    if !key.is_empty() {
-        if let Ok(url) = live_request_url(key) {
-            redacted = redacted.replace(url.as_str(), "[redacted-url]");
-            if let Some(query) = url.query() {
-                if let Some(encoded_key) = query.strip_prefix("key=") {
-                    redacted = redacted.replace(encoded_key, "[redacted]");
-                }
-            }
-        }
-        redacted = redacted.replace(key, "[redacted]");
-    }
-    redacted.replace(LIVE_WS_BASE, "[redacted-url]")
+fn build_live_request(api_key: &str) -> Result<tungstenite::http::Request<()>, String> {
+    build_live_request_at(LIVE_WS_BASE, api_key)
 }
 
-fn sanitize_live_server_error(_message: &str) -> String {
-    "Gemini Live server error".to_string()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveErrorCategory {
+    Credentials,
+    Model,
+    Quota,
+    Request,
+    Unavailable,
+    Generic,
+}
+
+fn live_error_message(category: LiveErrorCategory) -> String {
+    match category {
+        LiveErrorCategory::Credentials => "Gemini Live API key or permission error".to_string(),
+        LiveErrorCategory::Model => "Gemini Live model error".to_string(),
+        LiveErrorCategory::Quota => "Gemini Live quota exceeded".to_string(),
+        LiveErrorCategory::Request => "Gemini Live request was rejected".to_string(),
+        LiveErrorCategory::Unavailable => "Gemini Live service unavailable".to_string(),
+        LiveErrorCategory::Generic => "Gemini Live server error".to_string(),
+    }
+}
+
+fn classify_live_status(status: u16) -> LiveErrorCategory {
+    match status {
+        401 | 403 => LiveErrorCategory::Credentials,
+        404 => LiveErrorCategory::Model,
+        429 => LiveErrorCategory::Quota,
+        400..=499 => LiveErrorCategory::Request,
+        500..=599 => LiveErrorCategory::Unavailable,
+        _ => LiveErrorCategory::Generic,
+    }
+}
+
+fn classify_live_server_error(error: &serde_json::Value) -> LiveErrorCategory {
+    let code = error
+        .get("code")
+        .and_then(serde_json::Value::as_u64)
+        .map(|code| code as u16);
+    let status = error
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if let Some(code) = code {
+        if code != 0 {
+            return classify_live_status(code);
+        }
+    }
+    match status {
+        "UNAUTHENTICATED" | "PERMISSION_DENIED" => LiveErrorCategory::Credentials,
+        "NOT_FOUND" => LiveErrorCategory::Model,
+        "RESOURCE_EXHAUSTED" => LiveErrorCategory::Quota,
+        "INVALID_ARGUMENT" | "FAILED_PRECONDITION" => LiveErrorCategory::Request,
+        "UNAVAILABLE" | "DEADLINE_EXCEEDED" => LiveErrorCategory::Unavailable,
+        _ => LiveErrorCategory::Generic,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -142,8 +176,9 @@ enum LiveMessage {
         interim: Option<String>,
         final_text: Option<String>,
         turn_complete: bool,
+        generation_complete: bool,
     },
-    Error(String),
+    Error(LiveErrorCategory),
     Ignored,
     Malformed,
 }
@@ -156,12 +191,7 @@ fn parse_live_message(raw: &str) -> LiveMessage {
         return LiveMessage::SetupComplete;
     }
     if let Some(error) = data.get("error") {
-        let message = error
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("Gemini Live server error")
-            .to_string();
-        return LiveMessage::Error(message);
+        return LiveMessage::Error(classify_live_server_error(error));
     }
 
     let Some(content) = data.get("serverContent") else {
@@ -201,6 +231,16 @@ fn parse_live_message(raw: &str) -> LiveMessage {
         }
         None => false,
     };
+    let generation_complete = match content.get("generationComplete") {
+        Some(value) => {
+            recognized = true;
+            let Some(generation_complete) = value.as_bool() else {
+                return LiveMessage::Malformed;
+            };
+            generation_complete
+        }
+        None => false,
+    };
     if !recognized {
         LiveMessage::Ignored
     } else {
@@ -208,14 +248,15 @@ fn parse_live_message(raw: &str) -> LiveMessage {
             interim,
             final_text,
             turn_complete,
+            generation_complete,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LiveFailure {
-    Server(String),
-    Transport(String),
+    Server(LiveErrorCategory),
+    Transport(LiveErrorCategory),
     Closed,
     Malformed,
 }
@@ -224,18 +265,150 @@ enum LiveFailure {
 enum LiveFinishError {
     Failure(LiveFailure),
     UnconfirmedInterim,
+    NoTranscript,
     Timeout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LiveFinishPolicy {
+    completion_timeout: Duration,
+    quiet_window: Duration,
+    hard_cap: Duration,
+}
+
+impl LiveFinishPolicy {
+    fn default() -> Self {
+        Self {
+            completion_timeout: Duration::from_secs(10),
+            quiet_window: Duration::from_millis(500),
+            hard_cap: Duration::from_secs(2),
+        }
+    }
+}
+
+async fn wait_for_live_finish(
+    state: Arc<Mutex<LiveState>>,
+    notify: Arc<Notify>,
+    audio_bytes: usize,
+    outer_deadline: Instant,
+    policy: LiveFinishPolicy,
+) -> Result<String, LiveFinishError> {
+    let completion_deadline = {
+        let state = state.lock().await;
+        state
+            .end_sent_at
+            .unwrap_or_else(Instant::now)
+            .checked_add(policy.completion_timeout)
+            .unwrap_or(outer_deadline)
+            .min(outer_deadline)
+    };
+
+    loop {
+        let notified = notify.notified();
+        let now = Instant::now();
+        let decision = {
+            let state = state.lock().await;
+            if let Some(failure) = &state.failure {
+                Err(LiveFinishError::Failure(failure.clone()))
+            } else if audio_bytes == 0 {
+                Ok(Some(String::new()))
+            } else if now >= outer_deadline {
+                Err(LiveFinishError::Timeout)
+            } else if state.reader_closed_clean
+                && state.confirmed
+                && !state.committed.trim().is_empty()
+                && state.interim.trim().is_empty()
+            {
+                Ok(Some(state.committed.clone()))
+            } else if state.first_marker_at.is_none() {
+                if now >= completion_deadline {
+                    Err(LiveFinishError::Timeout)
+                } else {
+                    Ok(None)
+                }
+            } else {
+                let first_marker_at = state.first_marker_at.expect("marker checked above");
+                let quiet_base = state
+                    .last_transcription_at
+                    .map_or(first_marker_at, |last| last.max(first_marker_at));
+                let quiet_deadline = quiet_base + policy.quiet_window;
+                let hard_deadline = first_marker_at + policy.hard_cap;
+                if quiet_deadline <= hard_deadline && now >= quiet_deadline {
+                    if state.interim.trim().is_empty() {
+                        if state.committed.trim().is_empty() {
+                            Err(LiveFinishError::NoTranscript)
+                        } else {
+                            Ok(Some(state.committed.clone()))
+                        }
+                    } else if now >= hard_deadline {
+                        Err(LiveFinishError::UnconfirmedInterim)
+                    } else {
+                        Ok(None)
+                    }
+                } else if now >= hard_deadline {
+                    if state.interim.trim().is_empty() {
+                        Err(LiveFinishError::Timeout)
+                    } else {
+                        Err(LiveFinishError::UnconfirmedInterim)
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+        };
+        match decision {
+            Err(error) => return Err(error),
+            Ok(Some(text)) => return Ok(text),
+            Ok(None) => {}
+        }
+
+        let now = Instant::now();
+        let next_deadline = {
+            let state = state.lock().await;
+            if state.first_marker_at.is_none() {
+                completion_deadline
+            } else {
+                let first_marker_at = state.first_marker_at.expect("marker checked above");
+                let quiet_base = state
+                    .last_transcription_at
+                    .map_or(first_marker_at, |last| last.max(first_marker_at));
+                (quiet_base + policy.quiet_window)
+                    .min(first_marker_at + policy.hard_cap)
+                    .min(outer_deadline)
+            }
+        };
+        let wait_for = next_deadline.saturating_duration_since(now);
+        if wait_for.is_zero() {
+            continue;
+        }
+        tokio::select! {
+            _ = notified => {},
+            _ = tokio::time::sleep(wait_for) => {},
+        }
+    }
+}
+
+fn batch_config_for_live(config: &AsrProviderConfig) -> AsrProviderConfig {
+    let mut batch = config.clone();
+    if let Some(extra) = batch.extra.as_object_mut() {
+        extra.remove("model");
+    }
+    batch
 }
 
 struct LiveState {
     committed: String,
     interim: String,
     separator: String,
-    end_sent: bool,
+    ending: bool,
+    end_signal_sent: bool,
+    completion_marker_during_end: Option<Instant>,
     confirmed: bool,
-    confirmed_at: Option<Instant>,
-    finalized_since_end: bool,
-    interim_seen_since_end: bool,
+    first_marker_at: Option<Instant>,
+    last_transcription_at: Option<Instant>,
+    end_sent_at: Option<Instant>,
+    reader_closed_during_end: bool,
+    reader_closed_clean: bool,
     failure: Option<LiveFailure>,
 }
 
@@ -245,11 +418,15 @@ impl LiveState {
             committed: String::new(),
             interim: String::new(),
             separator: separator.to_string(),
-            end_sent: false,
+            ending: false,
+            end_signal_sent: false,
+            completion_marker_during_end: None,
             confirmed: false,
-            confirmed_at: None,
-            finalized_since_end: false,
-            interim_seen_since_end: false,
+            first_marker_at: None,
+            last_transcription_at: None,
+            end_sent_at: None,
+            reader_closed_during_end: false,
+            reader_closed_clean: false,
             failure: None,
         }
     }
@@ -264,23 +441,39 @@ impl LiveState {
         }
     }
 
-    fn mark_end_sent(&mut self) {
-        self.end_sent = true;
-        self.interim_seen_since_end = false;
+    fn mark_ending(&mut self) {
+        self.ending = true;
+        self.end_signal_sent = false;
+        self.completion_marker_during_end = None;
     }
 
-    fn apply_message(&mut self, message: LiveMessage, _api_key: &str) -> Option<String> {
+    fn mark_end_sent(&mut self) {
+        self.ending = false;
+        self.end_signal_sent = true;
+        self.end_sent_at = Some(Instant::now());
+        if let Some(marker_at) = self.completion_marker_during_end.take() {
+            self.confirmed = true;
+            self.first_marker_at.get_or_insert(marker_at);
+        }
+        if self.reader_closed_during_end {
+            self.resolve_reader_closed();
+        }
+    }
+
+    fn apply_message(&mut self, message: LiveMessage) -> Option<String> {
         match message {
             LiveMessage::SetupComplete | LiveMessage::Ignored => None,
             LiveMessage::Content {
                 interim,
                 final_text,
                 turn_complete,
+                generation_complete,
             } => {
+                let transcribed_at = Instant::now();
+                if interim.is_some() || final_text.is_some() {
+                    self.last_transcription_at = Some(transcribed_at);
+                }
                 if let Some(final_text) = final_text {
-                    if self.end_sent {
-                        self.finalized_since_end = true;
-                    }
                     self.interim.clear();
                     let final_text = final_text.trim();
                     if !final_text.is_empty() {
@@ -291,21 +484,21 @@ impl LiveState {
                     }
                 }
                 if let Some(interim) = interim {
-                    if self.end_sent && !interim.trim().is_empty() {
-                        self.interim_seen_since_end = true;
-                    }
                     self.interim = interim;
                 }
-                if turn_complete {
-                    if self.end_sent {
+                if turn_complete || generation_complete {
+                    if self.end_signal_sent {
                         self.confirmed = true;
-                        self.confirmed_at = Some(Instant::now());
+                        self.first_marker_at.get_or_insert(transcribed_at);
+                    } else if self.ending {
+                        self.completion_marker_during_end
+                            .get_or_insert(transcribed_at);
                     }
                 }
                 Some(self.display())
             }
-            LiveMessage::Error(message) => {
-                self.failure = Some(LiveFailure::Server(sanitize_live_server_error(&message)));
+            LiveMessage::Error(category) => {
+                self.failure = Some(LiveFailure::Server(category));
                 None
             }
             LiveMessage::Malformed => {
@@ -315,60 +508,27 @@ impl LiveState {
         }
     }
 
-    fn finish(&self, timed_out: bool) -> Result<Option<String>, LiveFinishError> {
-        self.finish_after_end(timed_out, false)
+    fn mark_reader_closed(&mut self) {
+        if self.ending {
+            self.reader_closed_during_end = true;
+            return;
+        }
+        self.resolve_reader_closed();
     }
 
-    fn finish_after_end(
-        &self,
-        timed_out: bool,
-        allow_late_final: bool,
-    ) -> Result<Option<String>, LiveFinishError> {
-        if let Some(failure) = &self.failure {
-            return Err(LiveFinishError::Failure(failure.clone()));
+    fn resolve_reader_closed(&mut self) {
+        if self.confirmed && !self.committed.trim().is_empty() && self.interim.trim().is_empty() {
+            self.reader_closed_clean = true;
+        } else if self.failure.is_none() {
+            self.failure = Some(LiveFailure::Closed);
         }
-        if self.confirmed {
-            return Ok(Some(self.committed.clone()));
-        }
-        if allow_late_final && self.finalized_since_end && self.interim.is_empty() {
-            return Ok(Some(self.committed.clone()));
-        }
-        if timed_out {
-            if !self.interim.is_empty() {
-                return Err(LiveFinishError::UnconfirmedInterim);
-            }
-            return Ok(Some(self.committed.clone()));
-        }
-        Ok(None)
     }
 
-    fn finish_before(&self, deadline: Instant) -> Result<Option<String>, LiveFinishError> {
-        if let Some(failure) = &self.failure {
-            return Err(LiveFinishError::Failure(failure.clone()));
+    fn mark_reader_failure(&mut self, failure: LiveFailure) {
+        if self.failure.is_none() {
+            self.failure = Some(failure);
         }
-        if self
-            .confirmed_at
-            .is_some_and(|confirmed_at| confirmed_at <= deadline)
-        {
-            return Ok(Some(self.committed.clone()));
-        }
-        Err(LiveFinishError::Timeout)
     }
-}
-
-fn live_finish_timeout(interim_empty: bool) -> Duration {
-    if interim_empty {
-        LIVE_POST_END_DRAIN_TIMEOUT
-    } else {
-        LIVE_FINISH_TIMEOUT
-    }
-}
-
-fn preserve_live_recognition_result(
-    recognition: Result<String, String>,
-    _cleanup: Result<(), String>,
-) -> Result<String, String> {
-    recognition
 }
 
 fn record_live_end_signal_result(
@@ -398,37 +558,23 @@ async fn apply_live_end_write_result(
     }
 }
 
-fn live_drain_is_strict_after_interim(_interim_seen_since_end: bool) -> bool {
-    _interim_seen_since_end
-}
-
 fn live_end_write_failure_message(state: &mut LiveState, write_error: String) -> String {
     if let Some(failure) = &state.failure {
         return live_finish_error_message(LiveFinishError::Failure(failure.clone()));
     }
-    state.failure = Some(LiveFailure::Transport(
-        "Gemini Live audio end write failed".to_string(),
-    ));
+    state.failure = Some(LiveFailure::Transport(LiveErrorCategory::Unavailable));
     write_error
 }
 
 fn log_live_cleanup_failure(error: &str) {
-    diag::log(SCOPE, "cleanup_failed", &redact_live_error(error, ""));
+    diag::log(SCOPE, "cleanup_failed", error);
 }
 
 fn validate_live_sample_rate(sample_rate: u32) -> Result<(), String> {
-    if sample_rate == 16_000 {
+    if sample_rate == LIVE_SAMPLE_RATE {
         Ok(())
     } else {
         Err("Gemini Live requires 16 kHz audio".to_string())
-    }
-}
-
-fn validate_live_audio_length(pcm_bytes: usize) -> Result<(), String> {
-    if pcm_bytes <= LIVE_MAX_AUDIO_BYTES {
-        Ok(())
-    } else {
-        Err("Gemini Live audio cannot exceed 600 seconds".to_string())
     }
 }
 
@@ -441,7 +587,10 @@ fn validate_live_session_audio_length(
     {
         Ok(())
     } else {
-        Err("Gemini Live audio cannot exceed 600 seconds".to_string())
+        Err(format!(
+            "Gemini Live audio cannot exceed {} seconds",
+            LIVE_SESSION_LIMIT_SECONDS
+        ))
     }
 }
 
@@ -464,87 +613,12 @@ fn build_live_audio_messages(pcm: &[u8]) -> Vec<serde_json::Value> {
                 "realtimeInput": {
                     "audio": {
                         "data": base64::engine::general_purpose::STANDARD.encode(frame),
-                        "mimeType": "audio/pcm;rate=16000"
+                        "mimeType": LIVE_PCM_MIME_TYPE
                     }
                 }
             })
         })
         .collect()
-}
-
-async fn transcribe_live(
-    audio_pcm_b64: &str,
-    sample_rate: u32,
-    config: &AsrProviderConfig,
-    hotwords: &[String],
-    request_timeout: Option<Duration>,
-) -> Result<AsrResult, String> {
-    validate_live_api_key(&config.api_key)
-        .map_err(|message| diag::fail_code(SCOPE, "credentials", "provider_bad_key", message))?;
-    validate_live_sample_rate(sample_rate)
-        .map_err(|message| diag::fail(SCOPE, "sample_rate", message))?;
-
-    use base64::Engine;
-    let pcm = base64::engine::general_purpose::STANDARD
-        .decode(audio_pcm_b64)
-        .map_err(|error| {
-            diag::fail(
-                SCOPE,
-                "decode_b64",
-                format!("Failed to decode Gemini Live audio: {}", error),
-            )
-        })?;
-    if pcm.is_empty() {
-        diag::empty_result(
-            SCOPE,
-            "Gemini Live input audio was empty; provider request was skipped",
-        );
-        return Ok(AsrResult {
-            text: String::new(),
-            elapsed_ms: 0,
-        });
-    }
-    if pcm.len() % 2 != 0 {
-        return Err(diag::fail(
-            SCOPE,
-            "audio_alignment",
-            "Gemini Live PCM audio must contain complete 16-bit samples".to_string(),
-        ));
-    }
-    validate_live_audio_length(pcm.len())
-        .map_err(|message| diag::fail(SCOPE, "audio_length", message))?;
-
-    let model = resolve_live_model(config);
-    let audio_seconds = pcm.len() as f64 / 32_000.0;
-    let normalized_hotwords = normalize_hotwords(hotwords);
-    diag::log(
-        SCOPE,
-        "live_start",
-        &format!(
-            "model={} audio_sec={:.1} hotwords={}",
-            model,
-            audio_seconds,
-            normalized_hotwords.len()
-        ),
-    );
-
-    let start = Instant::now();
-    let request_deadline = Instant::now() + request_timeout.unwrap_or(LIVE_REQUEST_TIMEOUT);
-    let text = live_oneshot_exchange(&pcm, config, &normalized_hotwords, request_deadline)
-        .await
-        .map_err(|message| diag::fail(SCOPE, "live_exchange", message))?;
-    let elapsed_ms = start.elapsed().as_millis() as u64;
-    diag::log(
-        SCOPE,
-        "live_complete",
-        &format!(
-            "model={} audio_sec={:.1} hotwords={}",
-            model,
-            audio_seconds,
-            normalized_hotwords.len()
-        ),
-    );
-    Ok(AsrResult { text, elapsed_ms })
 }
 
 #[cfg(test)]
@@ -617,6 +691,7 @@ struct LiveSession {
     state: Arc<Mutex<LiveState>>,
     active: Arc<AtomicBool>,
     sent_pcm_bytes: usize,
+    notify: Arc<Notify>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -649,18 +724,24 @@ static LIVE_LIFECYCLE: once_cell::sync::Lazy<Mutex<()>> =
 static LIVE_SESSION: once_cell::sync::Lazy<Mutex<Option<LiveSession>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
 
-async fn connect_live_socket(api_key: &str) -> Result<LiveWsStream, String> {
-    let request = build_live_request(api_key)?;
+async fn connect_live_socket_at(base_url: &str, api_key: &str) -> Result<LiveWsStream, String> {
+    let request = build_live_request_at(base_url, api_key)?;
     tokio_tungstenite::connect_async(request)
         .await
         .map(|(stream, _)| stream)
-        .map_err(|_| {
-            diag::fail(
-                SCOPE,
-                "connect",
-                "Failed to connect to Gemini Live".to_string(),
-            )
+        .map_err(|error| {
+            let category = match &error {
+                tungstenite::Error::Http(response) => {
+                    classify_live_status(response.status().as_u16())
+                }
+                _ => LiveErrorCategory::Unavailable,
+            };
+            diag::fail(SCOPE, "connect", live_error_message(category))
         })
+}
+
+async fn connect_live_socket(api_key: &str) -> Result<LiveWsStream, String> {
+    connect_live_socket_at(LIVE_WS_BASE, api_key).await
 }
 
 fn message_text(message: tungstenite::Message) -> Result<Option<String>, LiveFailure> {
@@ -679,44 +760,67 @@ async fn configure_live_socket(
     ws: &mut LiveWsStream,
     config: &AsrProviderConfig,
     hotwords: &[String],
-    manual_vad: bool,
 ) -> Result<(), String> {
-    let setup_body = if manual_vad {
-        build_live_stream_setup(config, hotwords)
-    } else {
-        build_live_setup(config, hotwords, false)
-    };
-    let setup = serde_json::to_string(&setup_body)
-        .map_err(|_| "Could not encode the Gemini Live setup message".to_string())?;
+    let setup_body = build_live_setup(config, hotwords);
+    let setup = serde_json::to_string(&setup_body).map_err(|_| {
+        diag::fail(
+            SCOPE,
+            "setup",
+            "Could not encode the Gemini Live setup message".to_string(),
+        )
+    })?;
     tokio::time::timeout(
         LIVE_WRITE_TIMEOUT,
         ws.send(tungstenite::Message::Text(setup.into())),
     )
     .await
-    .map_err(|_| "Timed out sending the Gemini Live setup message".to_string())?
-    .map_err(|_| "Failed to send the Gemini Live setup message".to_string())?;
+    .map_err(|_| {
+        diag::fail(
+            SCOPE,
+            "setup",
+            "Timed out sending the Gemini Live setup message".to_string(),
+        )
+    })?
+    .map_err(|_| {
+        diag::fail(
+            SCOPE,
+            "setup",
+            "Failed to send the Gemini Live setup message".to_string(),
+        )
+    })?;
 
     while let Some(message) = ws.next().await {
-        let message = message
-            .map_err(|_| "Gemini Live failed while waiting for setup confirmation".to_string())?;
-        let Some(raw) = message_text(message).map_err(|failure| match failure {
-            LiveFailure::Closed => "Gemini Live closed before setup confirmation".to_string(),
-            LiveFailure::Malformed => "Gemini Live returned malformed setup data".to_string(),
-            LiveFailure::Server(_) | LiveFailure::Transport(_) => {
-                "Gemini Live failed while waiting for setup confirmation".to_string()
-            }
+        let message = message.map_err(|_| {
+            diag::fail(
+                SCOPE,
+                "setup",
+                "Gemini Live failed while waiting for setup confirmation".to_string(),
+            )
+        })?;
+        let Some(raw) = message_text(message).map_err(|failure| {
+            diag::fail(
+                SCOPE,
+                "setup",
+                match failure {
+                    LiveFailure::Closed => {
+                        "Gemini Live closed before setup confirmation".to_string()
+                    }
+                    LiveFailure::Malformed => {
+                        "Gemini Live returned malformed setup data".to_string()
+                    }
+                    LiveFailure::Server(_) | LiveFailure::Transport(_) => {
+                        "Gemini Live failed while waiting for setup confirmation".to_string()
+                    }
+                },
+            )
         })?
         else {
             continue;
         };
         match parse_live_message(&raw) {
             LiveMessage::SetupComplete => return Ok(()),
-            LiveMessage::Error(message) => {
-                return Err(diag::fail(
-                    SCOPE,
-                    "setup",
-                    sanitize_live_server_error(&message),
-                ));
+            LiveMessage::Error(category) => {
+                return Err(diag::fail(SCOPE, "setup", live_error_message(category)));
             }
             LiveMessage::Malformed => {
                 return Err(diag::fail(
@@ -728,7 +832,11 @@ async fn configure_live_socket(
             LiveMessage::Content { .. } | LiveMessage::Ignored => {}
         }
     }
-    Err("Gemini Live closed before setup confirmation".to_string())
+    Err(diag::fail(
+        SCOPE,
+        "setup",
+        "Gemini Live closed before setup confirmation".to_string(),
+    ))
 }
 
 async fn send_live_payload(
@@ -749,66 +857,58 @@ async fn send_live_payload(
     Ok(())
 }
 
-fn live_request_timeout_error() -> String {
-    "Gemini Live transcription timed out".to_string()
-}
-
 fn remaining_live_time(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
-async fn send_live_payload_until(
-    sink: &Arc<Mutex<LiveWsSink>>,
-    payload: serde_json::Value,
-    stage: &str,
-    deadline: Instant,
-) -> Result<(), String> {
-    tokio::time::timeout(
-        remaining_live_time(deadline),
-        send_live_payload(sink, payload, stage),
-    )
-    .await
-    .map_err(|_| live_request_timeout_error())??;
-    Ok(())
+fn notify_live_progress(notify: &Notify) {
+    notify.notify_one();
 }
 
 async fn run_live_reader(
     mut stream: SplitStream<LiveWsStream>,
     state: Arc<Mutex<LiveState>>,
-    api_key: String,
     app: Option<AppHandle>,
     active: Arc<AtomicBool>,
+    notify: Arc<Notify>,
 ) {
+    let mut clean_close = false;
     while let Some(message) = stream.next().await {
         let parsed = match message {
             Ok(message) => match message_text(message) {
                 Ok(Some(raw)) => parse_live_message(&raw),
                 Ok(None) => continue,
                 Err(failure) => {
-                    let mut state = state.lock().await;
                     if active.load(Ordering::SeqCst) {
-                        state.failure = Some(failure);
+                        if matches!(failure, LiveFailure::Closed) {
+                            clean_close = true;
+                        } else {
+                            state.lock().await.mark_reader_failure(failure);
+                        }
+                        notify_live_progress(&notify);
                     }
                     break;
                 }
             },
             Err(_) => {
-                let mut state = state.lock().await;
                 if active.load(Ordering::SeqCst) {
-                    state.failure = Some(LiveFailure::Transport(
-                        "Gemini Live WebSocket reader failed".to_string(),
-                    ));
+                    state
+                        .lock()
+                        .await
+                        .mark_reader_failure(LiveFailure::Transport(
+                            LiveErrorCategory::Unavailable,
+                        ));
+                    notify_live_progress(&notify);
                 }
                 break;
             }
         };
 
-        let (display, should_stop) = {
+        let display = {
             let mut state = state.lock().await;
-            let display = state.apply_message(parsed, &api_key);
-            let should_stop = state.failure.is_some() || state.confirmed;
-            (display, should_stop)
+            state.apply_message(parsed)
         };
+        notify_live_progress(&notify);
         if let (Some(app), Some(display)) = (&app, display) {
             if active.load(Ordering::SeqCst) {
                 let _ = app.emit(
@@ -817,7 +917,7 @@ async fn run_live_reader(
                 );
             }
         }
-        if should_stop {
+        if state.lock().await.failure.is_some() {
             active.store(false, Ordering::SeqCst);
             break;
         }
@@ -825,10 +925,13 @@ async fn run_live_reader(
 
     if active.swap(false, Ordering::SeqCst) {
         let mut state = state.lock().await;
-        if state.failure.is_none() && !state.confirmed {
-            state.failure = Some(LiveFailure::Closed);
+        if clean_close {
+            state.mark_reader_closed();
+        } else {
+            state.mark_reader_failure(LiveFailure::Closed);
         }
     }
+    notify_live_progress(&notify);
 }
 
 fn live_finish_error_message(error: LiveFinishError) -> String {
@@ -837,10 +940,11 @@ fn live_finish_error_message(error: LiveFinishError) -> String {
             "Gemini Live ended with an unconfirmed interim transcript; retry the full recording"
                 .to_string()
         }
-        LiveFinishError::Failure(LiveFailure::Server(message)) => message,
-        LiveFinishError::Failure(LiveFailure::Transport(_)) => {
-            "Gemini Live transport failed before turn completion".to_string()
+        LiveFinishError::NoTranscript => {
+            "Gemini Live returned no transcript; retry with buffered transcription".to_string()
         }
+        LiveFinishError::Failure(LiveFailure::Server(category)) => live_error_message(category),
+        LiveFinishError::Failure(LiveFailure::Transport(category)) => live_error_message(category),
         LiveFinishError::Failure(LiveFailure::Closed) => {
             "Gemini Live closed before turn completion".to_string()
         }
@@ -849,6 +953,13 @@ fn live_finish_error_message(error: LiveFinishError) -> String {
         }
         LiveFinishError::Timeout => "Gemini Live transcription timed out".to_string(),
     }
+}
+
+fn live_startup_failure(state: &LiveState, active: bool) -> Option<LiveFailure> {
+    state
+        .failure
+        .clone()
+        .or_else(|| (!active).then_some(LiveFailure::Closed))
 }
 
 async fn retire_live_parts(
@@ -898,130 +1009,10 @@ async fn retire_live_session() -> Result<(), String> {
     retire_live_parts(session.sink, session.active, &mut reader, None).await
 }
 
-async fn live_oneshot_exchange(
-    pcm: &[u8],
-    config: &AsrProviderConfig,
-    hotwords: &[String],
-    request_deadline: Instant,
-) -> Result<String, String> {
-    let mut ws = tokio::time::timeout(
-        remaining_live_time(request_deadline),
-        connect_live_socket(&config.api_key),
-    )
-    .await
-    .map_err(|_| live_request_timeout_error())??;
-    let setup_result = tokio::time::timeout(
-        remaining_live_time(request_deadline),
-        configure_live_socket(&mut ws, config, hotwords, true),
-    )
-    .await;
-    match setup_result {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            let _ = tokio::time::timeout(
-                std::cmp::min(remaining_live_time(request_deadline), LIVE_CLOSE_TIMEOUT),
-                ws.close(None),
-            )
-            .await;
-            return Err(error);
-        }
-        Err(_) => {
-            let _ = tokio::time::timeout(
-                std::cmp::min(remaining_live_time(request_deadline), LIVE_CLOSE_TIMEOUT),
-                ws.close(None),
-            )
-            .await;
-            return Err(live_request_timeout_error());
-        }
-    }
-
-    let (sink, stream) = ws.split();
-    let sink = Arc::new(Mutex::new(sink));
-    let state = Arc::new(Mutex::new(LiveState::new(live_separator_for_language(
-        resolve_language(config).as_deref(),
-    ))));
-    let active = Arc::new(AtomicBool::new(true));
-    let reader = tokio::spawn(run_live_reader(
-        stream,
-        state.clone(),
-        config.api_key.trim().to_string(),
-        None,
-        active.clone(),
-    ));
-    let mut reader = LiveReaderGuard::new(reader);
-
-    let exchange = async {
-        send_live_payload_until(
-            &sink,
-            live_activity_start_payload(),
-            "activity start",
-            request_deadline,
-        )
-        .await?;
-        for audio in build_live_audio_messages(pcm) {
-            if let Some(failure) = state.lock().await.failure.clone() {
-                return Err(live_finish_error_message(LiveFinishError::Failure(failure)));
-            }
-            send_live_payload_until(&sink, audio, "audio", request_deadline).await?;
-        }
-        state.lock().await.mark_end_sent();
-        let end_result = send_live_payload_until(
-            &sink,
-            live_activity_end_payload(),
-            "activity end",
-            request_deadline,
-        )
-        .await;
-        record_live_end_signal_result(&mut *state.lock().await, end_result)?;
-        let end_sent_at = Instant::now();
-        let one_shot_deadline = end_sent_at + LIVE_ONESHOT_DRAIN_TIMEOUT;
-        let drain_deadline = std::cmp::min(request_deadline, one_shot_deadline);
-        let request_deadline_is_first = request_deadline <= one_shot_deadline;
-
-        loop {
-            let decision = {
-                let current = state.lock().await;
-                if Instant::now() >= drain_deadline {
-                    if request_deadline_is_first {
-                        current
-                            .finish_before(request_deadline)
-                            .map(|text| Some(text.unwrap_or_default()))
-                            .map_err(live_finish_error_message)
-                    } else {
-                        current
-                            .finish(true)
-                            .map(|text| Some(text.unwrap_or_default()))
-                            .map_err(live_finish_error_message)
-                    }
-                } else {
-                    current.finish(false).map_err(live_finish_error_message)
-                }
-            };
-            match decision {
-                Ok(Some(text)) => return Ok(text),
-                Ok(None) => {
-                    let sleep_for = std::cmp::min(
-                        Duration::from_millis(20),
-                        remaining_live_time(drain_deadline),
-                    );
-                    tokio::time::sleep(sleep_for).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    .await;
-    let cleanup = retire_live_parts(sink, active, &mut reader, Some(request_deadline)).await;
-    if let Err(error) = &cleanup {
-        log_live_cleanup_failure(error);
-    }
-    preserve_live_recognition_result(exchange, cleanup)
-}
-
 async fn test_live_connection(config: &AsrProviderConfig) -> TestResult {
     if config.api_key.trim().is_empty() {
         return super::connection::missing_api_key(
-            SCOPE,
+            TEST_SCOPE,
             "Gemini Live ASR",
             format!("Model: {}", resolve_live_model(config)),
         );
@@ -1030,15 +1021,35 @@ async fn test_live_connection(config: &AsrProviderConfig) -> TestResult {
     let start = Instant::now();
     let result = tokio::time::timeout(super::connection::TEST_TIMEOUT, async {
         let mut ws = connect_live_socket(&config.api_key).await?;
-        configure_live_socket(&mut ws, config, &[], true).await?;
+        configure_live_socket(&mut ws, config, &[]).await?;
         tokio::time::timeout(LIVE_CLOSE_TIMEOUT, ws.close(None))
             .await
-            .map_err(|_| "Timed out closing the Gemini Live connection".to_string())?
-            .map_err(|_| "Failed to close the Gemini Live connection".to_string())?;
+            .map_err(|_| {
+                diag::fail(
+                    TEST_SCOPE,
+                    "close",
+                    "Timed out closing the Gemini Live connection".to_string(),
+                )
+            })
+            .and_then(|result| {
+                result.map_err(|_| {
+                    diag::fail(
+                        TEST_SCOPE,
+                        "close",
+                        "Failed to close the Gemini Live connection".to_string(),
+                    )
+                })
+            })?;
         Ok::<(), String>(())
     })
     .await
-    .map_err(|_| "Timed out connecting to Gemini Live".to_string())
+    .map_err(|_| {
+        diag::fail(
+            TEST_SCOPE,
+            "probe",
+            "Timed out connecting to Gemini Live".to_string(),
+        )
+    })
     .and_then(|result| result);
     let elapsed_ms = start.elapsed().as_millis() as u64;
     match result {
@@ -1047,14 +1058,14 @@ async fn test_live_connection(config: &AsrProviderConfig) -> TestResult {
             ok: false,
             message,
             elapsed_ms,
-            detail: String::new(),
+            detail: format!("Model: {}", model),
         },
     }
 }
 
-#[tauri::command]
-pub async fn gemini_stream_open(
-    app: AppHandle,
+async fn stream_open_core(
+    base_url: &str,
+    app: Option<AppHandle>,
     config: AsrProviderConfig,
     sample_rate: u32,
     hotwords: Option<Vec<String>>,
@@ -1068,18 +1079,21 @@ pub async fn gemini_stream_open(
     retire_live_session().await?;
 
     let hotwords = normalize_hotwords(hotwords.as_deref().unwrap_or(&[]));
-    let mut ws = tokio::time::timeout(LIVE_CONNECT_TIMEOUT, connect_live_socket(&config.api_key))
-        .await
-        .map_err(|_| {
-            diag::fail(
-                SCOPE,
-                "connect_timeout",
-                "Timed out connecting to Gemini Live".to_string(),
-            )
-        })??;
+    let mut ws = tokio::time::timeout(
+        LIVE_CONNECT_TIMEOUT,
+        connect_live_socket_at(base_url, &config.api_key),
+    )
+    .await
+    .map_err(|_| {
+        diag::fail(
+            SCOPE,
+            "connect_timeout",
+            "Timed out connecting to Gemini Live".to_string(),
+        )
+    })??;
     let setup_result = tokio::time::timeout(
         LIVE_SETUP_TIMEOUT,
-        configure_live_socket(&mut ws, &config, &hotwords, true),
+        configure_live_socket(&mut ws, &config, &hotwords),
     )
     .await;
     match setup_result {
@@ -1104,36 +1118,67 @@ pub async fn gemini_stream_open(
         resolve_language(&config).as_deref(),
     ))));
     let active = Arc::new(AtomicBool::new(true));
+    let notify = Arc::new(Notify::new());
     let reader = tokio::spawn(run_live_reader(
         stream,
         state.clone(),
-        config.api_key.trim().to_string(),
-        Some(app),
+        app,
         active.clone(),
+        notify.clone(),
     ));
     let mut reader = LiveReaderGuard::new(reader);
-    let session_sink = sink.clone();
-    let mut current = LIVE_SESSION.lock().await;
-    *current = Some(LiveSession {
-        sink,
-        state,
-        active,
-        sent_pcm_bytes: 0,
-        reader: reader.take(),
-    });
-    drop(current);
-    if let Err(error) = send_live_payload(
-        &session_sink,
-        live_activity_start_payload(),
-        "activity start",
-    )
-    .await
+    let startup_notification = notify.notified();
+    if let Err(error) =
+        send_live_payload(&sink, live_activity_start_payload(), "activity start").await
     {
-        let cleanup = retire_live_session().await;
+        active.store(false, Ordering::SeqCst);
+        let cleanup = retire_live_parts(sink, active, &mut reader, None).await;
         if let Err(cleanup_error) = cleanup {
             log_live_cleanup_failure(&cleanup_error);
         }
         return Err(diag::fail(SCOPE, "activity_start", error));
+    }
+    let _ = tokio::time::timeout(LIVE_STARTUP_CHECK_TIMEOUT, startup_notification).await;
+    let startup_failure = {
+        let current = state.lock().await;
+        live_startup_failure(&current, active.load(Ordering::SeqCst))
+    };
+    if let Some(failure) = startup_failure {
+        active.store(false, Ordering::SeqCst);
+        let cleanup = retire_live_parts(sink, active, &mut reader, None).await;
+        if let Err(cleanup_error) = cleanup {
+            log_live_cleanup_failure(&cleanup_error);
+        }
+        return Err(diag::fail(
+            SCOPE,
+            "activity_start",
+            live_finish_error_message(LiveFinishError::Failure(failure)),
+        ));
+    }
+    *LIVE_SESSION.lock().await = Some(LiveSession {
+        sink,
+        state,
+        active,
+        sent_pcm_bytes: 0,
+        notify,
+        reader: reader.take(),
+    });
+    let registered_failure = {
+        let current = LIVE_SESSION.lock().await;
+        let session = current.as_ref().expect("live session was just stored");
+        let state = session.state.lock().await;
+        live_startup_failure(&state, session.active.load(Ordering::SeqCst))
+    };
+    if let Some(failure) = registered_failure {
+        let cleanup = retire_live_session().await;
+        if let Err(cleanup_error) = cleanup {
+            log_live_cleanup_failure(&cleanup_error);
+        }
+        return Err(diag::fail(
+            SCOPE,
+            "activity_start",
+            live_finish_error_message(LiveFinishError::Failure(failure)),
+        ));
     }
     diag::log(
         SCOPE,
@@ -1147,13 +1192,15 @@ pub async fn gemini_stream_open(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn gemini_stream_send(pcm_b64: String) -> Result<(), String> {
+async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
     if pcm_b64.len() > LIVE_MAX_SEND_BASE64_BYTES {
         return Err(diag::fail(
             SCOPE,
             "audio_chunk_too_large",
-            "Gemini Live audio chunk exceeds 384000 PCM bytes".to_string(),
+            format!(
+                "Gemini Live audio chunk exceeds {} PCM bytes",
+                LIVE_MAX_SEND_PCM_BYTES
+            ),
         ));
     }
     use base64::Engine;
@@ -1170,7 +1217,10 @@ pub async fn gemini_stream_send(pcm_b64: String) -> Result<(), String> {
         return Err(diag::fail(
             SCOPE,
             "audio_chunk_too_large",
-            "Gemini Live audio chunk exceeds 384000 PCM bytes".to_string(),
+            format!(
+                "Gemini Live audio chunk exceeds {} PCM bytes",
+                LIVE_MAX_SEND_PCM_BYTES
+            ),
         ));
     }
     if pcm.len() % 2 != 0 {
@@ -1188,48 +1238,60 @@ pub async fn gemini_stream_send(pcm_b64: String) -> Result<(), String> {
             "Another Gemini Live operation is still in progress".to_string(),
         )
     })?;
-    let mut current = LIVE_SESSION.lock().await;
-    let session = current.as_ref().ok_or_else(|| {
-        diag::fail(
-            SCOPE,
-            "send_without_session",
-            "Gemini Live session is not open".to_string(),
+    let (sink, state, active, sent_pcm_bytes) = {
+        let current = LIVE_SESSION.lock().await;
+        let session = current.as_ref().ok_or_else(|| {
+            diag::fail(
+                SCOPE,
+                "send_without_session",
+                "Gemini Live session is not open".to_string(),
+            )
+        })?;
+        (
+            session.sink.clone(),
+            session.state.clone(),
+            session.active.clone(),
+            session.sent_pcm_bytes,
         )
-    })?;
-    if !session.active.load(Ordering::SeqCst) {
+    };
+    if !active.load(Ordering::SeqCst) {
         return Err(diag::fail(
             SCOPE,
             "send_without_session",
             "Gemini Live session is not open".to_string(),
         ));
     }
-    if let Some(failure) = session.state.lock().await.failure.clone() {
+    if let Some(failure) = state.lock().await.failure.clone() {
         return Err(diag::fail(
             SCOPE,
             "send_without_session",
             live_finish_error_message(LiveFinishError::Failure(failure)),
         ));
     }
-    validate_live_session_audio_length(session.sent_pcm_bytes, pcm.len())
+    validate_live_session_audio_length(sent_pcm_bytes, pcm.len())
         .map_err(|message| diag::fail(SCOPE, "audio_length", message))?;
     for payload in build_live_audio_messages(&pcm) {
-        if let Err(error) = send_live_payload(&session.sink, payload, "audio").await {
-            session.active.store(false, Ordering::SeqCst);
-            session.state.lock().await.failure = Some(LiveFailure::Transport(
-                "Gemini Live audio write failed".to_string(),
-            ));
+        if let Err(error) = send_live_payload(&sink, payload, "audio").await {
+            active.store(false, Ordering::SeqCst);
+            state
+                .lock()
+                .await
+                .mark_reader_failure(LiveFailure::Transport(LiveErrorCategory::Unavailable));
             return Err(diag::fail(SCOPE, "send_audio", error));
         }
     }
-    let session = current.as_mut().expect("session checked above");
-    session.sent_pcm_bytes += pcm.len();
+    if let Some(session) = LIVE_SESSION.lock().await.as_mut() {
+        session.sent_pcm_bytes += pcm.len();
+    }
     Ok(())
 }
 
-#[tauri::command]
-pub async fn gemini_stream_finish() -> Result<String, String> {
+async fn stream_finish_core(
+    outer_deadline: Instant,
+    policy: LiveFinishPolicy,
+) -> Result<String, String> {
     let _lifecycle = LIVE_LIFECYCLE.lock().await;
-    let (sink, state, active) = {
+    let (sink, state, notify, audio_bytes) = {
         let current = LIVE_SESSION.lock().await;
         let session = current.as_ref().ok_or_else(|| {
             diag::fail(
@@ -1241,98 +1303,75 @@ pub async fn gemini_stream_finish() -> Result<String, String> {
         (
             session.sink.clone(),
             session.state.clone(),
-            session.active.clone(),
+            session.notify.clone(),
+            session.sent_pcm_bytes,
         )
     };
 
-    let should_send_end = {
-        let state = state.lock().await;
-        if state.failure.is_some() { false } else { true }
-    };
-    let mut verdict = if !should_send_end {
+    let should_send_end = state.lock().await.failure.is_none();
+    let result = if !should_send_end {
         let failure = state
             .lock()
             .await
             .failure
             .clone()
             .expect("failure checked above");
-        Some(Err(live_finish_error_message(LiveFinishError::Failure(
-            failure,
-        ))))
+        Err(live_finish_error_message(LiveFinishError::Failure(failure)))
     } else {
+        state.lock().await.mark_ending();
         let end_result =
             send_live_payload(&sink, live_activity_end_payload(), "activity end").await;
         match apply_live_end_write_result(&state, end_result).await {
-            Ok(()) => None,
-            Err(error) => {
-                active.store(false, Ordering::SeqCst);
-                Some(Err(error))
-            }
+            Ok(()) => wait_for_live_finish(state, notify, audio_bytes, outer_deadline, policy)
+                .await
+                .map_err(live_finish_error_message),
+            Err(error) => Err(error),
         }
     };
-
-    if verdict.is_none() {
-        let end_sent_at = Instant::now();
-        let initial_interim_empty = {
-            let current = state.lock().await;
-            current.interim.is_empty()
-                && !live_drain_is_strict_after_interim(current.interim_seen_since_end)
-        };
-        let mut short_phase = initial_interim_empty;
-        let mut deadline = end_sent_at + live_finish_timeout(initial_interim_empty);
-        loop {
-            let (decision, strict_interim_seen) = {
-                let current = state.lock().await;
-                (
-                    current.finish_after_end(false, short_phase),
-                    current.interim_seen_since_end,
-                )
-            };
-            if short_phase && live_drain_is_strict_after_interim(strict_interim_seen) {
-                short_phase = false;
-                deadline = end_sent_at + LIVE_FINISH_TIMEOUT;
-                continue;
-            }
-            match decision {
-                Ok(Some(text)) => {
-                    verdict = Some(Ok(text));
-                    break;
-                }
-                Ok(None) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Ok(None) => {
-                    verdict = Some(
-                        state
-                            .lock()
-                            .await
-                            .finish(true)
-                            .map(|text| text.unwrap_or_default())
-                            .map_err(live_finish_error_message),
-                    );
-                    break;
-                }
-                Err(error) => {
-                    verdict = Some(Err(live_finish_error_message(error)));
-                    break;
-                }
-            }
-        }
-    }
-
-    let result = verdict.expect("finish verdict");
     let cleanup = retire_live_session().await;
     if let Err(error) = &cleanup {
         log_live_cleanup_failure(error);
     }
-    preserve_live_recognition_result(result, cleanup)
-        .map_err(|error| diag::fail(SCOPE, "finish", error))
+    match (result, cleanup) {
+        (Ok(text), _) => Ok(text),
+        (Err(error), _) => Err(diag::fail(SCOPE, "finish", error)),
+    }
+}
+
+async fn stream_close_core() -> Result<(), String> {
+    let _lifecycle = LIVE_LIFECYCLE.lock().await;
+    retire_live_session().await
+}
+
+#[tauri::command]
+pub async fn gemini_stream_open(
+    app: AppHandle,
+    config: AsrProviderConfig,
+    sample_rate: u32,
+    hotwords: Option<Vec<String>>,
+) -> Result<(), String> {
+    stream_open_core(LIVE_WS_BASE, Some(app), config, sample_rate, hotwords).await
+}
+
+#[tauri::command]
+pub async fn gemini_stream_send(pcm_b64: String) -> Result<(), String> {
+    stream_send_core(pcm_b64).await
+}
+
+#[tauri::command]
+pub async fn gemini_stream_finish() -> Result<String, String> {
+    stream_finish_core(
+        Instant::now() + LIVE_REQUEST_TIMEOUT,
+        LiveFinishPolicy::default(),
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn gemini_stream_close() -> Result<(), String> {
-    let _lifecycle = LIVE_LIFECYCLE.lock().await;
-    retire_live_session().await
+    stream_close_core()
+        .await
+        .map_err(|error| diag::fail(SCOPE, "close", error))
 }
 
 fn build_body(
@@ -1494,15 +1533,34 @@ pub async fn transcribe(
     request_timeout: Option<Duration>,
 ) -> Result<AsrResult, String> {
     if config.provider == "gemini_live" {
-        return transcribe_live(
+        let batch_config = batch_config_for_live(config);
+        return transcribe_batch(
             audio_pcm_b64,
             sample_rate,
-            config,
+            &batch_config,
             hotwords,
             request_timeout,
         )
         .await;
     }
+
+    transcribe_batch(
+        audio_pcm_b64,
+        sample_rate,
+        config,
+        hotwords,
+        request_timeout,
+    )
+    .await
+}
+
+async fn transcribe_batch(
+    audio_pcm_b64: &str,
+    sample_rate: u32,
+    config: &AsrProviderConfig,
+    hotwords: &[String],
+    request_timeout: Option<Duration>,
+) -> Result<AsrResult, String> {
     if config.api_key.trim().is_empty() {
         return Err(diag::fail_code(
             SCOPE,
@@ -1622,7 +1680,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let model = resolve_model(config);
     if config.api_key.trim().is_empty() {
         return super::connection::missing_api_key(
-            "gemini/asr-test",
+            TEST_SCOPE,
             "Gemini transcription",
             format!("Model: {}", model),
         );
@@ -1665,7 +1723,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         Ok(()) => super::connection::success_result(elapsed_ms, format!("Model: {}", model)),
         Err(message) => TestResult {
             ok: false,
-            message: diag::fail("gemini/asr-test", "probe", message),
+            message: diag::fail(TEST_SCOPE, "probe", message),
             elapsed_ms,
             detail: format!("Model: {}", model),
         },
@@ -1928,6 +1986,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_connection_test_reports_selected_model_when_key_is_missing() {
+        let result = test_connection(&live_config(
+            "  ",
+            serde_json::json!({ "model": "gemini-selected-live-model" }),
+        ))
+        .await;
+        assert!(!result.ok);
+        assert!(result.message.contains("API Key"));
+        assert!(result.detail.contains("gemini-selected-live-model"));
+    }
+
+    #[tokio::test]
     async fn synthetic_http_error_body_is_not_exposed_in_gemini_error() {
         let marker = "server-echoed-private-transcript-marker";
         let (url, server) =
@@ -1983,7 +2053,6 @@ mod tests {
         let body = build_live_setup(
             &live_config("key", serde_json::json!({ "language": "zh" })),
             &hotwords,
-            false,
         );
 
         assert_eq!(body["setup"]["model"], "models/gemini-3.5-transcribe-live");
@@ -2009,12 +2078,14 @@ mod tests {
         let body = build_live_setup(
             &live_config("key", serde_json::json!({ "language": "auto" })),
             &["  ".to_string()],
-            false,
         );
         let transcription = &body["setup"]["inputAudioTranscription"];
         assert!(transcription.get("languageCodes").is_none());
         assert!(transcription.get("customVocabulary").is_none());
-        assert!(body["setup"].get("realtimeInputConfig").is_none());
+        assert_eq!(
+            body["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
+            true
+        );
     }
 
     #[test]
@@ -2022,27 +2093,8 @@ mod tests {
         let body = build_live_setup(
             &live_config("key", serde_json::json!({ "model": "custom-live" })),
             &[],
-            false,
         );
         assert_eq!(body["setup"]["model"], "models/custom-live");
-    }
-
-    #[test]
-    fn one_shot_setup_disables_automatic_vad() {
-        let body = build_live_setup(&live_config("key", serde_json::json!({})), &[], true);
-        assert_eq!(
-            body["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
-            true
-        );
-    }
-
-    #[test]
-    fn streaming_setup_disables_automatic_vad() {
-        let body = build_live_stream_setup(&live_config("key", serde_json::json!({})), &[]);
-        assert_eq!(
-            body["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
-            true
-        );
     }
 
     #[test]
@@ -2057,6 +2109,660 @@ mod tests {
             serde_json::json!({ "realtimeInput": { "activityEnd": {} } })
         );
         assert!(end["realtimeInput"].get("audioStreamEnd").is_none());
+    }
+
+    #[test]
+    fn generation_complete_is_a_live_completion_message() {
+        assert!(!matches!(
+            parse_live_message(r#"{"serverContent":{"generationComplete":true}}"#),
+            LiveMessage::Ignored
+        ));
+    }
+
+    #[test]
+    fn live_finish_policy_has_the_approved_defaults() {
+        assert_eq!(
+            LiveFinishPolicy::default(),
+            LiveFinishPolicy {
+                completion_timeout: Duration::from_secs(10),
+                quiet_window: Duration::from_millis(500),
+                hard_cap: Duration::from_secs(2),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn live_finish_waiter_returns_empty_without_submitted_audio() {
+        let state = Arc::new(Mutex::new(LiveState::new(" ")));
+        let notify = Arc::new(Notify::new());
+        let result = wait_for_live_finish(
+            state,
+            notify,
+            0,
+            Instant::now() + Duration::from_secs(1),
+            LiveFinishPolicy::default(),
+        )
+        .await;
+        assert_eq!(result, Ok(String::new()));
+    }
+
+    #[tokio::test]
+    async fn live_reader_progress_keeps_a_pre_notified_permit() {
+        let notify = Notify::new();
+        notify_live_progress(&notify);
+        tokio::time::timeout(Duration::from_millis(50), notify.notified())
+            .await
+            .expect("reader progress notification must not be lost");
+    }
+
+    #[test]
+    fn gemini_live_ready_recordings_remove_the_live_model_override_for_batch() {
+        let config = live_config(
+            "key",
+            serde_json::json!({ "model": "custom-live", "language": "ru" }),
+        );
+        let batch = batch_config_for_live(&config);
+        assert_eq!(batch.provider, "gemini_live");
+        assert_eq!(batch.extra["language"], "ru");
+        assert!(batch.extra.get("model").is_none());
+        assert_eq!(resolve_model(&batch), DEFAULT_MODEL);
+        let body = build_body(&batch, &[], "wav-data".to_string());
+        let request =
+            build_request("key", &resolve_model(&batch), &body, Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent"
+        );
+        assert!(!request.url().as_str().contains("BidiGenerateContent"));
+    }
+
+    #[derive(Clone)]
+    enum MockAction {
+        Send {
+            delay: Duration,
+            payload: serde_json::Value,
+        },
+        SendAfterStart {
+            delay: Duration,
+            payload: serde_json::Value,
+        },
+        CloseClean,
+        Drop,
+    }
+
+    #[derive(Debug)]
+    struct MockReport {
+        messages: Vec<serde_json::Value>,
+    }
+
+    static LIVE_TEST_SESSION_LOCK: once_cell::sync::Lazy<Mutex<()>> =
+        once_cell::sync::Lazy::new(|| Mutex::new(()));
+
+    async fn spawn_mock_live_server(
+        actions: Vec<MockAction>,
+    ) -> (String, tokio::task::JoinHandle<MockReport>) {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut report = MockReport {
+                messages: Vec::new(),
+            };
+            let setup = socket.next().await.unwrap().unwrap();
+            let setup = match setup {
+                tungstenite::Message::Text(text) => {
+                    serde_json::from_str::<serde_json::Value>(&text).unwrap()
+                }
+                other => panic!("unexpected setup message: {other:?}"),
+            };
+            report.messages.push(setup);
+            socket
+                .send(tungstenite::Message::Text(
+                    serde_json::json!({ "setupComplete": {} })
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            while let Some(message) = socket.next().await {
+                let message = message.unwrap();
+                let text = match message {
+                    tungstenite::Message::Text(text) => text.to_string(),
+                    tungstenite::Message::Close(_) => break,
+                    _ => continue,
+                };
+                let value = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                let is_start = value["realtimeInput"].get("activityStart").is_some();
+                let is_end = value["realtimeInput"].get("activityEnd").is_some();
+                report.messages.push(value);
+                if is_start {
+                    for action in &actions {
+                        if let MockAction::SendAfterStart { delay, payload } = action.clone() {
+                            tokio::time::sleep(delay).await;
+                            socket
+                                .send(tungstenite::Message::Text(payload.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                }
+                if is_end {
+                    for action in &actions {
+                        match action.clone() {
+                            MockAction::Send { delay, payload } => {
+                                tokio::time::sleep(delay).await;
+                                socket
+                                    .send(tungstenite::Message::Text(payload.to_string().into()))
+                                    .await
+                                    .unwrap();
+                            }
+                            MockAction::SendAfterStart { .. } => {}
+                            MockAction::CloseClean => {
+                                socket.close(None).await.unwrap();
+                                return report;
+                            }
+                            MockAction::Drop => return report,
+                        }
+                    }
+                }
+            }
+            report
+        });
+        (format!("ws://{}", address), handle)
+    }
+
+    fn short_live_finish_policy() -> LiveFinishPolicy {
+        LiveFinishPolicy {
+            completion_timeout: Duration::from_millis(100),
+            quiet_window: Duration::from_millis(50),
+            hard_cap: Duration::from_millis(150),
+        }
+    }
+
+    async fn run_mock_stream(
+        actions: Vec<MockAction>,
+        audio_bytes: usize,
+    ) -> (Result<String, String>, MockReport) {
+        use base64::Engine;
+
+        let (url, server) = spawn_mock_live_server(actions).await;
+        stream_open_core(
+            &url,
+            None,
+            live_config("mock-secret", serde_json::json!({})),
+            16_000,
+            None,
+        )
+        .await
+        .unwrap();
+        if audio_bytes > 0 {
+            stream_send_core(
+                base64::engine::general_purpose::STANDARD.encode(vec![0u8; audio_bytes]),
+            )
+            .await
+            .unwrap();
+        }
+        let result = stream_finish_core(
+            Instant::now() + Duration::from_secs(1),
+            short_live_finish_policy(),
+        )
+        .await;
+        let _ = stream_close_core().await;
+        let report = server.await.unwrap();
+        (result, report)
+    }
+
+    #[tokio::test]
+    async fn stream_open_rejects_startup_server_failure_before_registering_session() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (url, server) = spawn_mock_live_server(vec![MockAction::SendAfterStart {
+            delay: Duration::from_millis(0),
+            payload: serde_json::json!({
+                "error": {"code": 429, "message": "private-startup-marker"}
+            }),
+        }])
+        .await;
+        let result = stream_open_core(
+            &url,
+            None,
+            live_config("mock-secret", serde_json::json!({})),
+            16_000,
+            None,
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("quota"));
+        assert!(LIVE_SESSION.lock().await.is_none());
+        assert_eq!(stream_close_core().await, Ok(()));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_stream_core_collects_late_finals_and_manual_vad_messages() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (result, report) = run_mock_stream(
+            vec![
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"inputTranscription": {"text": "first"}}
+                    }),
+                },
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"turnComplete": true}
+                    }),
+                },
+                MockAction::Send {
+                    delay: Duration::from_millis(15),
+                    payload: serde_json::json!({
+                        "serverContent": {"inputTranscription": {"text": "second"}}
+                    }),
+                },
+            ],
+            3200,
+        )
+        .await;
+        assert_eq!(result.unwrap(), "first second");
+        assert_eq!(
+            report.messages[0]["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
+            true
+        );
+        assert_eq!(report.messages[1], live_activity_start_payload());
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|message| message["realtimeInput"].get("audio").is_some())
+        );
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|message| message["realtimeInput"].get("activityEnd").is_some())
+        );
+        assert!(
+            !report
+                .messages
+                .iter()
+                .any(|message| message["realtimeInput"].get("audioStreamEnd").is_some())
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_generation_complete_alone_confirms_final_transcript() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (result, _) = run_mock_stream(
+            vec![
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"inputTranscription": {"text": "spoken"}}
+                    }),
+                },
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"generationComplete": true}
+                    }),
+                },
+            ],
+            3200,
+        )
+        .await;
+        assert_eq!(result.unwrap(), "spoken");
+    }
+
+    #[tokio::test]
+    async fn loopback_finish_rejects_missing_marker_interim_and_no_transcript() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (missing_marker, _) = run_mock_stream(Vec::new(), 3200).await;
+        assert!(missing_marker.is_err());
+
+        let (interim, _) = run_mock_stream(
+            vec![
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"interimInputTranscription": {"text": "speculative"}}
+                    }),
+                },
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"turnComplete": true}
+                    }),
+                },
+                MockAction::Drop,
+            ],
+            3200,
+        )
+        .await;
+        assert!(interim.is_err());
+
+        let (no_transcript, _) = run_mock_stream(
+            vec![MockAction::Send {
+                delay: Duration::from_millis(5),
+                payload: serde_json::json!({
+                    "serverContent": {"generationComplete": true}
+                }),
+            }],
+            3200,
+        )
+        .await;
+        assert!(no_transcript.is_err());
+    }
+
+    #[tokio::test]
+    async fn loopback_zero_audio_returns_empty_and_clean_close_preserves_final() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (empty, _) = run_mock_stream(Vec::new(), 0).await;
+        assert_eq!(empty.unwrap(), "");
+
+        let (clean_close, _) = run_mock_stream(
+            vec![
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"inputTranscription": {"text": "closed"}}
+                    }),
+                },
+                MockAction::Send {
+                    delay: Duration::from_millis(5),
+                    payload: serde_json::json!({
+                        "serverContent": {"turnComplete": true}
+                    }),
+                },
+                MockAction::CloseClean,
+            ],
+            3200,
+        )
+        .await;
+        assert_eq!(clean_close.unwrap(), "closed");
+    }
+
+    async fn spawn_http_error_server(status: u16) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        (format!("ws://{}", address), handle)
+    }
+
+    async fn spawn_setup_error_server(
+        payload: serde_json::Value,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = socket.next().await;
+            socket
+                .send(tungstenite::Message::Text(payload.to_string().into()))
+                .await
+                .unwrap();
+            let _ = socket.close(None).await;
+        });
+        (format!("ws://{}", address), handle)
+    }
+
+    #[tokio::test]
+    async fn loopback_handshake_statuses_return_safe_fixed_categories() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        for (status, category) in [
+            (400, "request"),
+            (401, "API key or permission"),
+            (403, "API key or permission"),
+            (404, "model"),
+            (429, "quota"),
+            (500, "unavailable"),
+        ] {
+            let (url, server) = spawn_http_error_server(status).await;
+            let error = stream_open_core(
+                &url,
+                None,
+                live_config("mock-secret", serde_json::json!({})),
+                16_000,
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error
+                    .to_ascii_lowercase()
+                    .contains(&category.to_ascii_lowercase()),
+                "status {status}: {error}"
+            );
+            assert!(!error.contains("mock-secret"));
+            assert!(!error.contains(&url));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_setup_errors_map_structured_codes_without_raw_messages() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        for (payload, category) in [
+            (
+                serde_json::json!({"error":{"code":401,"message":"private-key-marker"}}),
+                "API key or permission",
+            ),
+            (
+                serde_json::json!({"error":{"code":404,"message":"private-model-marker"}}),
+                "model",
+            ),
+            (
+                serde_json::json!({"error":{"status":"RESOURCE_EXHAUSTED","message":"private-quota-marker"}}),
+                "quota",
+            ),
+            (
+                serde_json::json!({"error":{"code":503,"message":"private-outage-marker"}}),
+                "unavailable",
+            ),
+        ] {
+            let (url, server) = spawn_setup_error_server(payload).await;
+            let error = stream_open_core(
+                &url,
+                None,
+                live_config("mock-secret", serde_json::json!({})),
+                16_000,
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error
+                    .to_ascii_lowercase()
+                    .contains(&category.to_ascii_lowercase())
+            );
+            assert!(!error.contains("private-"));
+            assert!(!error.contains("mock-secret"));
+            assert!(!error.contains(&url));
+            server.await.unwrap();
+        }
+
+        let (url, server) = spawn_setup_error_server(serde_json::json!({"ignored": true})).await;
+        let error = stream_open_core(
+            &url,
+            None,
+            live_config("mock-secret", serde_json::json!({})),
+            16_000,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.starts_with("sayit_error:"), "{error}");
+        assert!(!error.contains("mock-secret"));
+        assert!(!error.contains(&url));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_reopen_after_finish_has_no_stale_reader_or_session() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (first, _) = run_mock_stream(
+            vec![MockAction::Send {
+                delay: Duration::from_millis(5),
+                payload: serde_json::json!({
+                    "serverContent": {"inputTranscription": {"text": "first"}, "turnComplete": true}
+                }),
+            }],
+            3200,
+        )
+        .await;
+        assert_eq!(first.unwrap(), "first");
+
+        let (second, _) = run_mock_stream(
+            vec![MockAction::Send {
+                delay: Duration::from_millis(5),
+                payload: serde_json::json!({
+                    "serverContent": {"inputTranscription": {"text": "second"}, "generationComplete": true}
+                }),
+            }],
+            3200,
+        )
+        .await;
+        assert_eq!(second.unwrap(), "second");
+    }
+
+    #[test]
+    fn live_parser_handles_generation_complete_and_safe_error_categories() {
+        assert_eq!(
+            parse_live_message(r#"{"serverContent":{"generationComplete":true}}"#),
+            LiveMessage::Content {
+                interim: None,
+                final_text: None,
+                turn_complete: false,
+                generation_complete: true,
+            }
+        );
+        assert_eq!(
+            parse_live_message(r#"{"error":{"code":429,"message":"secret"}}"#),
+            LiveMessage::Error(LiveErrorCategory::Quota)
+        );
+        assert_eq!(
+            parse_live_message(r#"{"error":{"status":"PERMISSION_DENIED","message":"secret"}}"#),
+            LiveMessage::Error(LiveErrorCategory::Credentials)
+        );
+    }
+
+    #[test]
+    fn live_state_ignores_pre_end_markers_latches_during_end_and_confirms_after_end_write() {
+        let mut state = LiveState::new(" ");
+        state.apply_message(LiveMessage::Content {
+            interim: None,
+            final_text: Some("before".to_string()),
+            turn_complete: true,
+            generation_complete: false,
+        });
+        assert!(!state.confirmed);
+
+        state.mark_ending();
+        state.apply_message(LiveMessage::Content {
+            interim: None,
+            final_text: Some("during".to_string()),
+            turn_complete: true,
+            generation_complete: false,
+        });
+        assert!(!state.confirmed);
+        state.mark_end_sent();
+        assert!(state.confirmed);
+
+        state.apply_message(LiveMessage::Content {
+            interim: None,
+            final_text: Some("after".to_string()),
+            turn_complete: false,
+            generation_complete: true,
+        });
+        assert!(state.confirmed);
+        assert_eq!(state.committed, "before during after");
+    }
+
+    #[tokio::test]
+    async fn live_end_write_failure_never_promotes_a_latched_marker() {
+        let state = Arc::new(Mutex::new(LiveState::new(" ")));
+        state.lock().await.mark_ending();
+        state.lock().await.apply_message(LiveMessage::Content {
+            interim: None,
+            final_text: Some("pending".to_string()),
+            turn_complete: true,
+            generation_complete: false,
+        });
+        let result =
+            apply_live_end_write_result(&state, Err("wire write failed".to_string())).await;
+        assert!(result.is_err());
+        let state = state.lock().await;
+        assert!(!state.confirmed);
+        assert!(state.failure.is_some());
+    }
+
+    #[tokio::test]
+    async fn live_finish_waiter_reports_timeout_interim_and_no_transcript() {
+        let policy = short_live_finish_policy();
+        let state = Arc::new(Mutex::new(LiveState::new(" ")));
+        state.lock().await.mark_end_sent();
+        let timeout = wait_for_live_finish(
+            state,
+            Arc::new(Notify::new()),
+            3200,
+            Instant::now() + Duration::from_millis(300),
+            policy,
+        )
+        .await;
+        assert_eq!(timeout, Err(LiveFinishError::Timeout));
+
+        let state = Arc::new(Mutex::new(LiveState::new(" ")));
+        state.lock().await.mark_end_sent();
+        state.lock().await.apply_message(LiveMessage::Content {
+            interim: Some("pending".to_string()),
+            final_text: None,
+            turn_complete: true,
+            generation_complete: false,
+        });
+        let interim = wait_for_live_finish(
+            state,
+            Arc::new(Notify::new()),
+            3200,
+            Instant::now() + Duration::from_millis(300),
+            policy,
+        )
+        .await;
+        assert_eq!(interim, Err(LiveFinishError::UnconfirmedInterim));
+
+        let state = Arc::new(Mutex::new(LiveState::new(" ")));
+        state.lock().await.mark_end_sent();
+        state.lock().await.apply_message(LiveMessage::Content {
+            interim: None,
+            final_text: None,
+            turn_complete: true,
+            generation_complete: false,
+        });
+        let no_transcript = wait_for_live_finish(
+            state,
+            Arc::new(Notify::new()),
+            3200,
+            Instant::now() + Duration::from_millis(100),
+            policy,
+        )
+        .await;
+        assert_eq!(no_transcript, Err(LiveFinishError::NoTranscript));
     }
 
     #[test]
@@ -2078,343 +2784,9 @@ mod tests {
     }
 
     #[test]
-    fn live_error_redaction_removes_key_and_handshake_url() {
-        let key = "fake/key?value&more";
-        let url = build_live_request(key).unwrap().uri().to_string();
-        let message = format!("handshake failed for {url}; key={key}");
-        let redacted = redact_live_error(&message, key);
-
-        assert!(!redacted.contains(key));
-        assert!(!redacted.contains(&url));
-        assert!(redacted.contains("redacted"));
-    }
-
-    #[test]
-    fn live_server_errors_do_not_expose_provider_message_bodies() {
-        let sanitized = sanitize_live_server_error("quota; transcript=private marker");
-        assert_eq!(sanitized, "Gemini Live server error");
-        assert!(!sanitized.contains("private marker"));
-    }
-
-    #[test]
-    fn live_parser_and_state_handle_setup_interim_final_separator_and_turn_boundary() {
-        assert_eq!(
-            parse_live_message(r#"{"setupComplete":{}}"#),
-            LiveMessage::SetupComplete
-        );
-        assert_eq!(
-            parse_live_message(
-                r#"{"serverContent":{"interimInputTranscription":{"text":"hello"}}}"#
-            ),
-            LiveMessage::Content {
-                interim: Some("hello".to_string()),
-                final_text: None,
-                turn_complete: false,
-            }
-        );
-
-        let mut state = LiveState::new("");
-        assert_eq!(
-            state.apply_message(
-                parse_live_message(r#"{"serverContent":{"inputTranscription":{"text":"你"}}}"#),
-                "key",
-            ),
-            Some("你".to_string())
-        );
-        assert_eq!(
-            state.apply_message(
-                parse_live_message(r#"{"serverContent":{"inputTranscription":{"text":"好"}}}"#),
-                "key",
-            ),
-            Some("你好".to_string())
-        );
-        state.mark_end_sent();
-        state.apply_message(
-            parse_live_message(r#"{"serverContent":{"turnComplete":true}}"#),
-            "key",
-        );
-        assert_eq!(state.finish(false), Ok(Some("你好".to_string())));
-    }
-
-    #[test]
-    fn live_interim_is_a_snapshot_and_final_clears_it_before_displaying() {
-        let mut state = LiveState::new(" ");
-        state.apply_message(
-            LiveMessage::Content {
-                interim: Some("first".to_string()),
-                final_text: None,
-                turn_complete: false,
-            },
-            "key",
-        );
-        assert_eq!(
-            state.apply_message(
-                LiveMessage::Content {
-                    interim: Some("second".to_string()),
-                    final_text: None,
-                    turn_complete: false,
-                },
-                "key",
-            ),
-            Some("second".to_string())
-        );
-        assert_eq!(
-            state.apply_message(
-                LiveMessage::Content {
-                    interim: None,
-                    final_text: Some("final".to_string()),
-                    turn_complete: false,
-                },
-                "key",
-            ),
-            Some("final".to_string())
-        );
-        assert_eq!(state.finish(true), Ok(Some("final".to_string())));
-    }
-
-    #[test]
-    fn live_parser_rejects_malformed_messages_and_preserves_server_errors_and_close() {
-        assert_eq!(parse_live_message("not-json"), LiveMessage::Malformed);
-        assert_eq!(
-            parse_live_message(r#"{"serverContent":{"inputTranscription":{"text":7}}}"#),
-            LiveMessage::Malformed
-        );
-        assert_eq!(
-            parse_live_message(r#"{"error":{"message":"quota"}}"#),
-            LiveMessage::Error("quota".to_string())
-        );
-
-        let mut state = LiveState::new(" ");
-        state.apply_message(LiveMessage::Error("server failure".to_string()), "key");
-        assert_eq!(
-            state.finish(false),
-            Err(LiveFinishError::Failure(LiveFailure::Server(
-                "Gemini Live server error".to_string()
-            )))
-        );
-        let mut closed = LiveState::new(" ");
-        closed.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("committed".to_string()),
-                turn_complete: false,
-            },
-            "key",
-        );
-        closed.failure = Some(LiveFailure::Closed);
-        assert_eq!(
-            closed.finish(false),
-            Err(LiveFinishError::Failure(LiveFailure::Closed))
-        );
-    }
-
-    #[test]
-    fn live_finish_timeout_returns_only_committed_text_without_partial() {
-        let mut state = LiveState::new(" ");
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("committed".to_string()),
-                turn_complete: false,
-            },
-            "key",
-        );
-        assert_eq!(state.finish(true), Ok(Some("committed".to_string())));
-
-        let mut partial = LiveState::new(" ");
-        partial.apply_message(
-            LiveMessage::Content {
-                interim: Some("unconfirmed".to_string()),
-                final_text: None,
-                turn_complete: false,
-            },
-            "key",
-        );
-        assert_eq!(
-            partial.finish(true),
-            Err(LiveFinishError::UnconfirmedInterim)
-        );
-    }
-
-    #[test]
-    fn live_turn_boundary_before_end_does_not_confirm_finish() {
-        let mut state = LiveState::new(" ");
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("before".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        assert_eq!(state.finish(false), Ok(None));
-        state.mark_end_sent();
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("after".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        assert_eq!(state.finish(false), Ok(Some("before after".to_string())));
-    }
-
-    #[test]
-    fn live_turn_complete_after_end_write_confirms_finish() {
-        let mut state = LiveState::new(" ");
-        record_live_end_signal_result(&mut state, Ok(())).unwrap();
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("after".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        assert_eq!(state.finish(false), Ok(Some("after".to_string())));
-    }
-
-    #[test]
-    fn live_finish_latches_short_or_strict_post_end_drain_and_accepts_a_late_final() {
-        assert_eq!(live_finish_timeout(true), LIVE_POST_END_DRAIN_TIMEOUT);
-        assert_eq!(live_finish_timeout(false), LIVE_FINISH_TIMEOUT);
-        assert_eq!(LIVE_ONESHOT_DRAIN_TIMEOUT, Duration::from_secs(30));
-
-        let mut state = LiveState::new(" ");
-        state.mark_end_sent();
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("late final".to_string()),
-                turn_complete: false,
-            },
-            "key",
-        );
-        assert_eq!(
-            state.finish_after_end(false, true),
-            Ok(Some("late final".to_string()))
-        );
-    }
-
-    #[test]
-    fn live_end_boundary_is_recorded_only_after_a_successful_end_write() {
-        let mut state = LiveState::new(" ");
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("before".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        assert_eq!(
-            record_live_end_signal_result(&mut state, Err("write failed".to_string())),
-            Err("write failed".to_string())
-        );
-        assert_eq!(state.finish(false), Ok(None));
-
-        record_live_end_signal_result(&mut state, Ok(())).unwrap();
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("after".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        assert_eq!(state.finish(false), Ok(Some("before after".to_string())));
-    }
-
-    #[test]
-    fn live_turn_complete_during_end_write_is_ignored_even_after_write_succeeds() {
-        let mut state = LiveState::new(" ");
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("pending".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        assert_eq!(state.finish(false), Ok(None));
-
-        record_live_end_signal_result(&mut state, Ok(())).unwrap();
-        assert_eq!(state.finish(false), Ok(None));
-    }
-
-    #[test]
-    fn live_deadline_rejects_confirmation_recorded_after_the_deadline() {
-        let mut state = LiveState::new(" ");
-        state.mark_end_sent();
-        state.apply_message(
-            LiveMessage::Content {
-                interim: None,
-                final_text: Some("late".to_string()),
-                turn_complete: true,
-            },
-            "key",
-        );
-        let deadline = state.confirmed_at.unwrap() - Duration::from_millis(1);
-        assert_eq!(state.finish_before(deadline), Err(LiveFinishError::Timeout));
-    }
-
-    #[test]
-    fn live_recognition_result_survives_cleanup_failure_but_recognition_error_wins() {
-        assert_eq!(
-            preserve_live_recognition_result(
-                Ok("recognized".to_string()),
-                Err("cleanup failed".to_string()),
-            ),
-            Ok("recognized".to_string())
-        );
-        assert_eq!(
-            preserve_live_recognition_result(
-                Err("recognition failed".to_string()),
-                Err("cleanup failed".to_string()),
-            ),
-            Err("recognition failed".to_string())
-        );
-    }
-
-    #[test]
-    fn live_interim_seen_after_end_keeps_the_strict_drain_phase() {
-        assert!(live_drain_is_strict_after_interim(true));
-        assert!(!live_drain_is_strict_after_interim(false));
-    }
-
-    #[test]
-    fn live_server_failure_wins_over_a_later_end_write_failure() {
-        let mut state = LiveState::new(" ");
-        state.failure = Some(LiveFailure::Server("Gemini Live server error".to_string()));
-        assert_eq!(
-            live_end_write_failure_message(&mut state, "wire write failed".to_string()),
-            "Gemini Live server error"
-        );
-        assert_eq!(
-            state.failure,
-            Some(LiveFailure::Server("Gemini Live server error".to_string()))
-        );
-    }
-
-    #[tokio::test]
-    async fn live_end_write_failure_can_reinspect_state_without_deadlocking() {
-        let state = Arc::new(Mutex::new(LiveState::new(" ")));
-        let result = tokio::time::timeout(
-            Duration::from_millis(100),
-            apply_live_end_write_result(&state, Err("wire write failed".to_string())),
-        )
-        .await
-        .expect("end write error handling must release the state lock");
-        assert_eq!(result, Err("wire write failed".to_string()));
-    }
-
-    #[test]
-    fn live_validation_rejects_wrong_rate_oversized_send_and_audio_over_600_seconds() {
+    fn live_validation_rejects_wrong_rate_and_missing_key() {
         assert!(validate_live_sample_rate(16_000).is_ok());
         assert!(validate_live_sample_rate(8_000).is_err());
-        assert!(validate_live_audio_length(LIVE_MAX_AUDIO_BYTES).is_ok());
-        assert!(validate_live_audio_length(LIVE_MAX_AUDIO_BYTES + 2).is_err());
         assert!(validate_live_api_key("  ").is_err());
         assert!(validate_live_api_key("fake-key").is_ok());
         assert_eq!(LIVE_FRAME_BYTES, 3200);
@@ -2466,47 +2838,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_missing_key_and_invalid_limits_fail_before_connecting() {
-        use base64::Engine;
-
-        let missing_key = transcribe(
-            "AQID",
-            16_000,
-            &live_config("  ", serde_json::json!({})),
-            &[],
-            Some(Duration::from_millis(100)),
-        )
-        .await
-        .unwrap_err();
-        assert!(missing_key.contains("API Key"));
-
-        let wrong_rate = transcribe(
-            "AQID",
-            8_000,
-            &live_config("fake-key", serde_json::json!({})),
-            &[],
-            Some(Duration::from_millis(100)),
-        )
-        .await
-        .unwrap_err();
-        assert!(wrong_rate.contains("16 kHz"));
-
-        let too_long =
-            base64::engine::general_purpose::STANDARD.encode(vec![0u8; LIVE_MAX_AUDIO_BYTES + 2]);
-        let too_long = transcribe(
-            &too_long,
-            16_000,
-            &live_config("fake-key", serde_json::json!({})),
-            &[],
-            Some(Duration::from_millis(100)),
-        )
-        .await
-        .unwrap_err();
-        assert!(too_long.contains("600 seconds"));
-    }
-
-    #[tokio::test]
-    async fn live_empty_audio_returns_without_connecting() {
+    async fn live_batch_empty_audio_returns_without_connecting() {
         let result = transcribe(
             "",
             16_000,
@@ -2518,27 +2850,5 @@ mod tests {
         .unwrap();
         assert_eq!(result.text, "");
         assert_eq!(result.elapsed_ms, 0);
-    }
-
-    /// Live verification, ignored by default because it uses provider credit.
-    ///
-    ///     $env:SAYIT_GEMINI_KEY=...
-    ///     $env:SAYIT_LONG_WAV=<16 kHz mono s16 WAV with a 44-byte header>
-    ///     cargo test --bins live_gemini_oneshot_against_the_real_endpoint -- --ignored --nocapture
-    #[tokio::test]
-    #[ignore]
-    async fn live_gemini_oneshot_against_the_real_endpoint() {
-        use base64::Engine;
-
-        let key = std::env::var("SAYIT_GEMINI_KEY").expect("SAYIT_GEMINI_KEY");
-        let wav = std::fs::read(std::env::var("SAYIT_LONG_WAV").expect("SAYIT_LONG_WAV"))
-            .expect("read wav");
-        let pcm = wav.get(44..).expect("wav has a 44-byte header");
-        let config = live_config(&key, serde_json::json!({}));
-        let audio_b64 = base64::engine::general_purpose::STANDARD.encode(pcm);
-        let result = transcribe(&audio_b64, 16_000, &config, &[], None)
-            .await
-            .expect("Gemini Live transcription");
-        assert!(!result.text.trim().is_empty());
     }
 }

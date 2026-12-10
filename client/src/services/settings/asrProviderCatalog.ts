@@ -103,6 +103,7 @@ const OPENAI_TRANSCRIPTION_MODELS = [
 ] as const
 
 const GEMINI_TRANSCRIPTION_MODELS = ['gemini-3.5-transcribe'] as const
+export const GEMINI_BATCH_MODEL = GEMINI_TRANSCRIPTION_MODELS[0]
 const GEMINI_LIVE_MODEL = 'gemini-3.5-transcribe-live'
 
 // OpenRouter API slugs do not reliably match their display names.
@@ -286,7 +287,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
   {
     id: 'gemini_transcribe',
     get label() { return t('asrProvider.gemini') },
-    model: GEMINI_TRANSCRIPTION_MODELS[0],
+    model: GEMINI_BATCH_MODEL,
     models: GEMINI_TRANSCRIPTION_MODELS,
     platform: 'gemini',
     availability: 'global',

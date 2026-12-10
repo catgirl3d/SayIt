@@ -14,6 +14,7 @@ import {
   buildAsrProviderConfig,
   effectiveAsrCredentials,
   findAsrProvider,
+  GEMINI_BATCH_MODEL,
   resolveAsrRequestMetadata,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
@@ -220,6 +221,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
   private isQwenStream = false
   private isDeepgramStream = false
   private isGeminiStream = false
+  private geminiClosePending = false
   private doubaoStreamReady = false
   private qwenStreamReady = false
   private deepgramStreamReady = false
@@ -291,6 +293,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.isQwenStream = false
     this.isDeepgramStream = false
     this.isGeminiStream = false
+    this.geminiClosePending = false
     this.doubaoStreamReady = false
     this.qwenStreamReady = false
     this.deepgramStreamReady = false
@@ -346,7 +349,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.activeStartOpts = undefined
     this.activeProfileSnapshot = null
     const sendLockToDrain = this.sendLock
-    const closeGeminiStream = this.isGeminiStream
+    const closeGeminiStream = this.geminiClosePending
     this.sessionActive = false
     this.pcmBuffers = []
     this.pendingChunks = []
@@ -356,6 +359,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.isQwenStream = false
     this.isDeepgramStream = false
     this.isGeminiStream = false
+    this.geminiClosePending = false
     this.doubaoStreamReady = false
     this.qwenStreamReady = false
     this.deepgramStreamReady = false
@@ -380,8 +384,8 @@ export class CloudAPIProvider implements TranscriptionProvider {
   ): Promise<void> {
     return this.enqueueNativeLifecycle(async () => {
       await sendLockToDrain.catch(() => { })
-      // Close them one by one: each close is a no-op when no session is open, so there is no need to check
-      // first which one was opened.
+      // Doubao and Qwen closes are unconditional no-ops; Gemini is gated by the pending-close flag because a live
+      // session is possible only after its native open was attempted.
       await invoke('doubao_stream_close').catch(() => { })
       await invoke('qwen_stream_close').catch(() => { })
       await invoke('qwen_audio_stream_close').catch(() => { })
@@ -391,9 +395,10 @@ export class CloudAPIProvider implements TranscriptionProvider {
   }
 
   private closeGeminiStreamBeforeFallback(runId: number): Promise<void> {
-    if (!this.isRunCurrent(runId) || !this.isGeminiStream) return Promise.resolve()
+    if (!this.isRunCurrent(runId) || !this.geminiClosePending) return Promise.resolve()
 
     const sendLockToDrain = this.sendLock
+    this.geminiClosePending = false
     this.isGeminiStream = false
     this.geminiStreamReady = false
     this.nativeClosePromise = this.enqueueNativeLifecycle(async () => {
@@ -935,11 +940,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
     startOpts: Readonly<StartOptions>,
     profileSnapshot: Promise<AsrProfile | null>,
   ): Promise<void> {
-    let asrProvider = ''
-    let realtime = false
     try {
       const profile = await profileSnapshot
-      asrProvider = profile?.provider ?? ''
+      const asrProvider = profile?.provider ?? ''
       const qwenWorkspaceId = profile?.workspaceId ?? ''
       if (!this.isRunCurrent(runId)) return
 
@@ -958,7 +961,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
       // current provider to be actually ready under its current configuration (qwen_realtime needs a WorkspaceId).
       const settingOn = Boolean(await getSetting<boolean>('streamingDisplayEnabled'))
       if (!this.isRunCurrent(runId)) return
-      realtime = (settingOn || Boolean(startOpts.streamingDisplay)) && isStreamingDisplayReady(asrProvider, qwenWorkspaceId)
+      const realtime = (settingOn || Boolean(startOpts.streamingDisplay)) && isStreamingDisplayReady(asrProvider, qwenWorkspaceId)
       addRuntimeEvent('info', 'cloud_api', 'Streaming display decision', { asrProvider, settingOn, startOpt: Boolean(startOpts.streamingDisplay), hasWorkspace: Boolean(qwenWorkspaceId), realtime, runId })
       const shouldStartGeminiStream = asrProvider === 'gemini_live' && realtime && !startOpts.disableStreaming
       if (asrProvider === 'gemini_live' && realtime) {
@@ -1019,11 +1022,13 @@ export class CloudAPIProvider implements TranscriptionProvider {
         if (!profile) return
 
         addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: connecting')
-        const open = await this.invokeNativeOpen(runId, GEMINI_STREAM_COMMANDS.open, {
+        const openArgs = {
           config: buildAsrProviderConfig(profile, normalizeSpeechInputLanguage(startOpts.language)),
           sampleRate: PCM_SAMPLE_RATE,
           hotwords: startOpts.hotwords ?? [],
-        })
+        }
+        this.geminiClosePending = true
+        const open = await this.invokeNativeOpen(runId, GEMINI_STREAM_COMMANDS.open, openArgs)
         if (!open.opened || !this.isRunCurrent(runId)) return
         this.geminiStreamReady = true
         addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: ready')
@@ -1085,7 +1090,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
       this.isDoubaoStream = false
       this.isQwenStream = false
       this.isDeepgramStream = false
-      this.isGeminiStream = asrProvider === 'gemini_live' && realtime && !startOpts.disableStreaming
+      this.isGeminiStream = false
       this.doubaoStreamReady = false
       this.qwenStreamReady = false
       this.deepgramStreamReady = false
@@ -1267,7 +1272,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
       }
 
       if (!streamedOk) {
-        if (asrProvider === 'gemini_live' && this.isGeminiStream && !this.geminiStreamReady) {
+        if (asrProvider === 'gemini_live' && this.geminiClosePending && !this.geminiStreamReady) {
           await this.closeGeminiStreamBeforeFallback(runId)
           if (!this.isRunCurrent(runId)) return
         }
@@ -1296,6 +1301,13 @@ export class CloudAPIProvider implements TranscriptionProvider {
         asrMs = asrResult.elapsed_ms
       }
 
+      const executedEngine = asrProvider === 'gemini_live' && !streamedOk
+        ? 'gemini_transcribe'
+        : requestEngine
+      const executedModel = asrProvider === 'gemini_live' && !streamedOk
+        ? GEMINI_BATCH_MODEL
+        : requestModel
+
       this.pcmBuffers = []
       // ASR has the final text and no more partial results will arrive, so remove the listener
       this.teardownPartials()
@@ -1316,9 +1328,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
         durationSec,
         ...(this.asrWarning && { asrWarning: this.asrWarning }),
         ...(emptyOutcome && outcomeToResultFields(emptyOutcome)),
-        ...(!asrText.trim() && requestModel && {
-          asrEngine: requestEngine,
-          asrModel: requestModel,
+        ...(!asrText.trim() && executedModel && {
+          asrEngine: executedEngine,
+          asrModel: executedModel,
         }),
       })
 
@@ -1332,9 +1344,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
           durationSec,
           ...outcomeToResultFields(emptyOutcome),
           ...(this.asrWarning && { asrWarning: this.asrWarning }),
-          ...(requestModel && {
-            asrEngine: requestEngine,
-            asrModel: requestModel,
+          ...(executedModel && {
+            asrEngine: executedEngine,
+            asrModel: executedModel,
           }),
         })
         this.callbacks.onDone?.()
@@ -1376,7 +1388,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
         durationSec,
         ...(this.asrWarning && { asrWarning: this.asrWarning }),
         ...polish,
-        ...(requestModel && { asrEngine: requestEngine, asrModel: requestModel }),
+        ...(executedModel && { asrEngine: executedEngine, asrModel: executedModel }),
       })
       this.callbacks.onDone?.()
     } catch (err) {

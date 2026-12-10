@@ -3,6 +3,7 @@ import { t } from '@/i18n'
 import {
   ASR_PLATFORMS,
   ASR_PROVIDERS,
+  GEMINI_BATCH_MODEL,
   asrAvailabilityLabel,
   asrProfileCheckShouldInvalidate,
   buildAsrProviderConfig,
@@ -172,6 +173,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
   })
 
   it('exposes the frozen buffered provider defaults and model choices', () => {
+    expect(GEMINI_BATCH_MODEL).toBe('gemini-3.5-transcribe')
     expect(findAsrProvider('groq_whisper')).toMatchObject({
       model: 'whisper-large-v3-turbo',
       models: ['whisper-large-v3-turbo', 'whisper-large-v3'],
