@@ -89,7 +89,7 @@ export const OpenAiWhisper1IgnoresHotwords: Story = {
 
 export const OpenRouterUnsupportedModelIgnoresHotwords: Story = {
   args: {
-    engine: cloudEngine('openrouter_transcribe', 'OpenRouter', false, 'qwen/qwen3-asr-flash-2026-02-10'),
+    engine: cloudEngine('openrouter_transcribe', 'OpenRouter', false, 'qwen/qwen-audio-3.1-asr-flash'),
     capabilities: { ...capabilities, openrouter_transcribe: { delivery: 'vocabulary', clientCap: null } },
   },
   play: async ({ canvasElement }) => {

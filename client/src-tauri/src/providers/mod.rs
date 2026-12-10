@@ -9,6 +9,7 @@ pub mod asr_deepgram_live;
 pub mod asr_doubao;
 pub mod asr_doubao_realtime;
 pub mod asr_doubao_stream;
+pub mod asr_elevenlabs;
 pub mod asr_gemini;
 pub mod asr_groq;
 pub mod asr_mimo;

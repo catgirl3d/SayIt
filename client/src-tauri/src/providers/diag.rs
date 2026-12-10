@@ -229,6 +229,7 @@ pub fn describe_json(raw: &str) -> String {
 const TRACE_HEADERS: &[&str] = &[
     "X-Tt-Logid",    // 火山引擎（豆包）
     "x-request-id",  // 阿里云 DashScope / OpenAI 兼容服务通用
+    "x-trace-id",    // ElevenLabs
     "x-ds-trace-id", // DeepSeek
     "req-id",
 ];

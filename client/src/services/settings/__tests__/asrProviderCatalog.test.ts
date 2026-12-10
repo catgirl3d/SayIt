@@ -103,6 +103,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(labelsOf(t('asrProvider.groupGlobal'))).toEqual([
       'Deepgram',
       'Deepgram Flux',
+      'ElevenLabs Scribe',
       'Gemini',
       'Groq Whisper',
       'OpenAI',
@@ -189,11 +190,12 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       model: 'openai/gpt-transcribe',
       models: [
         'openai/gpt-transcribe',
-        'qwen/qwen3-asr-flash-2026-02-10',
         'qwen/qwen3-asr-1.7b',
         'qwen/qwen3-asr-0.6b',
+        'qwen/qwen-audio-3.1-asr-flash',
         'microsoft/mai-transcribe-2',
         'google/chirp-3',
+        'google/gemini-3.5-transcribe',
         'microsoft/mai-transcribe-1.5',
         'openai/gpt-4o-transcribe',
         'openai/gpt-4o-mini-transcribe',
@@ -202,12 +204,13 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
         'openai/whisper-1',
         'deepgram/nova-3',
         'meta/muse-voice-transcribe-1.0',
-        'x-ai/grok-stt-1.0',
+        'x-ai/grok-stt-2.0',
         'mistralai/voxtral-mini-transcribe',
         'mistralai/voxtral-small-24b-2507-stt',
         'mistralai/voxtral-mini-3b-2507',
         'nvidia/parakeet-tdt-0.6b-v3',
         'nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b',
+        'nvidia/nemotron-3.5-transcribe',
         'fish-audio/transcribe-1',
       ],
     })
@@ -283,6 +286,23 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     })
   })
 
+  it('lists ElevenLabs Scribe as a global batch provider with its own platform', () => {
+    const elevenlabs = findAsrProvider('elevenlabs')
+
+    expect(elevenlabs).toMatchObject({
+      id: 'elevenlabs',
+      model: 'scribe_v3',
+      platform: 'elevenlabs',
+      availability: 'global',
+    })
+    expect(elevenlabs).not.toHaveProperty('models')
+    expect(elevenlabs).not.toHaveProperty('streaming')
+    expect(elevenlabs).not.toHaveProperty('omni')
+    expect(elevenlabs).not.toHaveProperty('needsWorkspaceId')
+    expect(elevenlabs).not.toHaveProperty('customEndpoint')
+    expect(ASR_PLATFORMS.elevenlabs.consoleUrl).toBe('https://elevenlabs.io/app/settings/api-keys')
+  })
+
   it('round-trips a Deepgram profile and sends the selected language with the model', () => {
     const [deepgram] = parseAsrProfiles([{ id: 'deepgram-a', provider: 'deepgram', apiKey: 'deepgram-key' }])
 
@@ -296,6 +316,19 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       extra: { model: 'nova-3', language: 'ru' },
     })
     expect(buildAsrProviderConfig(deepgram, 'auto').extra).toEqual({ model: 'nova-3' })
+  })
+
+  it('builds ElevenLabs batch config with explicit and auto language payloads', () => {
+    const elevenlabs = profile({ provider: 'elevenlabs', model: 'scribe_v3', apiKey: 'elevenlabs-key' })
+
+    expect(buildAsrProviderConfig(elevenlabs, 'ru')).toEqual({
+      provider: 'elevenlabs',
+      api_key: 'elevenlabs-key',
+      app_id: '',
+      extra: { model: 'scribe_v3', language: 'ru' },
+    })
+    expect(buildAsrProviderConfig(elevenlabs, 'auto').extra).toEqual({ model: 'scribe_v3' })
+    expect(buildAsrProviderConfig(elevenlabs, 'auto').extra).not.toHaveProperty('language')
   })
 
   it('defaults new and legacy Deepgram profiles to paid keyterms off', () => {
@@ -530,6 +563,22 @@ describe('parseAsrProfiles 容错', () => {
 })
 
 describe('parseAsrProfiles check invalidation on model substitution', () => {
+  it.each([
+    'qwen/qwen3-asr-flash-2026-02-10',
+    'x-ai/grok-stt-1.0',
+  ])('falls back and drops the saved check for removed OpenRouter model %s', (removedModel) => {
+    const [p] = parseAsrProfiles([{
+      id: 'openrouter-removed-model',
+      provider: 'openrouter_transcribe',
+      apiKey: 'key',
+      model: removedModel,
+      check: { ok: true, at: 100, latencyMs: 120, audioSec: 2 },
+    }])
+
+    expect(p.model).toBe('openai/gpt-transcribe')
+    expect(p.check).toBeUndefined()
+  })
+
   it('drops the previous check when the saved model is no longer selectable', () => {
     const at = Date.now()
     const [p] = parseAsrProfiles([{

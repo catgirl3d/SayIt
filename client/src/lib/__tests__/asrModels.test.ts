@@ -65,6 +65,7 @@ describe('resolveAsrDisplayModel', () => {
     expect(resolveAsrDisplayModel('groq_whisper')).toBe('whisper-large-v3-turbo')
     expect(resolveAsrDisplayModel('deepgram')).toBe('nova-3')
     expect(resolveAsrDisplayModel('deepgram_flux')).toBe('flux-general-multi')
+    expect(resolveAsrDisplayModel('elevenlabs')).toBe('scribe_v3')
     expect(resolveAsrDisplayModel('qwen_omni_35_plus')).toBe('qwen3.5-omni-plus-realtime')
     expect(resolveAsrDisplayModel('qwen_omni_38_realtime')).toBe('qwen3.8-omni-flash-realtime')
   })
@@ -95,6 +96,10 @@ describe('cloud ASR language capabilities', () => {
     expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'de')).toBe('de')
     expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'auto')).toBeUndefined()
     expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'uk')).toBeUndefined()
+    for (const language of ['ru', 'uk', 'en', 'de', 'zh'] as const) {
+      expect(resolveCloudAsrLanguageRequest('elevenlabs', language)).toBe(language)
+    }
+    expect(resolveCloudAsrLanguageRequest('elevenlabs', 'auto')).toBeUndefined()
     for (const provider of ['doubao_v2', 'qwen', 'qwen_omni_plus']) {
       for (const language of ['auto', 'ru', 'uk', 'en', 'de', 'zh'] as const) {
         expect(resolveCloudAsrLanguageRequest(provider, language)).toBeUndefined()
@@ -114,6 +119,7 @@ describe('cloud ASR language capabilities', () => {
     expect(getCloudAsrSupportedLanguages('mimo')).toEqual(['zh', 'en'])
     expect(getCloudAsrSupportedLanguages('deepgram')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('deepgram_flux')).toEqual(['ru', 'en', 'de'])
+    expect(getCloudAsrSupportedLanguages('elevenlabs')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('qwen')).toBeNull()
   })
 
@@ -149,7 +155,7 @@ describe('live computer-audio recognition support', () => {
     expect(isLiveRecognitionProvider('deepgram_flux')).toBe(true)
     expect(isLiveOnlyAsrProvider('deepgram_flux')).toBe(true)
     expect(isLiveOnlyAsrProvider('deepgram')).toBe(false)
-    for (const provider of ['doubao_v2', 'qwen', 'qwen_realtime', 'qwen_audio_stream', 'mimo', 'groq_whisper', '']) {
+    for (const provider of ['doubao_v2', 'qwen', 'qwen_realtime', 'qwen_audio_stream', 'mimo', 'groq_whisper', 'elevenlabs', '']) {
       expect(isLiveRecognitionProvider(provider), provider).toBe(false)
     }
   })
@@ -268,6 +274,13 @@ describe('buildCloudAsrExtra', () => {
     expect(buildCloudAsrExtra('deepgram_flux', 'uk', undefined, 'flux-general-multi')).toEqual({
       model: 'flux-general-multi',
     })
+    expect(buildCloudAsrExtra('elevenlabs', 'uk', undefined, 'scribe_v3')).toEqual({
+      model: 'scribe_v3',
+      language: 'uk',
+    })
+    expect(buildCloudAsrExtra('elevenlabs', 'auto', undefined, 'scribe_v3')).toEqual({
+      model: 'scribe_v3',
+    })
     expect(buildCloudAsrExtra('groq_whisper', 'de', undefined, 'whisper-large-v3')).toEqual({
       model: 'whisper-large-v3',
       language: 'de',
@@ -345,8 +358,15 @@ describe('hotwordDeliveryForModel', () => {
   it('keeps OpenRouter hotwords only for the supported models', () => {
     expect(hotwordDeliveryForModel('openrouter_transcribe', 'openai/gpt-transcribe', 'vocabulary')).toBe('vocabulary')
     expect(hotwordDeliveryForModel('openrouter_transcribe', 'deepgram/nova-3', 'vocabulary')).toBe('vocabulary')
-    expect(hotwordDeliveryForModel('openrouter_transcribe', 'qwen/qwen3-asr-flash-2026-02-10', 'vocabulary'))
+    expect(hotwordDeliveryForModel('openrouter_transcribe', 'qwen/qwen-audio-3.1-asr-flash', 'vocabulary'))
       .toBe('protocol_has_no_slot')
+    for (const model of [
+      'x-ai/grok-stt-2.0',
+      'nvidia/nemotron-3.5-transcribe',
+      'google/gemini-3.5-transcribe',
+    ]) {
+      expect(hotwordDeliveryForModel('openrouter_transcribe', model, 'vocabulary')).toBe('vocabulary')
+    }
   })
 
   it('leaves delivery unchanged when the model is unknown or the provider is not model-gated', () => {
@@ -378,6 +398,17 @@ describe('hotwordClientCapForModel', () => {
 
   it('keeps the OpenRouter gpt-transcribe cap unchanged', () => {
     expect(hotwordClientCapForModel('openrouter_transcribe', 'openai/gpt-transcribe', 1000)).toBe(1000)
+  })
+
+  it('keeps the incoming 1000 cap for OpenRouter models without a client-side reduction', () => {
+    for (const model of [
+      'x-ai/grok-stt-2.0',
+      'nvidia/nemotron-3.5-transcribe',
+      'google/gemini-3.5-transcribe',
+      'qwen/qwen-audio-3.1-asr-flash',
+    ]) {
+      expect(hotwordClientCapForModel('openrouter_transcribe', model, 1000)).toBe(1000)
+    }
   })
 
   it('keeps the cap unchanged for an unknown model or another provider', () => {

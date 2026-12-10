@@ -25,6 +25,7 @@ const CLOUD_PROVIDERS = new Set([
   'groq_whisper',
   'deepgram',
   'deepgram_flux',
+  'elevenlabs',
   'openai_transcribe',
   'gemini_transcribe',
   'openrouter_transcribe',

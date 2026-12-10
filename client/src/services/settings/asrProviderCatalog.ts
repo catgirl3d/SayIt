@@ -20,6 +20,7 @@ import {
 import {
   buildCloudAsrExtra,
   CUSTOM_ASR_PROVIDER,
+  ELEVENLABS_ASR_MODEL,
   isQwenOmniProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
@@ -29,7 +30,7 @@ import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 /** 凭据归属的平台。同平台的服务用同一种密钥形态。 */
 import { getLocale, t } from '@/i18n'
 
-export type AsrPlatform = 'doubao' | 'qwen' | 'mimo' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'deepgram' | 'custom'
+export type AsrPlatform = 'doubao' | 'qwen' | 'mimo' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'deepgram' | 'elevenlabs' | 'custom'
 
 export interface AsrPlatformInfo {
   label: string
@@ -59,6 +60,7 @@ export const ASR_PLATFORMS: Record<AsrPlatform, AsrPlatformInfo> = {
   openrouter: { label: 'OpenRouter', consoleUrl: 'https://openrouter.ai/settings/keys', helpRank: 1 },
   // $200 free credit and strong Nova-3 models with live captions, hence recommended too.
   deepgram: { label: 'Deepgram', consoleUrl: 'https://console.deepgram.com', recommended: true },
+  elevenlabs: { get label() { return t('asrPlatform.elevenlabs') }, consoleUrl: 'https://elevenlabs.io/app/settings/api-keys' },
   custom: { get label() { return t('asrPlatform.openaiCompat') }, consoleUrl: '' },
 }
 
@@ -105,11 +107,12 @@ const GEMINI_TRANSCRIPTION_MODELS = ['gemini-3.5-transcribe'] as const
 // OpenRouter API slugs do not reliably match their display names.
 const OPENROUTER_TRANSCRIPTION_MODELS = [
   'openai/gpt-transcribe',
-  'qwen/qwen3-asr-flash-2026-02-10',
   'qwen/qwen3-asr-1.7b',
   'qwen/qwen3-asr-0.6b',
+  'qwen/qwen-audio-3.1-asr-flash',
   'microsoft/mai-transcribe-2',
   'google/chirp-3',
+  'google/gemini-3.5-transcribe',
   'microsoft/mai-transcribe-1.5',
   'openai/gpt-4o-transcribe',
   'openai/gpt-4o-mini-transcribe',
@@ -118,12 +121,13 @@ const OPENROUTER_TRANSCRIPTION_MODELS = [
   'openai/whisper-1',
   'deepgram/nova-3',
   'meta/muse-voice-transcribe-1.0',
-  'x-ai/grok-stt-1.0',
+  'x-ai/grok-stt-2.0',
   'mistralai/voxtral-mini-transcribe',
   'mistralai/voxtral-small-24b-2507-stt',
   'mistralai/voxtral-mini-3b-2507',
   'nvidia/parakeet-tdt-0.6b-v3',
   'nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b',
+  'nvidia/nemotron-3.5-transcribe',
   'fish-audio/transcribe-1',
 ] as const
 
@@ -251,6 +255,14 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     get blurb() { return t('asrProvider.deepgramFluxBlurb') },
     streaming: true,
     liveOnly: true,
+  },
+  {
+    id: 'elevenlabs',
+    get label() { return t('asrProvider.elevenlabs') },
+    model: ELEVENLABS_ASR_MODEL,
+    platform: 'elevenlabs',
+    availability: 'global',
+    get blurb() { return t('asrProvider.elevenlabsBlurb') },
   },
   {
     id: 'groq_whisper',

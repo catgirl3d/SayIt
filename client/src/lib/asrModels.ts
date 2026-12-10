@@ -57,7 +57,13 @@ export function foldHotwordDelivery(delivery: HotwordDelivery): FoldedHotwordDel
 // These model allowlists mirror the Rust request gates.
 const MODEL_GATED_HOTWORD_MODELS: Record<string, readonly string[]> = {
   openai_transcribe: ['gpt-transcribe'],
-  openrouter_transcribe: ['openai/gpt-transcribe', 'deepgram/nova-3'],
+  openrouter_transcribe: [
+    'openai/gpt-transcribe',
+    'deepgram/nova-3',
+    'x-ai/grok-stt-2.0',
+    'nvidia/nemotron-3.5-transcribe',
+    'google/gemini-3.5-transcribe',
+  ],
 }
 
 export function hotwordDeliveryForModel(
@@ -126,6 +132,8 @@ export function resolveQwenOmniModel(provider: string): string | undefined {
   return QWEN_OMNI_MODEL_MAP[provider]
 }
 
+export const ELEVENLABS_ASR_MODEL = 'scribe_v3'
+
 /** ASR 供应商 key → 显示用的模型 ID */
 const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   doubao_v2: 'Doubao-Seed-ASR-2.0',
@@ -139,6 +147,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
   deepgram_flux: 'flux-general-multi',
+  elevenlabs: ELEVENLABS_ASR_MODEL,
   ...QWEN_OMNI_MODEL_MAP,
 }
 
@@ -199,6 +208,7 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
       ? language
       : undefined
   }
+  if (provider === 'elevenlabs') return language === 'auto' ? undefined : language
   if (provider === 'qwen_realtime') return language === 'auto' ? undefined : language
   return undefined
 }
@@ -208,6 +218,7 @@ export function getCloudAsrSupportedLanguages(provider: string): readonly Speech
   if (provider === 'mimo') return ['zh', 'en']
   if (provider === 'deepgram') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'deepgram_flux') return DEEPGRAM_FLUX_LANGUAGES
+  if (provider === 'elevenlabs') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
 }
 
@@ -276,7 +287,7 @@ export function resolveBadgeLanguage(
 /**
  * Build the `extra` payload for a cloud ASR request. Omni providers carry the
  * resolved model ID plus system-prompt instructions. OpenAI, Gemini, OpenRouter,
- * custom endpoints, Groq and Deepgram carry a model and/or a language; MiMo and
+ * custom endpoints, Groq, Deepgram and ElevenLabs carry a model and/or a language; MiMo and
  * Qwen realtime carry the language when one is set. Providers without any of
  * these fields need no payload.
  */
@@ -301,7 +312,7 @@ export function buildCloudAsrExtra(
     }
   }
   const requestLanguage = resolveCloudAsrLanguageRequest(provider, language)
-  if (provider === 'groq_whisper' || provider === 'deepgram' || provider === 'deepgram_flux') {
+  if (provider === 'groq_whisper' || provider === 'deepgram' || provider === 'deepgram_flux' || provider === 'elevenlabs') {
     if (!selectedModel && !requestLanguage) return undefined
     return {
       ...(selectedModel ? { model: selectedModel } : {}),
