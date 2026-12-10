@@ -1239,6 +1239,8 @@
   "asrProvider.openaiBlurb": "Buffered transcription with OpenAI speech-to-text models.",
   "asrProvider.gemini": "Gemini",
   "asrProvider.geminiBlurb": "Buffered transcription with Gemini speech-to-text.",
+  "asrProvider.geminiLive": "Gemini Live",
+  "asrProvider.geminiLiveBlurb": "Live captions as you speak; needs access to the international internet.",
   "asrProvider.openrouter": "OpenRouter",
   "asrProvider.openrouterBlurb": "Choose a supported buffered transcription model from OpenRouter.",
   "asrProvider.openaiCompat": "OpenAI-compatible ASR",

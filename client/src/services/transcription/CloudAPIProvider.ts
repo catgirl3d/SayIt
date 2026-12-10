@@ -1,5 +1,5 @@
 // Cloud API mode provider
-// Streaming ASR (Doubao; Qwen and Deepgram when live captions are on): audio is sent while recording
+// Streaming ASR (Doubao; Qwen, Deepgram, and Gemini Live when live captions are on): audio is sent while recording
 // Other ASR, or a stream that failed to open: the recording is sent after it ends (buffered, as in BufferedProvider)
 
 import {
@@ -162,8 +162,15 @@ type DeepgramLiveCommands = typeof DEEPGRAM_LIVE_COMMANDS[DeepgramLiveProvider]
 
 type QwenStreamProvider = keyof typeof QWEN_STREAM_COMMANDS
 type QwenStreamCommands = typeof QWEN_STREAM_COMMANDS[QwenStreamProvider]
-type NativeOpenCommand = 'doubao_stream_open' | 'deepgram_stream_open' | 'deepgram_flux_stream_open' | QwenStreamCommands['open']
-type NativeFinishCommand = 'doubao_stream_finish' | 'deepgram_stream_finish' | QwenStreamCommands['finish']
+const GEMINI_STREAM_COMMANDS = {
+  open: 'gemini_stream_open',
+  send: 'gemini_stream_send',
+  finish: 'gemini_stream_finish',
+  close: 'gemini_stream_close',
+} as const
+
+type NativeOpenCommand = 'doubao_stream_open' | 'deepgram_stream_open' | 'deepgram_flux_stream_open' | QwenStreamCommands['open'] | typeof GEMINI_STREAM_COMMANDS['open']
+type NativeFinishCommand = 'doubao_stream_finish' | 'deepgram_stream_finish' | QwenStreamCommands['finish'] | typeof GEMINI_STREAM_COMMANDS['finish']
 
 function getDeepgramLiveCommands(provider: string): DeepgramLiveCommands | null {
   return provider === 'deepgram' || provider === 'deepgram_flux'
@@ -173,6 +180,14 @@ function getDeepgramLiveCommands(provider: string): DeepgramLiveCommands | null 
 
 function isQwenStreamProvider(provider: string): provider is QwenStreamProvider {
   return provider === 'qwen_realtime' || provider === 'qwen_audio_stream'
+}
+
+const STREAMING_PARTIAL_PROVIDER_MAP: Record<string, string> = {
+  doubao_v2: 'doubao',
+  qwen_realtime: 'qwen',
+  qwen_audio_stream: 'qwen_audio_stream',
+  deepgram: 'deepgram',
+  gemini_live: 'gemini_live',
 }
 
 /**
@@ -200,13 +215,15 @@ export class CloudAPIProvider implements TranscriptionProvider {
   private resolvedAsrProvider: string | null = null
   private ready = false
 
-  // Doubao / Qwen / Deepgram streaming state
+  // Doubao / Qwen / Deepgram / Gemini streaming state
   private isDoubaoStream = false
   private isQwenStream = false
   private isDeepgramStream = false
+  private isGeminiStream = false
   private doubaoStreamReady = false
   private qwenStreamReady = false
   private deepgramStreamReady = false
+  private geminiStreamReady = false
   /** The Qwen command set this session uses; null when the run does not take the Qwen streaming path */
   private qwenCommands: QwenStreamCommands | null = null
   private streamStartTime = 0
@@ -215,6 +232,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
 
   // Live streaming display: the unlisten function of the partial-result event subscription
   private partialUnlisten: (() => void) | null = null
+  private expectedPartialProvider: string | null = null
 
   // Streaming send serialization: every audio packet goes through this chain in order, so the closing last
   // packet (Doubao's negative-sequence packet) is always sent last. Otherwise an audio packet could arrive
@@ -226,6 +244,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
   // cancel() first queues the close behind the old open, so the next generation's open can only run after
   // the old close has completed.
   private nativeLifecycleQueue: Promise<void> = Promise.resolve()
+  private nativeClosePromise: Promise<void> = Promise.resolve()
   private liveOwner: LiveOwner | null = null
   private streamStartup: Promise<void> | null = null
   /** Terminal retry failure parked by the streaming startup, bound to the run that produced it. */
@@ -271,9 +290,11 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.isDoubaoStream = false
     this.isQwenStream = false
     this.isDeepgramStream = false
+    this.isGeminiStream = false
     this.doubaoStreamReady = false
     this.qwenStreamReady = false
     this.deepgramStreamReady = false
+    this.geminiStreamReady = false
     this.qwenCommands = null
     this.streamStartTime = performance.now()
     this.pendingChunks = []
@@ -281,6 +302,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.sendLock = Promise.resolve()
     this.streamOpenFailure = null
     this.asrWarning = undefined
+    this.expectedPartialProvider = null
 
     // Determine the provider and open the connection asynchronously; every async step uses only this run's
     // StartOptions snapshot.
@@ -324,21 +346,25 @@ export class CloudAPIProvider implements TranscriptionProvider {
     this.activeStartOpts = undefined
     this.activeProfileSnapshot = null
     const sendLockToDrain = this.sendLock
+    const closeGeminiStream = this.isGeminiStream
     this.sessionActive = false
     this.pcmBuffers = []
     this.pendingChunks = []
     this.streamFinishing = true
+    this.expectedPartialProvider = null
     this.isDoubaoStream = false
     this.isQwenStream = false
     this.isDeepgramStream = false
+    this.isGeminiStream = false
     this.doubaoStreamReady = false
     this.qwenStreamReady = false
     this.deepgramStreamReady = false
+    this.geminiStreamReady = false
     this.qwenCommands = null
     if (this.flushTimer) { clearInterval(this.flushTimer); this.flushTimer = null }
     this.teardownPartials()
     // A live owner closes its own tagged socket; the untagged close must not be sent here.
-    void this.queueNativeClose(sendLockToDrain, this.liveOwner !== null)
+    this.nativeClosePromise = this.queueNativeClose(sendLockToDrain, this.liveOwner !== null, closeGeminiStream)
   }
 
   private enqueueNativeLifecycle<T>(operation: () => Promise<T>): Promise<T> {
@@ -347,7 +373,11 @@ export class CloudAPIProvider implements TranscriptionProvider {
     return result
   }
 
-  private queueNativeClose(sendLockToDrain: Promise<void>, preserveLiveDeepgramOwner = false): Promise<void> {
+  private queueNativeClose(
+    sendLockToDrain: Promise<void>,
+    preserveLiveDeepgramOwner = false,
+    closeGeminiStream = false,
+  ): Promise<void> {
     return this.enqueueNativeLifecycle(async () => {
       await sendLockToDrain.catch(() => { })
       // Close them one by one: each close is a no-op when no session is open, so there is no need to check
@@ -355,8 +385,22 @@ export class CloudAPIProvider implements TranscriptionProvider {
       await invoke('doubao_stream_close').catch(() => { })
       await invoke('qwen_stream_close').catch(() => { })
       await invoke('qwen_audio_stream_close').catch(() => { })
+      if (closeGeminiStream) await invoke(GEMINI_STREAM_COMMANDS.close).catch(() => { })
       if (!preserveLiveDeepgramOwner) await invoke('deepgram_stream_close').catch(() => { })
     })
+  }
+
+  private closeGeminiStreamBeforeFallback(runId: number): Promise<void> {
+    if (!this.isRunCurrent(runId) || !this.isGeminiStream) return Promise.resolve()
+
+    const sendLockToDrain = this.sendLock
+    this.isGeminiStream = false
+    this.geminiStreamReady = false
+    this.nativeClosePromise = this.enqueueNativeLifecycle(async () => {
+      await sendLockToDrain.catch(() => { })
+      await invoke(GEMINI_STREAM_COMMANDS.close).catch(() => { })
+    })
+    return this.nativeClosePromise
   }
 
   private invokeNativeOpen(
@@ -402,9 +446,13 @@ export class CloudAPIProvider implements TranscriptionProvider {
   private async subscribePartials(runId: number): Promise<void> {
     if (this.partialUnlisten) return
     let partialCount = 0
-    const unlisten = await listen<{ text?: string }>('asr-partial', (event) => {
+    const unlisten = await listen<{ provider?: string; text?: string }>('asr-partial', (event) => {
       if (!this.isRunCurrent(runId)) return
       if (!this.sessionActive && this.pcmBuffers.length === 0) return
+      const eventProvider = event.payload?.provider
+      if (eventProvider !== undefined
+        && this.expectedPartialProvider !== null
+        && eventProvider !== this.expectedPartialProvider) return
       const text = event.payload?.text ?? ''
       partialCount++
       // Log only the first one to avoid flooding the log; it proves the frontend really receives the partial
@@ -435,9 +483,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
     // Always keep a full copy (for the buffered path, including a stream fallback, and for saving the audio)
     this.pcmBuffers.push(buffer.slice(0))
 
-    // Doubao / Qwen / Deepgram streaming: collect into pendingChunks, which a timer sends in batches.
+    // Doubao / Qwen / Deepgram / Gemini streaming: collect into pendingChunks, which a timer sends in batches.
     // No new audio is accepted during the finish phase, so no audio packet can follow the last packet.
-    if ((this.isDoubaoStream || this.isQwenStream || this.isDeepgramStream) && !this.streamFinishing) {
+    if ((this.isDoubaoStream || this.isQwenStream || this.isDeepgramStream || this.isGeminiStream) && !this.streamFinishing) {
       this.pendingChunks.push(buffer.slice(0))
     }
   }
@@ -880,16 +928,18 @@ export class CloudAPIProvider implements TranscriptionProvider {
   }
 
 
-  // ── Streaming connection setup (Doubao / Deepgram / Qwen) ──
+  // ── Streaming connection setup (Doubao / Deepgram / Gemini / Qwen) ──
 
   private async tryStartRealtimeStream(
     runId: number,
     startOpts: Readonly<StartOptions>,
     profileSnapshot: Promise<AsrProfile | null>,
   ): Promise<void> {
+    let asrProvider = ''
+    let realtime = false
     try {
       const profile = await profileSnapshot
-      const asrProvider = profile?.provider ?? ''
+      asrProvider = profile?.provider ?? ''
       const qwenWorkspaceId = profile?.workspaceId ?? ''
       if (!this.isRunCurrent(runId)) return
 
@@ -908,8 +958,19 @@ export class CloudAPIProvider implements TranscriptionProvider {
       // current provider to be actually ready under its current configuration (qwen_realtime needs a WorkspaceId).
       const settingOn = Boolean(await getSetting<boolean>('streamingDisplayEnabled'))
       if (!this.isRunCurrent(runId)) return
-      const realtime = (settingOn || Boolean(startOpts.streamingDisplay)) && isStreamingDisplayReady(asrProvider, qwenWorkspaceId)
+      realtime = (settingOn || Boolean(startOpts.streamingDisplay)) && isStreamingDisplayReady(asrProvider, qwenWorkspaceId)
       addRuntimeEvent('info', 'cloud_api', 'Streaming display decision', { asrProvider, settingOn, startOpt: Boolean(startOpts.streamingDisplay), hasWorkspace: Boolean(qwenWorkspaceId), realtime, runId })
+      const shouldStartGeminiStream = asrProvider === 'gemini_live' && realtime && !startOpts.disableStreaming
+      if (asrProvider === 'gemini_live' && realtime) {
+        await this.nativeClosePromise
+        if (!this.isRunCurrent(runId)) return
+      }
+      if (shouldStartGeminiStream) {
+        // Set the stream state before the native open so audio captured during setup is retained for both paths.
+        this.isGeminiStream = true
+        this.pendingChunks = this.pcmBuffers.slice()
+      }
+      this.expectedPartialProvider = realtime ? STREAMING_PARTIAL_PROVIDER_MAP[asrProvider] ?? null : null
       if (realtime) {
         // Subscribe to partial results first, so no frames are lost between opening the connection and subscribing
         await this.subscribePartials(runId)
@@ -954,6 +1015,18 @@ export class CloudAPIProvider implements TranscriptionProvider {
         this.reportWarning(runId, open.payload)
         this.deepgramStreamReady = true
         addRuntimeEvent('info', 'cloud_api', 'Deepgram streaming: ready')
+      } else if (asrProvider === 'gemini_live' && realtime && !startOpts.disableStreaming) {
+        if (!profile) return
+
+        addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: connecting')
+        const open = await this.invokeNativeOpen(runId, GEMINI_STREAM_COMMANDS.open, {
+          config: buildAsrProviderConfig(profile, normalizeSpeechInputLanguage(startOpts.language)),
+          sampleRate: PCM_SAMPLE_RATE,
+          hotwords: startOpts.hotwords ?? [],
+        })
+        if (!open.opened || !this.isRunCurrent(runId)) return
+        this.geminiStreamReady = true
+        addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: ready')
       } else if (isQwenStreamProvider(asrProvider) && realtime) {
         // Qwen streaming: only when live captions are on and this configuration is
         // actually ready does the run take the streaming WebSocket.
@@ -996,7 +1069,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
       // Start a timer that sends one batch every 200ms (no new sends are triggered during the finish phase)
       this.flushTimer = setInterval(() => {
         if (!this.isRunCurrent(runId) || this.streamFinishing) return
-        const ready = this.doubaoStreamReady || this.qwenStreamReady || this.deepgramStreamReady
+        const ready = this.doubaoStreamReady || this.qwenStreamReady || this.deepgramStreamReady || this.geminiStreamReady
         if (ready && this.pendingChunks.length > 0) {
           void this.flushPendingChunks(runId)
         }
@@ -1012,9 +1085,11 @@ export class CloudAPIProvider implements TranscriptionProvider {
       this.isDoubaoStream = false
       this.isQwenStream = false
       this.isDeepgramStream = false
+      this.isGeminiStream = asrProvider === 'gemini_live' && realtime && !startOpts.disableStreaming
       this.doubaoStreamReady = false
       this.qwenStreamReady = false
       this.deepgramStreamReady = false
+      this.geminiStreamReady = false
       this.qwenCommands = null
       this.teardownPartials()
     }
@@ -1039,13 +1114,15 @@ export class CloudAPIProvider implements TranscriptionProvider {
           await invoke('deepgram_stream_send', { pcmB64: b64 })
         } else if (this.isQwenStream && this.qwenCommands) {
           await invoke(this.qwenCommands.send, { pcmB64: b64 })
+        } else if (this.isGeminiStream && this.geminiStreamReady) {
+          await invoke(GEMINI_STREAM_COMMANDS.send, { pcmB64: b64 })
         }
       } catch (err) {
         addRuntimeEvent('warn', 'cloud_api', 'Streaming send failed', { error: String(err) })
         // A dropped frame cannot be recovered on the socket. Stop streaming so the
-        // stop path re-transcribes the retained full recording through Deepgram's
-        // prerecorded endpoint instead of returning a partial transcript.
+        // stop path re-transcribes the retained full recording through the buffered route.
         if (this.isDeepgramStream) this.deepgramStreamReady = false
+        if (this.isGeminiStream) this.geminiStreamReady = false
       }
     }
     // Append to the tail of the send chain and run serially (continue whether the previous send succeeded or failed)
@@ -1095,8 +1172,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
       // can be switched while a recognition is still in flight.
       const { engine: requestEngine, model: requestModel } = resolveAsrRequestMetadata(profile)
 
-      if (awaitsDeepgramKeytermStartup(profile, startOpts)) {
+      if (awaitsDeepgramKeytermStartup(profile, startOpts) || asrProvider === 'gemini_live') {
         await this.streamStartup
+        if (asrProvider === 'gemini_live') await this.nativeClosePromise
         if (!this.isRunCurrent(runId)) return
       }
       if (this.streamOpenFailure?.runId === runId) throw this.streamOpenFailure.error
@@ -1117,15 +1195,15 @@ export class CloudAPIProvider implements TranscriptionProvider {
       await this.sendLock
       if (!this.isRunCurrent(runId)) return
 
-      if ((this.isDoubaoStream && this.doubaoStreamReady) || (this.isDeepgramStream && this.deepgramStreamReady) || (this.isQwenStream && this.qwenStreamReady)) {
+      if ((this.isDoubaoStream && this.doubaoStreamReady) || (this.isDeepgramStream && this.deepgramStreamReady) || (this.isQwenStream && this.qwenStreamReady) || (this.isGeminiStream && this.geminiStreamReady)) {
         if (this.isDoubaoStream) {
           addRuntimeEvent('info', 'cloud_api', 'Doubao streaming: sending finish')
           const finishStart = performance.now()
           // The streaming connection can die mid-recording: the server ends the session early, the connection is
           // reset, or the finish times out. The full recording is still in pcmBuffers, so the buffered upload below
           // runs once for it, the same request as "Transcribe again" in History. If that also fails, the error is
-          // reported as before. The buffered retry covers Doubao and Qwen realtime when their finish fails. Deepgram
-          // already falls back on a failed send, but a Deepgram finish failure is not retried.
+          // reported as before. The buffered retry covers Doubao, Qwen realtime, and Gemini Live when their finish
+          // fails. Deepgram already falls back on a failed send, but a Deepgram finish failure is not retried.
           try {
             const text = await this.invokeNativeFinish(runId, 'doubao_stream_finish')
             if (text === undefined || !this.isRunCurrent(runId)) return
@@ -1148,6 +1226,21 @@ export class CloudAPIProvider implements TranscriptionProvider {
           asrMs = Math.round(performance.now() - finishStart)
           streamedOk = true
           addRuntimeEvent('info', 'cloud_api', 'Deepgram streaming: recognition complete', { asrMs, textLen: asrText.length })
+        } else if (this.isGeminiStream) {
+          addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: sending finish')
+          const finishStart = performance.now()
+          try {
+            const text = await this.invokeNativeFinish(runId, GEMINI_STREAM_COMMANDS.finish)
+            if (text === undefined || !this.isRunCurrent(runId)) return
+            asrText = text
+            asrMs = Math.round(performance.now() - finishStart)
+            streamedOk = true
+            addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: recognition complete', { asrMs, textLen: asrText.length })
+          } catch (err) {
+            if (!this.isRunCurrent(runId)) return
+            addRuntimeEvent('warn', 'cloud_api', 'Gemini Live streaming finish failed; retrying with buffered upload', { error: String(err), durationSec })
+            this.geminiStreamReady = false
+          }
         } else {
           // The command set is assigned before qwenStreamReady is set; this only narrows the type.
           // If it really is empty, throw instead of quietly returning empty text (an empty result would be
@@ -1174,8 +1267,12 @@ export class CloudAPIProvider implements TranscriptionProvider {
       }
 
       if (!streamedOk) {
-        // No ready stream (a non-streaming provider, or a stream that failed to open), or a Doubao/Qwen stream
-        // finish failed: send the recording after it ends
+        if (asrProvider === 'gemini_live' && this.isGeminiStream && !this.geminiStreamReady) {
+          await this.closeGeminiStreamBeforeFallback(runId)
+          if (!this.isRunCurrent(runId)) return
+        }
+        // No ready stream (a non-streaming provider, or a stream that failed to open), or a stream finish failed:
+        // send the recording after it ends.
         const merged = concatByteChunks(this.pcmBuffers)
         // Context words are dropped only by Deepgram. Every other engine gets the plain piece, byte for byte as before.
         const leadingContextMs = startOpts.leadingContextMs ?? 0

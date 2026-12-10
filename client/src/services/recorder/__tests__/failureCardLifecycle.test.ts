@@ -586,6 +586,34 @@ describe('recorder failure cards', () => {
     expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
   })
 
+  it('keeps the Gemini Live model in history for an empty ASR result', async () => {
+    const historyStarted = deferred<Record<string, unknown>>()
+    harness.addHistory.mockImplementation((record: Record<string, unknown>) => {
+      historyStarted.resolve(record)
+      return Promise.resolve()
+    })
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 93)
+    callbacksFor(recorder).onASR?.({
+      text: '',
+      asrMs: 10,
+      durationSec: 1,
+      asrEngine: 'gemini_live',
+      asrModel: 'gemini-3.5-transcribe-live',
+    })
+
+    const record = await historyStarted.promise
+    await flushMicrotasks()
+    expect(harness.addHistory).toHaveBeenCalledTimes(1)
+    expect(record).toMatchObject({
+      asrProvider: 'gemini-3.5-transcribe-live',
+      asrText: '',
+      isEmpty: true,
+    })
+    expect(overlayPayloads('present_overlay').map((payload) => payload.state)).toContain('toast')
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+  })
+
   it('keeps the Deepgram keyterm warning on the no-speech toast when the retry returns no speech', async () => {
     const recorder = new RecorderOrchestrator()
     prepareRun(recorder, 92)

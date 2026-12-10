@@ -27,6 +27,10 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 
+### Added
+#### Desktop Client
+- Gemini Live is now available as a live-caption recognition option that shows text as you speak.
+
 ## v0.4.1 — 2026-12-09
 
 ### Added

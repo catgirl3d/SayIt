@@ -63,6 +63,7 @@ describe('resolveAsrDisplayModel', () => {
     expect(resolveAsrDisplayModel('qwen_audio_stream')).toBe('qwen-audio-3.1-asr-flash-streaming')
     expect(resolveAsrDisplayModel('mimo')).toBe('mimo-v2.5-asr')
     expect(resolveAsrDisplayModel('groq_whisper')).toBe('whisper-large-v3-turbo')
+    expect(resolveAsrDisplayModel('gemini_live')).toBe('gemini-3.5-transcribe-live')
     expect(resolveAsrDisplayModel('deepgram')).toBe('nova-3')
     expect(resolveAsrDisplayModel('deepgram_flux')).toBe('flux-general-multi')
     expect(resolveAsrDisplayModel('elevenlabs')).toBe('scribe_v3')
@@ -120,6 +121,7 @@ describe('cloud ASR language capabilities', () => {
     expect(getCloudAsrSupportedLanguages('deepgram')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('deepgram_flux')).toEqual(['ru', 'en', 'de'])
     expect(getCloudAsrSupportedLanguages('elevenlabs')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
+    expect(getCloudAsrSupportedLanguages('gemini_live')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('qwen')).toBeNull()
   })
 
@@ -143,6 +145,11 @@ describe('streaming display readiness', () => {
     expect(isStreamingDisplayReady('deepgram')).toBe(true)
   })
 
+  it('marks Gemini Live as streaming-capable and ready with just an API key', () => {
+    expect(isStreamingDisplayCapable('gemini_live')).toBe(true)
+    expect(isStreamingDisplayReady('gemini_live')).toBe(true)
+  })
+
   it('keeps the Qwen realtime workspace requirement', () => {
     expect(isStreamingDisplayReady('qwen_realtime')).toBe(false)
     expect(isStreamingDisplayReady('qwen_realtime', 'ws-1')).toBe(true)
@@ -155,7 +162,7 @@ describe('live computer-audio recognition support', () => {
     expect(isLiveRecognitionProvider('deepgram_flux')).toBe(true)
     expect(isLiveOnlyAsrProvider('deepgram_flux')).toBe(true)
     expect(isLiveOnlyAsrProvider('deepgram')).toBe(false)
-    for (const provider of ['doubao_v2', 'qwen', 'qwen_realtime', 'qwen_audio_stream', 'mimo', 'groq_whisper', 'elevenlabs', '']) {
+    for (const provider of ['doubao_v2', 'qwen', 'qwen_realtime', 'qwen_audio_stream', 'mimo', 'groq_whisper', 'elevenlabs', 'gemini_live', '']) {
       expect(isLiveRecognitionProvider(provider), provider).toBe(false)
     }
   })
@@ -316,6 +323,13 @@ describe('buildCloudAsrExtra', () => {
     })
     expect(buildCloudAsrExtra('gemini_transcribe', 'auto', undefined, 'gemini-3.5-transcribe')).toEqual({
       model: 'gemini-3.5-transcribe',
+    })
+    expect(buildCloudAsrExtra('gemini_live', 'uk', undefined, 'gemini-3.5-transcribe-live')).toEqual({
+      model: 'gemini-3.5-transcribe-live',
+      language: 'uk',
+    })
+    expect(buildCloudAsrExtra('gemini_live', 'auto', undefined, 'gemini-3.5-transcribe-live')).toEqual({
+      model: 'gemini-3.5-transcribe-live',
     })
     expect(buildCloudAsrExtra('openrouter_transcribe', 'zh', undefined, 'qwen/qwen3-asr-1.7b')).toEqual({
       model: 'qwen/qwen3-asr-1.7b',

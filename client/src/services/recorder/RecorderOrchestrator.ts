@@ -1425,6 +1425,7 @@ export class RecorderOrchestrator {
             hasQwen38OmniMetadata
             || result.asrEngine === 'openai_transcribe'
             || result.asrEngine === 'gemini_transcribe'
+            || result.asrEngine === 'gemini_live'
             || result.asrEngine === 'openrouter_transcribe'
             || result.asrEngine === CUSTOM_ASR_PROVIDER
           )

@@ -28,6 +28,7 @@ const CLOUD_PROVIDERS = new Set([
   'elevenlabs',
   'openai_transcribe',
   'gemini_transcribe',
+  'gemini_live',
   'openrouter_transcribe',
   'openai',
   'openai_compat',

@@ -105,6 +105,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       'Deepgram Flux',
       'ElevenLabs Scribe',
       'Gemini',
+      'Gemini Live',
       'Groq Whisper',
       'OpenAI',
       'OpenRouter',
@@ -184,6 +185,15 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       platform: 'gemini',
       model: 'gemini-3.5-transcribe',
       models: ['gemini-3.5-transcribe'],
+    })
+    expect(findAsrProvider('gemini_live')).toMatchObject({
+      id: 'gemini_live',
+      label: 'Gemini Live',
+      model: 'gemini-3.5-transcribe-live',
+      models: ['gemini-3.5-transcribe-live'],
+      platform: 'gemini',
+      availability: 'global',
+      streaming: true,
     })
     expect(findAsrProvider('openrouter_transcribe')).toMatchObject({
       platform: 'openrouter',
@@ -529,10 +539,12 @@ describe('parseAsrProfiles 容错', () => {
     expect(parseAsrProfiles([
       { id: 'legacy-openai', provider: 'openai_transcribe', apiKey: 'openai-key' },
       { id: 'legacy-gemini', provider: 'gemini_transcribe', apiKey: 'gemini-key' },
+      { id: 'legacy-gemini-live', provider: 'gemini_live', apiKey: 'gemini-key' },
       { id: 'legacy-openrouter', provider: 'openrouter_transcribe', apiKey: 'openrouter-key' },
     ]).map((profile) => profile.model)).toEqual([
       'gpt-transcribe',
       'gemini-3.5-transcribe',
+      'gemini-3.5-transcribe-live',
       'openai/gpt-transcribe',
     ])
   })

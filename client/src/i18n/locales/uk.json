@@ -1232,6 +1232,8 @@
   "asrProvider.openaiBlurb": "Пакетне транскрибування за допомогою моделей розпізнавання мовлення OpenAI.",
   "asrProvider.gemini": "Gemini",
   "asrProvider.geminiBlurb": "Пакетне транскрибування за допомогою моделі розпізнавання мовлення Gemini.",
+  "asrProvider.geminiLive": "Gemini Live",
+  "asrProvider.geminiLiveBlurb": "Субтитри в реальному часі під час мовлення; потрібен доступ до міжнародного інтернету.",
   "asrProvider.openrouter": "OpenRouter",
   "asrProvider.openrouterBlurb": "Виберіть підтримувану модель пакетного транскрибування в OpenRouter.",
   "asrProvider.openaiCompat": "ASR із сумісним API OpenAI",
