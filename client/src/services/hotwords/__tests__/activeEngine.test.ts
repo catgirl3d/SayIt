@@ -103,6 +103,12 @@ describe('loadDictationHotwordEngine', () => {
 
       mocks.loadActiveAsrProfile.mockResolvedValueOnce({ provider: 'deepgram' })
       await expect(loadDictationHotwordEngine()).resolves.toMatchObject({ deepgramKeytermsEnabled: false })
+
+      mocks.loadActiveAsrProfile.mockResolvedValueOnce({ provider: 'deepgram_flux', deepgramKeytermsEnabled: true })
+      await expect(loadDictationHotwordEngine()).resolves.toMatchObject({
+        capabilityKey: 'deepgram_flux',
+        deepgramKeytermsEnabled: false,
+      })
     })
 
     it('claims no engine while no ASR service is configured', async () => {

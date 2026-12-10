@@ -501,6 +501,13 @@ describe('transcribeWithAsrProfile', () => {
     expect(invokeMock.mock.calls[0][1].request).not.toHaveProperty('leading_context_ms')
   })
 
+  it('rejects Flux before dispatching a batch transcription request', async () => {
+    const input = standardInput({ profile: emptyAsrProfile('deepgram_flux') })
+
+    await expect(transcribeWithAsrProfile(input)).rejects.toThrow(/streaming-only/i)
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+
   it('forwards provided hotwords in the standard request', async () => {
     const input = standardInput({ hotwords: ['SayIt'] })
     invokeMock.mockResolvedValue({ text: 'recognized', elapsed_ms: 24 })

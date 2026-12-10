@@ -1,5 +1,6 @@
 import * as bridge from './bridge'
 import { t } from '@/i18n'
+import { isLiveOnlyAsrProvider, validateLiveSourceLanguage } from '@/lib/asrModels'
 import { getPromptPresets, getSetting, TRANSLATION_PRESET_PREFIX } from './store'
 import { normalizeSpeechInputLanguage, type SpeechInputLanguage } from './speechInputLanguage'
 import { cleanBatchCaptionText, endsSentence } from './batchCaptionText'
@@ -60,7 +61,7 @@ import {
   updateSubtitleOverlay,
 } from './recorder'
 import { getProvider } from './transcription'
-import { describeAsrMissing, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { describeAsrMissing, findAsrProvider, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
 import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
 import { loadAiProfileById } from '@/services/settings/aiProfileStore'
@@ -322,6 +323,7 @@ export class SystemAudioSession {
   private liveSettleTimer: ReturnType<typeof setTimeout> | null = null
   private settledCaptionPhraseId: number | null = null
   private liveRequested = false
+  private liveRequired = false
   private liveSelected = false
   private liveSession: LiveAsrSession | null = null
   private liveSessionId: string | null = null
@@ -619,6 +621,7 @@ export class SystemAudioSession {
     // A new session must not inherit snapshots from the previous one.
     this.asrProfileSnapshot = undefined
     this.aiConfigSnapshot = undefined
+    this.liveRequired = false
     // A user start opens the optional transcript journal; pause, resume, and recovery keep it.
     this.freshStart = true
     await this.begin()
@@ -722,7 +725,16 @@ export class SystemAudioSession {
         }
         this.provider = provider
         this.localModelId = this.provider.mode === 'local' ? await getSetting<string>('localAsr.modelId') : ''
-        this.liveRequested = liveRecognitionEnabled === true && typeof this.provider.openLive === 'function'
+        this.liveRequired = isLiveOnlyAsrProvider(this.asrProfileSnapshot?.provider ?? '')
+        const asrProvider = this.asrProfileSnapshot?.provider ?? ''
+        const liveSourceLanguageError = validateLiveSourceLanguage(asrProvider, language)
+        if (liveSourceLanguageError) {
+          const label = findAsrProvider(asrProvider)?.label ?? asrProvider
+          const message = t(liveSourceLanguageError, { label })
+          this.fail(message, message)
+          return
+        }
+        this.liveRequested = this.liveRequired || (liveRecognitionEnabled === true && typeof this.provider.openLive === 'function')
         this.liveSelected = false
         this.snapshot = { ...this.snapshot, liveRecognition: false }
       }
@@ -824,7 +836,8 @@ export class SystemAudioSession {
       })
       if (generation !== this.generation) return
       if (!provider.isReady()) throw new Error(t('systemAudio.notReady'))
-      if (this.liveRequested && provider.openLive) {
+      if (this.liveRequested) {
+        if (!provider.openLive) throw new Error(t('systemAudio.notReady'))
         const live = await provider.openLive({ ...this.startOptions!, runId: ++sequence }, {
           onResult: (result) => this.receiveLiveResult(generation, result),
           onError: (error) => {
@@ -841,7 +854,7 @@ export class SystemAudioSession {
           return
         }
         if (!live) {
-          if (reuseSnapshot) throw new Error(t('systemAudio.notReady'))
+          if (this.liveRequired || reuseSnapshot) throw new Error(t('systemAudio.notReady'))
           this.liveRequested = false
           this.liveSelected = false
           this.liveAccumulator = null
@@ -1720,6 +1733,7 @@ export class SystemAudioSession {
       await this.starting
       await this.liveRecovery
       this.liveRequested = false
+      this.liveRequired = false
       this.clearWork()
       const journal = this.journal
       this.journal = null

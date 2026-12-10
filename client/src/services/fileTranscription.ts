@@ -7,9 +7,12 @@ import {
   buildAsrProviderConfig,
   describeAsrMissing,
   findAsrProvider,
+  supportsBatchAsr,
   type AsrProviderConfig,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
+import { isLiveOnlyAsrProvider } from '@/lib/asrModels'
+import { t } from '@/i18n'
 import { localModelDisplayName } from '@/i18n/displayNames'
 import { releaseFileTranscription, reserveFileTranscription, setFileTranscriptionAdmissionReady } from './recorder'
 
@@ -312,8 +315,9 @@ export class FileTranscriptionService {
 
   async getCloudProfiles(): Promise<{ profiles: FileTranscriptionCloudProfile[]; activeId: string }> {
     const state = await loadAsrProfiles()
+    const eligibleProfiles = state.profiles.filter(supportsBatchAsr)
     const windowOptionsByProvider = new Map<string, CloudWindowOptions>()
-    const providers = [...new Set(state.profiles.map((profile) => profile.provider))]
+    const providers = [...new Set(eligibleProfiles.map((profile) => profile.provider))]
     // The window options only refine an optional control, so a failed lookup is
     // recorded on the affected profiles instead of failing the whole profile list.
     await Promise.all(providers.map(async (provider) => {
@@ -325,10 +329,12 @@ export class FileTranscriptionService {
       }
     }))
     return {
-      profiles: state.profiles.map((profile) =>
+      profiles: eligibleProfiles.map((profile) =>
         this.cloudProfileMetadata(profile, windowOptionsByProvider.get(profile.provider) ?? NO_CLOUD_WINDOW_OPTIONS),
       ),
-      activeId: state.activeId,
+      activeId: eligibleProfiles.some((profile) => profile.id === state.activeId)
+        ? state.activeId
+        : (eligibleProfiles[0]?.id ?? ''),
     }
   }
 
@@ -571,7 +577,7 @@ export class FileTranscriptionService {
       // The canonical readiness predicate shared with the settings cards and
       // mode status; the page needs the verdict, never the credentials.
       missing: describeAsrMissing(profile),
-      ...(entry?.platform === 'deepgram' && {
+      ...(profile.provider === 'deepgram' && {
         deepgramKeytermsEnabled: profile.deepgramKeytermsEnabled === true,
       }),
     }
@@ -587,6 +593,10 @@ export class FileTranscriptionService {
     const state = await loadAsrProfiles()
     const profile = state.profiles.find(({ id }) => id === cloudProfileId)
     if (!profile) throw new Error(`Cloud ASR profile not found: ${cloudProfileId}`)
+    if (isLiveOnlyAsrProvider(profile.provider)) {
+      const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+      throw new Error(t('asr.err.liveOnlyBatch', { label }))
+    }
     const profileSnapshot = { ...profile }
     const metadata = this.cloudProfileMetadata(profileSnapshot)
     const cloud = {

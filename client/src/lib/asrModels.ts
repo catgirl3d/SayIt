@@ -1,5 +1,8 @@
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 
+export const DEEPGRAM_FLUX_LANGUAGES = ['ru', 'en', 'de'] as const satisfies readonly SpeechInputLanguage[]
+export type LiveSourceLanguageErrorKey = 'asr.err.deepgramFluxLanguageUnsupported'
+
 export type HotwordDelivery =
   | 'vocabulary'
   | 'context'
@@ -143,6 +146,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   gemini_transcribe: 'gemini-3.5-transcribe',
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
+  deepgram_flux: 'flux-general-multi',
   elevenlabs: ELEVENLABS_ASR_MODEL,
   ...QWEN_OMNI_MODEL_MAP,
 }
@@ -168,7 +172,8 @@ export function isStreamingDisplayCapable(provider: string): boolean {
  *   a live check of 3.1.
  * - qwen_realtime (qwen3-asr-flash-realtime) requires a Beijing workspace ID for its regional endpoint.
  * - qwen (qwen3-asr-flash) is non-streaming and does not support live captions.
- * - deepgram streams over its own WebSocket and needs nothing beyond the API key.
+ * - Deepgram Nova-3 profiles provide the normal-dictation live-display path and need nothing
+ *   beyond the API key; Flux is live-only and intentionally excluded from this gate.
  */
 export function isStreamingDisplayReady(provider: string, qwenWorkspaceId?: string): boolean {
   if (provider === 'doubao_v2') return true
@@ -180,11 +185,16 @@ export function isStreamingDisplayReady(provider: string, qwenWorkspaceId?: stri
   return false
 }
 
-/** Whether a cloud ASR provider can run live computer-audio recognition. Only Deepgram opens a
+/** Whether a cloud ASR provider can run live computer-audio recognition. Deepgram profiles open a
  * live stream today; every other provider keeps batch recognition. Shared by the runtime gate in
  * CloudAPIProvider.openLive and by the Computer subtitles page so both stay in sync. */
 export function isLiveRecognitionProvider(provider: string): boolean {
-  return provider === 'deepgram'
+  return provider === 'deepgram' || provider === 'deepgram_flux'
+}
+
+/** Flux can only be used by the Computer subtitles live-recognition path. */
+export function isLiveOnlyAsrProvider(provider: string): boolean {
+  return provider === 'deepgram_flux'
 }
 
 export function resolveCloudAsrLanguageRequest(provider: string, language: SpeechInputLanguage): string | undefined {
@@ -193,17 +203,33 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
   // Nova-3 recognizes every SayIt language explicitly (ru, uk, en, de, zh); only
   // "auto" falls through to its multilingual code-switching mode.
   if (provider === 'deepgram') return language === 'auto' ? undefined : language
+  if (provider === 'deepgram_flux') {
+    return DEEPGRAM_FLUX_LANGUAGES.some((supportedLanguage) => supportedLanguage === language)
+      ? language
+      : undefined
+  }
   if (provider === 'elevenlabs') return language === 'auto' ? undefined : language
   if (provider === 'qwen_realtime') return language === 'auto' ? undefined : language
   return undefined
 }
 
-export function getCloudAsrSupportedLanguages(provider: string): SpeechInputLanguage[] | null {
+export function getCloudAsrSupportedLanguages(provider: string): readonly SpeechInputLanguage[] | null {
   if (provider === 'groq_whisper') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'mimo') return ['zh', 'en']
   if (provider === 'deepgram') return ['ru', 'uk', 'en', 'de', 'zh']
+  if (provider === 'deepgram_flux') return DEEPGRAM_FLUX_LANGUAGES
   if (provider === 'elevenlabs') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
+}
+
+export function validateLiveSourceLanguage(
+  provider: string,
+  language: SpeechInputLanguage,
+): LiveSourceLanguageErrorKey | null {
+  if (provider !== 'deepgram_flux' || language === 'auto') return null
+  return DEEPGRAM_FLUX_LANGUAGES.some((supportedLanguage) => supportedLanguage === language)
+    ? null
+    : 'asr.err.deepgramFluxLanguageUnsupported'
 }
 
 /**
@@ -286,7 +312,7 @@ export function buildCloudAsrExtra(
     }
   }
   const requestLanguage = resolveCloudAsrLanguageRequest(provider, language)
-  if (provider === 'groq_whisper' || provider === 'deepgram' || provider === 'elevenlabs') {
+  if (provider === 'groq_whisper' || provider === 'deepgram' || provider === 'deepgram_flux' || provider === 'elevenlabs') {
     if (!selectedModel && !requestLanguage) return undefined
     return {
       ...(selectedModel ? { model: selectedModel } : {}),

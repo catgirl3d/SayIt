@@ -20,7 +20,7 @@ describe('deepgramHotwordNotice', () => {
   })
 
   it('stays silent for every other provider', () => {
-    for (const provider of ['groq_whisper', 'qwen', 'local', null]) {
+    for (const provider of ['groq_whisper', 'qwen', 'deepgram_flux', 'local', null]) {
       expect(
         deepgramHotwordNotice({ provider, keytermsEnabled: false, tokenEstimate: HOTWORD_TOKEN_BUDGET + 1 }),
       ).toBeNull()

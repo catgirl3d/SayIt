@@ -2,11 +2,18 @@
 // Streaming ASR (Doubao; Qwen and Deepgram when live captions are on): audio is sent while recording
 // Other ASR, or a stream that failed to open: the recording is sent after it ends (buffered, as in BufferedProvider)
 
-import { isLiveRecognitionProvider, isQwenOmniProvider, isStreamingDisplayReady } from '@/lib/asrModels'
+import {
+  isLiveOnlyAsrProvider,
+  isLiveRecognitionProvider,
+  isQwenOmniProvider,
+  isStreamingDisplayReady,
+  validateLiveSourceLanguage,
+} from '@/lib/asrModels'
 import { concatByteChunks } from '@/lib/bytes'
 import {
   buildAsrProviderConfig,
   effectiveAsrCredentials,
+  findAsrProvider,
   resolveAsrRequestMetadata,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
@@ -21,6 +28,7 @@ import { getSetting } from '../store'
 import { restoreHotwordSpacing } from '../textPostProcess'
 import { addRuntimeEvent } from '../debugLog'
 import { PCM_BYTES_PER_SECOND, PCM_SAMPLE_RATE } from '../pcmFormat'
+import { t } from '@/i18n'
 import { resolveAiPolishRoute } from './aiPolicy'
 import { polishWithClientAi, skipPolish } from './clientAiPolish'
 import { logAiOutcome, outcomeToResultFields, resolveAiOutcome } from './aiOutcome'
@@ -76,6 +84,7 @@ interface LiveOwner {
   callbacks: LiveAsrCallbacks
   asrEngine: string
   asrModel: string
+  commands: DeepgramLiveCommands | null
   cancelled: boolean
   closing: boolean
   terminalError: Error | null
@@ -133,10 +142,34 @@ const QWEN_STREAM_COMMANDS = {
   },
 } as const
 
+const DEEPGRAM_LIVE_COMMANDS = {
+  deepgram: {
+    open: 'deepgram_stream_open',
+    send: 'deepgram_stream_send',
+    finalize: 'deepgram_stream_finalize',
+    close: 'deepgram_stream_close',
+  },
+  deepgram_flux: {
+    open: 'deepgram_flux_stream_open',
+    send: 'deepgram_flux_stream_send',
+    finalize: 'deepgram_flux_stream_finalize',
+    close: 'deepgram_flux_stream_close',
+  },
+} as const
+
+type DeepgramLiveProvider = keyof typeof DEEPGRAM_LIVE_COMMANDS
+type DeepgramLiveCommands = typeof DEEPGRAM_LIVE_COMMANDS[DeepgramLiveProvider]
+
 type QwenStreamProvider = keyof typeof QWEN_STREAM_COMMANDS
 type QwenStreamCommands = typeof QWEN_STREAM_COMMANDS[QwenStreamProvider]
-type NativeOpenCommand = 'doubao_stream_open' | 'deepgram_stream_open' | QwenStreamCommands['open']
+type NativeOpenCommand = 'doubao_stream_open' | 'deepgram_stream_open' | 'deepgram_flux_stream_open' | QwenStreamCommands['open']
 type NativeFinishCommand = 'doubao_stream_finish' | 'deepgram_stream_finish' | QwenStreamCommands['finish']
+
+function getDeepgramLiveCommands(provider: string): DeepgramLiveCommands | null {
+  return provider === 'deepgram' || provider === 'deepgram_flux'
+    ? DEEPGRAM_LIVE_COMMANDS[provider]
+    : null
+}
 
 function isQwenStreamProvider(provider: string): provider is QwenStreamProvider {
   return provider === 'qwen_realtime' || provider === 'qwen_audio_stream'
@@ -464,6 +497,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
       callbacks,
       asrEngine: '',
       asrModel: '',
+      commands: null,
       cancelled: false,
       closing: false,
       terminalError: null,
@@ -484,27 +518,42 @@ export class CloudAPIProvider implements TranscriptionProvider {
     try {
       const loadedProfile = startOptions.asrProfile ?? await loadActiveAsrProfile()
       if (!this.isLiveOwnerCurrent(owner)) return null
-      if (!loadedProfile || !isLiveRecognitionProvider(loadedProfile.provider)) {
+      const commands = loadedProfile ? getDeepgramLiveCommands(loadedProfile.provider) : null
+      if (!loadedProfile || !isLiveRecognitionProvider(loadedProfile.provider) || !commands) {
         await this.closeLiveOwner(owner)
         return null
       }
 
       const profile = { ...loadedProfile }
+      owner.commands = commands
       const metadata = resolveAsrRequestMetadata(profile)
       owner.asrEngine = metadata.engine
       owner.asrModel = metadata.model ?? profile.model
+      const language = normalizeSpeechInputLanguage(startOptions.language)
+      const liveSourceLanguageError = validateLiveSourceLanguage(profile.provider, language)
+      if (liveSourceLanguageError) {
+        const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+        throw new Error(t(liveSourceLanguageError, { label }))
+      }
 
       if (!await this.subscribeLiveEvents(owner)) {
         await this.closeLiveOwner(owner)
         return null
       }
 
-      const openOperation = this.invokeLiveNative(owner, 'deepgram_stream_open', {
-        config: buildAsrProviderConfig(profile, normalizeSpeechInputLanguage(startOptions.language)),
-        sampleRate: PCM_SAMPLE_RATE,
-        hotwords: startOptions.hotwords ?? [],
-        sessionId: owner.sessionId,
-      }, LIVE_OPEN_STALL_MS, () => {
+      const openArgs = profile.provider === 'deepgram'
+        ? {
+          config: buildAsrProviderConfig(profile, language),
+          sampleRate: PCM_SAMPLE_RATE,
+          hotwords: startOptions.hotwords ?? [],
+          sessionId: owner.sessionId,
+        }
+        : {
+          config: buildAsrProviderConfig(profile, language),
+          sampleRate: PCM_SAMPLE_RATE,
+          sessionId: owner.sessionId,
+        }
+      const openOperation = this.invokeLiveNative(owner, commands.open, openArgs, LIVE_OPEN_STALL_MS, () => {
         if (!this.isLiveOwnerCurrent(owner) || owner.terminalError) return false
         owner.nativeOpenAttempted = true
         return true
@@ -691,9 +740,11 @@ export class CloudAPIProvider implements TranscriptionProvider {
       if (nextOperation.kind === 'finalize') {
         owner.operations.shift()
         try {
+          const command = owner.commands?.finalize
+          if (!command) throw new Error('Live ASR command family was not selected before Finalize')
           await this.invokeLiveNative(
             owner,
-            'deepgram_stream_finalize',
+            command,
             { sessionId: owner.sessionId },
             LIVE_OPERATION_STALL_MS,
             () => {
@@ -713,7 +764,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
 
       const batch = this.takeLiveAudioBatch(owner)
       try {
-        await this.invokeLiveNative(owner, 'deepgram_stream_send', {
+        const command = owner.commands?.send
+        if (!command) throw new Error('Live ASR command family was not selected before audio send')
+        await this.invokeLiveNative(owner, command, {
           pcmB64: uint8ArrayToBase64(new Uint8Array(batch)),
           sessionId: owner.sessionId,
         }, LIVE_OPERATION_STALL_MS, () => {
@@ -810,7 +863,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
     await this.startLiveDrain(owner)
 
     if (owner.nativeOpenAttempted) {
-      await this.enqueueNativeLifecycle(() => invoke<void>('deepgram_stream_close', { sessionId: owner.sessionId }))
+      const command = owner.commands?.close
+      if (!command) throw new Error('Live ASR command family was not selected before Close')
+      await this.enqueueNativeLifecycle(() => invoke<void>(command, { sessionId: owner.sessionId }))
     }
 
     const unlistenErrors: unknown[] = []
@@ -1027,6 +1082,10 @@ export class CloudAPIProvider implements TranscriptionProvider {
 
       const profile = await profileSnapshot
       if (!profile) throw new Error('No active cloud ASR profile')
+      if (isLiveOnlyAsrProvider(profile.provider)) {
+        const label = findAsrProvider(profile.provider)?.label ?? profile.provider
+        throw new Error(t('asr.err.liveOnlyDictation', { label }))
+      }
       this.resolvedAsrProvider = profile.provider
       if (!this.isRunCurrent(runId)) return
       const asrProvider = profile.provider
