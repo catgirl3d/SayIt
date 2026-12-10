@@ -895,7 +895,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
               })
               const model = activeVariant.model
               const modelName = localModelDisplayName(model)
-              const cardTitle = group.isMultiVariantFamily ? group.title : modelName
+              const cardTitle = group.variants.length > 1 ? group.title : modelName
               const modelDescription = localModelDisplayDescription(model)
               const isDownloaded = downloadedIds.has(model.id)
               const isSelected = selectedModelId === model.id

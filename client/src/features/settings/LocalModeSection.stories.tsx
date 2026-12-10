@@ -88,6 +88,36 @@ export const FamilyVariantSwitcher: Story = {
   },
 }
 
+export const FamilyFilteredToOneVariant: Story = {
+  args: { speechLanguage: 'ru' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => gigaamVariantModels,
+        list_downloaded_models: () => gigaamDownloadedModels,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+      },
+      settings: {
+        'localAsr.modelId': 'gigaam-v3-e2e-rnnt-gguf',
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await canvas.findByRole('tablist', { name: 'GigaAM variants' })
+
+    await userEvent.type(canvas.getByRole('textbox', { name: 'Search model or language…' }), 'CTC')
+    await waitFor(() => {
+      expect(canvas.queryByRole('tablist', { name: 'GigaAM variants' })).toBeNull()
+    })
+
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(within(catalog).getByText('GigaAM v3 CTC', { exact: true })).toBeVisible()
+    await expect(within(catalog).queryByText('GigaAM', { exact: true })).toBeNull()
+  },
+}
+
 export const OtherLanguageSection: Story = {
   args: { speechLanguage: 'uk' },
   parameters: {

@@ -73,7 +73,6 @@ describe('buildModelFamilyGroups', () => {
       GIGAAM_V3_CTC,
     ])
     expect(groups[0].variants.map((variant) => variant.label)).toEqual(['v4', 'v3', 'v3 CTC'])
-    expect(groups[0].isMultiVariantFamily).toBe(true)
   })
 
   it('keeps unknown model ids as single-model groups in catalog order', () => {
@@ -106,7 +105,6 @@ describe('buildModelFamilyGroups', () => {
 
     expect(groups).toHaveLength(1)
     expect(groups[0].variants.map((variant) => variant.model.id)).toEqual([GIGAAM_V3])
-    expect(groups[0].isMultiVariantFamily).toBe(true)
   })
 
   it('narrows a family to the variant matching a model-specific query', () => {
@@ -135,7 +133,7 @@ describe('buildModelFamilyGroups', () => {
     expect(groups).toEqual([])
   })
 
-  it('marks a family as single-variant when the catalog passed only one variant', () => {
+  it('groups a lone catalog variant under its family', () => {
     const groups = buildModelFamilyGroups({
       models: [model(GIGAAM_V4, { languages: ['ru', 'en'] })],
       downloadedIds: new Set(),
@@ -146,7 +144,6 @@ describe('buildModelFamilyGroups', () => {
     })
 
     expect(groups[0].id).toBe('gigaam')
-    expect(groups[0].isMultiVariantFamily).toBe(false)
     expect(groups[0].variants.map((variant) => variant.model.id)).toEqual([GIGAAM_V4])
   })
 

@@ -157,8 +157,6 @@ export interface ModelFamilyGroup<T extends FilterableModel> {
   title: string
   tagline?: string
   variants: ModelVariantItem<T>[]
-  /** Whether the family has multiple variants across the full catalog (even when filtered to 1). */
-  isMultiVariantFamily: boolean
   /** True when at least one visible variant supports (or may support) the active badge language. */
   supportsBadgeLanguage: boolean
 }
@@ -244,7 +242,6 @@ export function buildModelFamilyGroups<T extends FilterableModel>({
     const def = bucket.def
     const title = def?.title ?? localModelDisplayName(bucket.models[0], locale)
     const tagline = def ? tForLocale(def.taglineKey, locale) : undefined
-    const isMultiVariantFamily = bucket.models.length > 1
 
     // Preserve the curated variant order defined on the family when available.
     const orderedModels = def
@@ -298,7 +295,6 @@ export function buildModelFamilyGroups<T extends FilterableModel>({
         title,
         tagline,
         variants,
-        isMultiVariantFamily,
         supportsBadgeLanguage,
       },
       rank,
