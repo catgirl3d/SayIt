@@ -78,7 +78,8 @@ vi.mock('../WorkModeSection', () => ({
   },
 }))
 vi.mock('../CloudAPISection', () => ({ default: () => null }))
-vi.mock('../LocalModeSection', () => ({ default: () => null, LocalModeAdvancedSection: () => null }))
+vi.mock('../LocalModeSection', () => ({ default: () => null }))
+vi.mock('../LocalModeAdvancedSection', () => ({ LocalModeAdvancedSection: () => null }))
 vi.mock('../ServerSection', () => ({ default: () => null }))
 vi.mock('../AsrTestSection', () => ({ default: () => null }))
 vi.mock('../SpeechLanguageSection', () => ({ default: () => null }))

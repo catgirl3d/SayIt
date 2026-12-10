@@ -12,7 +12,8 @@ import {
   primaryModelId,
   secondaryModelId,
 } from '@/storybook/localModelFixtures'
-import LocalModeSection, { LocalModeAdvancedSection } from './LocalModeSection'
+import LocalModeSection from './LocalModeSection'
+import { LocalModeAdvancedSection } from './LocalModeAdvancedSection'
 
 const meta = {
   title: 'settings/LocalModeSection',
@@ -115,6 +116,47 @@ export const FamilyFilteredToOneVariant: Story = {
     const catalog = await canvas.findByRole('tabpanel')
     await expect(within(catalog).getByText('GigaAM v3 CTC', { exact: true })).toBeVisible()
     await expect(within(catalog).queryByText('GigaAM', { exact: true })).toBeNull()
+  },
+}
+
+export const FamilyVariantSelectionSurvivesFilter: Story = {
+  args: { speechLanguage: 'ru' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => gigaamVariantModels,
+        list_downloaded_models: () => gigaamDownloadedModels,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+      },
+      settings: {
+        'localAsr.modelId': 'gigaam-v3-e2e-rnnt-gguf',
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const tablist = await canvas.findByRole('tablist', { name: 'GigaAM variants' })
+    await userEvent.click(within(tablist).getByRole('tab', { name: 'v4' }))
+    await waitFor(() => {
+      expect(within(tablist).getByRole('tab', { name: 'v4' })).toHaveAttribute('aria-selected', 'true')
+    })
+    await expect(canvas.getByText('Active: v3', { exact: true })).toBeVisible()
+
+    const search = canvas.getByRole('textbox', { name: 'Search model or language…' })
+    await userEvent.type(search, 'CTC')
+    await waitFor(() => {
+      expect(canvas.queryByRole('tablist', { name: 'GigaAM variants' })).toBeNull()
+    })
+    const catalog = await canvas.findByRole('tabpanel')
+    await expect(within(catalog).getByText('GigaAM v3 CTC', { exact: true })).toBeVisible()
+
+    await userEvent.clear(search)
+    const tablistAfterClear = await canvas.findByRole('tablist', { name: 'GigaAM variants' })
+    await waitFor(() => {
+      expect(within(tablistAfterClear).getByRole('tab', { name: 'v4' })).toHaveAttribute('aria-selected', 'true')
+    })
+    await expect(canvas.getByText('Active: v3', { exact: true })).toBeVisible()
   },
 }
 
@@ -247,6 +289,10 @@ export const AdvancedEngineSettings: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    const toggle = await canvas.findByRole('button', { name: /Engine & storage/ })
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'))
+
     const prefix = 'Intel Arc Graphics, NVIDIA RTX 4060 (8 GB VRAM)'
     await expect(await canvas.findByText((_, el) => (el?.textContent ?? '').startsWith(prefix), { selector: 'p' })).toBeVisible()
     await expect(canvasElement).not.toHaveTextContent(/\(R\)/)
@@ -257,7 +303,7 @@ export const AdvancedEngineSettings: Story = {
 
 export const AdvancedEngineSettingsCollapsed: Story = {
   args: { speechLanguage: 'en' },
-  render: () => <LocalModeAdvancedSection collapsible />,
+  render: () => <LocalModeAdvancedSection />,
   parameters: {
     tauri: {
       commands: {
@@ -314,6 +360,10 @@ export const AdvancedEngineSettingsDiagnosticsError: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    const toggle = await canvas.findByRole('button', { name: /Engine & storage/ })
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'))
+
     await expect(await canvas.findByText('Check failed', { exact: true })).toBeVisible()
     await expect(
       await canvas.findByText("Couldn't read the compute device status right now. Leave this on Auto and try again later.", { exact: true }),
