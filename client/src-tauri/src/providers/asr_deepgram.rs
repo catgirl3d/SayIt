@@ -538,11 +538,6 @@ fn close_stream_text() -> String {
     serde_json::json!({ "type": "CloseStream" }).to_string()
 }
 
-#[cfg(test)]
-fn close_stream_message() -> tungstenite::Message {
-    tungstenite::Message::Text(close_stream_text().into())
-}
-
 /// Read Results until Metadata, an error, or a close; returns whether Metadata
 /// (the reliable end-of-stream marker) was seen.
 async fn collect_results(ws: &mut WsStream, transcript: &mut Transcript) -> Result<bool, String> {
@@ -2574,7 +2569,9 @@ mod tests {
         ws.send(tungstenite::Message::Binary(pcm.to_vec().into()))
             .await
             .unwrap();
-        ws.send(close_stream_message()).await.unwrap();
+        ws.send(tungstenite::Message::Text(close_stream_text().into()))
+            .await
+            .unwrap();
         let mut transcript = Transcript::default();
         let result = collect_results(&mut ws, &mut transcript).await;
         let _ = ws.close(None).await;
@@ -3924,7 +3921,9 @@ mod tests {
                 .await
                 .unwrap();
         }
-        ws.send(close_stream_message()).await.unwrap();
+        ws.send(tungstenite::Message::Text(close_stream_text().into()))
+            .await
+            .unwrap();
         let mut transcript = Transcript::default();
         let metadata = tokio::time::timeout(
             Duration::from_secs(25),

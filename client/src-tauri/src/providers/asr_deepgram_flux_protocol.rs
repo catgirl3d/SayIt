@@ -26,16 +26,8 @@ pub(crate) fn build_listen_url(
     url
 }
 
-pub(crate) fn resolve_model(config: &AsrProviderConfig) -> String {
-    match config
-        .extra
-        .get("model")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-    {
-        Some(FLUX_DEFAULT_MODEL) => FLUX_DEFAULT_MODEL.to_string(),
-        _ => FLUX_DEFAULT_MODEL.to_string(),
-    }
+pub(crate) fn resolve_model(_config: &AsrProviderConfig) -> String {
+    FLUX_DEFAULT_MODEL.to_string()
 }
 
 pub(crate) fn resolve_language_hint(
