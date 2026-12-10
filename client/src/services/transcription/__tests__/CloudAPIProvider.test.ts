@@ -798,6 +798,258 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     })
   })
 
+  describe('run-level stream failures and close order', () => {
+    const doubaoProfile = {
+      id: 'doubao-account',
+      provider: 'doubao_v2',
+      apiKey: 'doubao-key',
+      appId: '',
+      model: 'Doubao-Seed-ASR-2.0',
+      omniPrompt: '',
+    }
+    const qwenProfile = {
+      id: 'qwen-account',
+      provider: 'qwen_realtime',
+      apiKey: 'qwen-key',
+      appId: '',
+      workspaceId: 'ws-test',
+      model: '',
+      omniPrompt: '',
+    }
+    const deepgramProfile = {
+      id: 'deepgram-account',
+      provider: 'deepgram',
+      apiKey: 'deepgram-key',
+      appId: '',
+      model: 'nova-3',
+      omniPrompt: '',
+    }
+
+    async function runToOpen(openCommand: string) {
+      await vi.waitFor(() => {
+        expect(mocks.invoke.mock.calls.some(([command]) => command === openCommand)).toBe(true)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    it('reports a Deepgram stream finish failure without a buffered retry', async () => {
+      mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+        key === 'streamingDisplayEnabled' ? true : getDefault(key, fallback)
+      ))
+      mocks.loadActiveAsrProfile.mockResolvedValue(deepgramProfile)
+      mocks.invoke.mockImplementation(async (command: string) => {
+        if (command === 'deepgram_stream_finish') throw new Error('live finish failed')
+        if (command === 'cloud_transcribe') return { text: 'unexpected buffered result', elapsed_ms: 1 }
+        return undefined
+      })
+      const provider = new CloudAPIProvider()
+      const onError = vi.fn()
+      const onFinal = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onError, onFinal, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 81, language: 'ru' })).toBe(true)
+      provider.sendAudio(new ArrayBuffer(16000))
+      await runToOpen('deepgram_stream_open')
+      expect(provider.stop()).toBe(true)
+      await done
+
+      expect(onError).toHaveBeenCalledTimes(1)
+      expect(onError).toHaveBeenCalledWith(expect.stringContaining('live finish failed'))
+      expect(onFinal).not.toHaveBeenCalled()
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    })
+
+    it('finishes a Doubao stream after a failed audio send', async () => {
+      mocks.loadActiveAsrProfile.mockResolvedValue(doubaoProfile)
+      mocks.invoke.mockImplementation(async (command: string) => {
+        if (command === 'doubao_stream_send') throw new Error('audio send failed')
+        if (command === 'doubao_stream_finish') return 'streamed despite send failure'
+        if (command === 'cloud_transcribe') return { text: 'unexpected buffered result', elapsed_ms: 1 }
+        return undefined
+      })
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 82, language: 'uk' })).toBe(true)
+      await runToOpen('doubao_stream_open')
+      provider.sendAudio(new ArrayBuffer(16000))
+      expect(provider.stop()).toBe(true)
+      await done
+
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'doubao_stream_finish')).toHaveLength(1)
+      expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'streamed despite send failure' }))
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'doubao_stream_send')).toBe(true)
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    })
+
+    it('finishes a Qwen realtime stream after a failed audio send', async () => {
+      mocks.loadActiveAsrProfile.mockResolvedValue(qwenProfile)
+      mocks.invoke.mockImplementation(async (command: string) => {
+        if (command === 'qwen_stream_send') throw new Error('audio send failed')
+        if (command === 'qwen_stream_finish') return 'streamed despite send failure'
+        if (command === 'cloud_transcribe') return { text: 'unexpected buffered result', elapsed_ms: 1 }
+        return undefined
+      })
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 83, language: 'uk', streamingDisplay: true })).toBe(true)
+      await runToOpen('qwen_stream_open')
+      provider.sendAudio(new ArrayBuffer(16000))
+      expect(provider.stop()).toBe(true)
+      await done
+
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'qwen_stream_finish')).toHaveLength(1)
+      expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'streamed despite send failure' }))
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'qwen_stream_send')).toBe(true)
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'cloud_transcribe')).toBe(false)
+    })
+
+    it('falls back to buffered upload when a Deepgram send started during the open fails after the open succeeds', async () => {
+      mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+        key === 'streamingDisplayEnabled' ? true : getDefault(key, fallback)
+      ))
+      mocks.loadActiveAsrProfile.mockResolvedValue(deepgramProfile)
+      let releaseOpen!: () => void
+      let rejectSend!: (reason: Error) => void
+      mocks.invoke.mockImplementation((command: string) => {
+        if (command === 'deepgram_stream_open') {
+          return new Promise<void>((resolve) => { releaseOpen = resolve })
+        }
+        if (command === 'deepgram_stream_send') {
+          return new Promise<void>((_resolve, reject) => { rejectSend = reject })
+        }
+        if (command === 'deepgram_stream_finish') return Promise.resolve('unexpected streamed result')
+        if (command === 'cloud_transcribe') return Promise.resolve({ text: 'buffered result', elapsed_ms: 42 })
+        return Promise.resolve(undefined)
+      })
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      const onError = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onError, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 87, language: 'ru' })).toBe(true)
+      provider.sendAudio(new ArrayBuffer(16000))
+      await vi.waitFor(() => {
+        expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_open')).toBe(true)
+      })
+      expect(provider.stop()).toBe(true)
+      await vi.waitFor(() => {
+        expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_send')).toBe(true)
+      })
+
+      releaseOpen()
+      await vi.waitFor(() => {
+        expect(mocks.addRuntimeEvent.mock.calls.some((call) => call[2] === 'Deepgram streaming: ready')).toBe(true)
+      })
+      rejectSend(new Error('socket is gone after the open'))
+      await done
+
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')).toHaveLength(1)
+      expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'buffered result' }))
+      expect(onError).not.toHaveBeenCalled()
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_finish')).toBe(false)
+    })
+
+    it('opens the Doubao stream with realtime disabled when live captions are off', async () => {
+      mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+        key === 'streamingDisplayEnabled' ? false : getDefault(key, fallback)
+      ))
+      mocks.loadActiveAsrProfile.mockResolvedValue(doubaoProfile)
+      mocks.invoke.mockImplementation(async (command: string) => (
+        command === 'doubao_stream_finish' ? 'recognized' : undefined
+      ))
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 84, language: 'uk' })).toBe(true)
+      provider.sendAudio(new ArrayBuffer(16000))
+      await runToOpen('doubao_stream_open')
+
+      const openArgs = mocks.invoke.mock.calls.find(([command]) => command === 'doubao_stream_open')?.[1]
+      expect(openArgs).toMatchObject({ realtime: false })
+
+      expect(provider.stop()).toBe(true)
+      await done
+      expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recognized' }))
+    })
+
+    it('opens the Qwen audio stream even when streaming is disabled for the run', async () => {
+      mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
+        key === 'streamingDisplayEnabled' ? true : getDefault(key, fallback)
+      ))
+      mocks.loadActiveAsrProfile.mockResolvedValue({
+        id: 'qwen-audio-account',
+        provider: 'qwen_audio_stream',
+        apiKey: 'qwen-key',
+        appId: '',
+        model: '',
+        omniPrompt: '',
+      })
+      mocks.invoke.mockImplementation(async (command: string) => (
+        command === 'qwen_audio_stream_finish' ? 'recognized' : undefined
+      ))
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 85, language: 'uk', disableStreaming: true })).toBe(true)
+      provider.sendAudio(new ArrayBuffer(16000))
+      await runToOpen('qwen_audio_stream_open')
+      expect(provider.stop()).toBe(true)
+      await done
+
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'qwen_audio_stream_open')).toBe(true)
+      expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recognized' }))
+    })
+
+    it('closes the untagged stream commands in a fixed order after a Doubao run', async () => {
+      mocks.loadActiveAsrProfile.mockResolvedValue(doubaoProfile)
+      mocks.invoke.mockImplementation(async (command: string) => (
+        command === 'doubao_stream_finish' ? 'recognized' : undefined
+      ))
+      const provider = new CloudAPIProvider()
+      const onFinal = vi.fn()
+      let resolveDone = () => {}
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      await provider.connect({ onFinal, onDone: () => resolveDone() })
+
+      expect(provider.start({ runId: 86, language: 'uk' })).toBe(true)
+      provider.sendAudio(new ArrayBuffer(16000))
+      await runToOpen('doubao_stream_open')
+      expect(provider.stop()).toBe(true)
+      await done
+
+      await vi.waitFor(() => {
+        expect(mocks.invoke.mock.calls
+          .map(([command]) => String(command))
+          .filter((command) => command.endsWith('_stream_close'))
+        ).toEqual([
+          'doubao_stream_close',
+          'qwen_stream_close',
+          'qwen_audio_stream_close',
+          'deepgram_stream_close',
+        ])
+      })
+      expect(mocks.invoke.mock.calls.some(([command]) => command === 'gemini_stream_close')).toBe(false)
+    })
+  })
+
   it('sends the selected speech language to the Qwen realtime session', async () => {
     mocks.loadActiveAsrProfile.mockResolvedValue({
       id: 'qwen-account',
