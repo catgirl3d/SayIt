@@ -1,5 +1,6 @@
 use super::asr_gemini::{SCOPE, TEST_SCOPE, normalize_hotwords, resolve_language};
 use super::diag;
+use super::pcm_stream;
 use super::types::{AsrProviderConfig, TestResult};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -14,12 +15,10 @@ use tungstenite::client::IntoClientRequest;
 
 const LIVE_DEFAULT_MODEL: &str = "gemini-3.5-transcribe-live";
 const LIVE_WS_BASE: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-const LIVE_FRAME_BYTES: usize = 3200;
-const LIVE_MAX_SEND_PCM_BYTES: usize = 384_000;
 const LIVE_MAX_AUDIO_BYTES: usize = 19_200_000;
-const LIVE_SAMPLE_RATE: u32 = 16_000;
 const LIVE_PCM_MIME_TYPE: &str = "audio/pcm;rate=16000";
-const LIVE_SESSION_LIMIT_SECONDS: usize = LIVE_MAX_AUDIO_BYTES / (LIVE_SAMPLE_RATE as usize * 2);
+const LIVE_SESSION_LIMIT_SECONDS: usize =
+    LIVE_MAX_AUDIO_BYTES / (pcm_stream::SAMPLE_RATE as usize * 2);
 const LIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LIVE_SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const LIVE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,7 +26,6 @@ const LIVE_STARTUP_CHECK_TIMEOUT: Duration = Duration::from_millis(100);
 const LIVE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_TASK_RETIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const LIVE_MAX_SEND_BASE64_BYTES: usize = ((LIVE_MAX_SEND_PCM_BYTES + 2) / 3) * 4;
 
 type LiveWsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -557,7 +555,7 @@ fn log_live_cleanup_failure(error: &str) {
 }
 
 fn validate_live_sample_rate(sample_rate: u32) -> Result<(), String> {
-    if sample_rate == LIVE_SAMPLE_RATE {
+    if sample_rate == pcm_stream::SAMPLE_RATE {
         Ok(())
     } else {
         Err("Gemini Live requires 16 kHz audio".to_string())
@@ -593,7 +591,7 @@ fn validate_live_api_key(api_key: &str) -> Result<(), String> {
 fn build_live_audio_messages(pcm: &[u8]) -> Vec<serde_json::Value> {
     use base64::Engine;
 
-    pcm.chunks(LIVE_FRAME_BYTES)
+    pcm.chunks(pcm_stream::FRAME_BYTES)
         .map(|frame| {
             serde_json::json!({
                 "realtimeInput": {
@@ -1130,13 +1128,13 @@ async fn stream_open_core(
 }
 
 async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
-    if pcm_b64.len() > LIVE_MAX_SEND_BASE64_BYTES {
+    if pcm_b64.len() > pcm_stream::MAX_LIVE_SEND_BASE64_BYTES {
         return Err(diag::fail(
             SCOPE,
             "audio_chunk_too_large",
             format!(
                 "Gemini Live audio chunk exceeds {} PCM bytes",
-                LIVE_MAX_SEND_PCM_BYTES
+                pcm_stream::MAX_LIVE_SEND_PCM_BYTES
             ),
         ));
     }
@@ -1150,13 +1148,13 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
                 format!("Failed to decode Gemini Live audio: {}", error),
             )
         })?;
-    if pcm.len() > LIVE_MAX_SEND_PCM_BYTES {
+    if pcm.len() > pcm_stream::MAX_LIVE_SEND_PCM_BYTES {
         return Err(diag::fail(
             SCOPE,
             "audio_chunk_too_large",
             format!(
                 "Gemini Live audio chunk exceeds {} PCM bytes",
-                LIVE_MAX_SEND_PCM_BYTES
+                pcm_stream::MAX_LIVE_SEND_PCM_BYTES
             ),
         ));
     }
@@ -2087,8 +2085,8 @@ mod tests {
         assert!(validate_live_sample_rate(8_000).is_err());
         assert!(validate_live_api_key("  ").is_err());
         assert!(validate_live_api_key("fake-key").is_ok());
-        assert_eq!(LIVE_FRAME_BYTES, 3200);
-        assert_eq!(LIVE_MAX_SEND_PCM_BYTES, 384_000);
+        assert_eq!(pcm_stream::FRAME_BYTES, 3200);
+        assert_eq!(pcm_stream::MAX_LIVE_SEND_PCM_BYTES, 384_000);
     }
 
     #[test]

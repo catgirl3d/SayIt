@@ -28,6 +28,7 @@ pub mod doubao_auth;
 pub mod doubao_protocol;
 pub mod http_client;
 pub mod line_stream;
+pub mod pcm_stream;
 pub mod prompt;
 pub mod reasoning;
 pub mod registry;

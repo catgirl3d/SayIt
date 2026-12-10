@@ -11,6 +11,7 @@ use tungstenite::http::HeaderValue;
 use tungstenite::http::header::{AUTHORIZATION, USER_AGENT};
 
 use super::diag;
+use super::pcm_stream;
 
 pub(crate) type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -26,9 +27,6 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const TASK_RETIRE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(4);
-// 12 seconds of 16 kHz mono PCM16, bounded before transport allocation.
-pub(crate) const MAX_LIVE_PCM_BYTES: usize = 384_000;
-pub(crate) const MAX_LIVE_PCM_BASE64_BYTES: usize = ((MAX_LIVE_PCM_BYTES + 2) / 3) * 4;
 
 pub(crate) struct TaskStartGate {
     started: AtomicBool,
@@ -187,13 +185,14 @@ pub(crate) fn decode_live_pcm(
     provider_label: &str,
     decode_label: &str,
 ) -> Result<Vec<u8>, String> {
-    if pcm_b64.len() > MAX_LIVE_PCM_BASE64_BYTES {
+    if pcm_b64.len() > pcm_stream::MAX_LIVE_SEND_BASE64_BYTES {
         return Err(diag::fail(
             scope,
             "audio_chunk_too_large",
             format!(
                 "{} PCM chunk exceeds {} bytes",
-                provider_label, MAX_LIVE_PCM_BYTES
+                provider_label,
+                pcm_stream::MAX_LIVE_SEND_PCM_BYTES
             ),
         ));
     }
@@ -206,13 +205,14 @@ pub(crate) fn decode_live_pcm(
             )
         },
     )?;
-    if pcm.len() > MAX_LIVE_PCM_BYTES {
+    if pcm.len() > pcm_stream::MAX_LIVE_SEND_PCM_BYTES {
         return Err(diag::fail(
             scope,
             "audio_chunk_too_large",
             format!(
                 "{} PCM chunk exceeds {} bytes",
-                provider_label, MAX_LIVE_PCM_BYTES
+                provider_label,
+                pcm_stream::MAX_LIVE_SEND_PCM_BYTES
             ),
         ));
     }
@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn pcm_validation_covers_exact_limit_and_odd_decoded_length() {
-        let exact = vec![0u8; MAX_LIVE_PCM_BYTES];
+        let exact = vec![0u8; pcm_stream::MAX_LIVE_SEND_PCM_BYTES];
         let exact_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &exact);
         assert_eq!(
             decode_live_pcm(
@@ -493,7 +493,7 @@ mod tests {
             )
             .unwrap()
             .len(),
-            MAX_LIVE_PCM_BYTES
+            pcm_stream::MAX_LIVE_SEND_PCM_BYTES
         );
 
         let odd_b64 =
@@ -511,7 +511,7 @@ mod tests {
         );
         assert!(error.contains("even number of bytes"));
 
-        let oversized = "A".repeat(MAX_LIVE_PCM_BASE64_BYTES + 1);
+        let oversized = "A".repeat(pcm_stream::MAX_LIVE_SEND_BASE64_BYTES + 1);
         assert!(
             decode_live_pcm(
                 "deepgram/flux",
