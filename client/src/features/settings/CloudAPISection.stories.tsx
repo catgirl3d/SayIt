@@ -60,6 +60,17 @@ const configuredProfiles = [
     workspaceId: '',
     omniPrompt: '',
   },
+  {
+    id: 'asr-storybook-elevenlabs',
+    provider: 'elevenlabs',
+    model: 'scribe_v3',
+    apiKey: '[redacted]',
+    appId: '',
+    console: 'new',
+    otherKey: '',
+    workspaceId: '',
+    omniPrompt: '',
+  },
 ] satisfies AsrProfile[]
 
 const emptyLegacyAsrSettings = {
@@ -138,9 +149,18 @@ export const NewServiceProviderGroups: Story = {
     const dialog = await body.findByRole('dialog')
     await userEvent.click(within(dialog).getByRole('button', { name: /^Deepgram/ }))
 
-    for (const heading of ['Global', 'China', 'Custom endpoint']) {
-      await expect(await body.findByText(heading)).toBeVisible()
-    }
+    const globalHeading = await body.findByText('Global')
+    const chinaHeading = await body.findByText('China')
+    await expect(globalHeading).toBeVisible()
+    await expect(chinaHeading).toBeVisible()
+    await expect(await body.findByText('Custom endpoint')).toBeVisible()
+    const elevenlabsOption = body.getByRole('button', { name: /^ElevenLabs Scribe · scribe_v3$/ })
+    await expect(elevenlabsOption).toBeVisible()
+    expect(globalHeading.compareDocumentPosition(elevenlabsOption) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(elevenlabsOption.compareDocumentPosition(chinaHeading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    await userEvent.click(elevenlabsOption)
+    await expect(within(dialog).getByRole('button', { name: /^ElevenLabs Scribe · scribe_v3$/ })).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: /^ElevenLabs Scribe/ }))
     await userEvent.click(body.getByRole('button', { name: /^OpenAI · / }))
     await expect(within(dialog).getByRole('button', { name: /^OpenAI · / })).toBeVisible()
   },

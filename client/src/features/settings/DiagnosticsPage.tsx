@@ -54,6 +54,7 @@ export async function checkCloudAsrHealth(profile: AsrProfile | null): Promise<H
     profile.provider === 'openai_transcribe'
     || profile.provider === 'gemini_transcribe'
     || profile.provider === 'openrouter_transcribe'
+    || profile.provider === 'elevenlabs'
   ) {
     return { id: 'asr', label: t('diagnostics.health.asr'), status: 'unknown', detail: t('diagnostics.asrManualOnly') }
   }

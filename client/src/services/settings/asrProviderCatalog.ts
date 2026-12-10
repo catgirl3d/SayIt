@@ -20,6 +20,7 @@ import {
 import {
   buildCloudAsrExtra,
   CUSTOM_ASR_PROVIDER,
+  ELEVENLABS_ASR_MODEL,
   isQwenOmniProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
@@ -29,7 +30,7 @@ import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 /** 凭据归属的平台。同平台的服务用同一种密钥形态。 */
 import { getLocale, t } from '@/i18n'
 
-export type AsrPlatform = 'doubao' | 'qwen' | 'mimo' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'deepgram' | 'custom'
+export type AsrPlatform = 'doubao' | 'qwen' | 'mimo' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'deepgram' | 'elevenlabs' | 'custom'
 
 export interface AsrPlatformInfo {
   label: string
@@ -59,6 +60,7 @@ export const ASR_PLATFORMS: Record<AsrPlatform, AsrPlatformInfo> = {
   openrouter: { label: 'OpenRouter', consoleUrl: 'https://openrouter.ai/settings/keys', helpRank: 1 },
   // $200 free credit and strong Nova-3 models with live captions, hence recommended too.
   deepgram: { label: 'Deepgram', consoleUrl: 'https://console.deepgram.com', recommended: true },
+  elevenlabs: { get label() { return t('asrPlatform.elevenlabs') }, consoleUrl: 'https://elevenlabs.io/app/settings/api-keys' },
   custom: { get label() { return t('asrPlatform.openaiCompat') }, consoleUrl: '' },
 }
 
@@ -241,6 +243,14 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
     availability: 'global',
     get blurb() { return t('asrProvider.deepgramBlurb') },
     streaming: true,
+  },
+  {
+    id: 'elevenlabs',
+    get label() { return t('asrProvider.elevenlabs') },
+    model: ELEVENLABS_ASR_MODEL,
+    platform: 'elevenlabs',
+    availability: 'global',
+    get blurb() { return t('asrProvider.elevenlabsBlurb') },
   },
   {
     id: 'groq_whisper',

@@ -36,7 +36,7 @@ describe('passive cloud ASR diagnostics', () => {
   })
 
   it('does not send audio for new providers checked by mount or Refresh', async () => {
-    for (const provider of ['openai_transcribe', 'gemini_transcribe', 'openrouter_transcribe']) {
+    for (const provider of ['openai_transcribe', 'gemini_transcribe', 'openrouter_transcribe', 'elevenlabs']) {
       const item = await checkCloudAsrHealth({ ...emptyAsrProfile(provider), apiKey: 'test-key' })
       expect(item.status).toBe('unknown')
       expect(item.detail).toBeTruthy()
