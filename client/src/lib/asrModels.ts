@@ -141,6 +141,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   gemini_transcribe: 'gemini-3.5-transcribe',
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
+  elevenlabs: 'scribe_v3',
   ...QWEN_OMNI_MODEL_MAP,
 }
 
@@ -190,6 +191,7 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
   // Nova-3 recognizes every SayIt language explicitly (ru, uk, en, de, zh); only
   // "auto" falls through to its multilingual code-switching mode.
   if (provider === 'deepgram') return language === 'auto' ? undefined : language
+  if (provider === 'elevenlabs') return language === 'auto' ? undefined : language
   if (provider === 'qwen_realtime') return language === 'auto' ? undefined : language
   return undefined
 }
@@ -198,6 +200,7 @@ export function getCloudAsrSupportedLanguages(provider: string): SpeechInputLang
   if (provider === 'groq_whisper') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'mimo') return ['zh', 'en']
   if (provider === 'deepgram') return ['ru', 'uk', 'en', 'de', 'zh']
+  if (provider === 'elevenlabs') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
 }
 
@@ -256,7 +259,7 @@ export function resolveBadgeLanguage(
 /**
  * Build the `extra` payload for a cloud ASR request. Omni providers carry the
  * resolved model ID plus system-prompt instructions. OpenAI, Gemini, OpenRouter,
- * custom endpoints, Groq and Deepgram carry a model and/or a language; MiMo and
+ * custom endpoints, Groq, Deepgram and ElevenLabs carry a model and/or a language; MiMo and
  * Qwen realtime carry the language when one is set. Providers without any of
  * these fields need no payload.
  */
@@ -281,7 +284,7 @@ export function buildCloudAsrExtra(
     }
   }
   const requestLanguage = resolveCloudAsrLanguageRequest(provider, language)
-  if (provider === 'groq_whisper' || provider === 'deepgram') {
+  if (provider === 'groq_whisper' || provider === 'deepgram' || provider === 'elevenlabs') {
     if (!selectedModel && !requestLanguage) return undefined
     return {
       ...(selectedModel ? { model: selectedModel } : {}),

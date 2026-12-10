@@ -101,6 +101,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
 
     expect(labelsOf(t('asrProvider.groupGlobal'))).toEqual([
       'Deepgram',
+      'ElevenLabs Scribe',
       'Gemini',
       'Groq Whisper',
       'OpenAI',
@@ -272,6 +273,23 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(ASR_PLATFORMS.deepgram.consoleUrl).toContain('console.deepgram.com')
   })
 
+  it('lists ElevenLabs Scribe as a global batch provider with its own platform', () => {
+    const elevenlabs = findAsrProvider('elevenlabs')
+
+    expect(elevenlabs).toMatchObject({
+      id: 'elevenlabs',
+      model: 'scribe_v3',
+      platform: 'elevenlabs',
+      availability: 'global',
+    })
+    expect(elevenlabs).not.toHaveProperty('models')
+    expect(elevenlabs).not.toHaveProperty('streaming')
+    expect(elevenlabs).not.toHaveProperty('omni')
+    expect(elevenlabs).not.toHaveProperty('needsWorkspaceId')
+    expect(elevenlabs).not.toHaveProperty('customEndpoint')
+    expect(ASR_PLATFORMS.elevenlabs.consoleUrl).toBe('https://elevenlabs.io/app/settings/api-keys')
+  })
+
   it('round-trips a Deepgram profile and sends the selected language with the model', () => {
     const [deepgram] = parseAsrProfiles([{ id: 'deepgram-a', provider: 'deepgram', apiKey: 'deepgram-key' }])
 
@@ -285,6 +303,19 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       extra: { model: 'nova-3', language: 'ru' },
     })
     expect(buildAsrProviderConfig(deepgram, 'auto').extra).toEqual({ model: 'nova-3' })
+  })
+
+  it('builds ElevenLabs batch config with explicit and auto language payloads', () => {
+    const elevenlabs = profile({ provider: 'elevenlabs', model: 'scribe_v3', apiKey: 'elevenlabs-key' })
+
+    expect(buildAsrProviderConfig(elevenlabs, 'ru')).toEqual({
+      provider: 'elevenlabs',
+      api_key: 'elevenlabs-key',
+      app_id: '',
+      extra: { model: 'scribe_v3', language: 'ru' },
+    })
+    expect(buildAsrProviderConfig(elevenlabs, 'auto').extra).toEqual({ model: 'scribe_v3' })
+    expect(buildAsrProviderConfig(elevenlabs, 'auto').extra).not.toHaveProperty('language')
   })
 
   it('defaults new and legacy Deepgram profiles to paid keyterms off', () => {

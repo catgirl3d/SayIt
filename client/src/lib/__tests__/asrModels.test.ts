@@ -61,6 +61,7 @@ describe('resolveAsrDisplayModel', () => {
     expect(resolveAsrDisplayModel('mimo')).toBe('mimo-v2.5-asr')
     expect(resolveAsrDisplayModel('groq_whisper')).toBe('whisper-large-v3-turbo')
     expect(resolveAsrDisplayModel('deepgram')).toBe('nova-3')
+    expect(resolveAsrDisplayModel('elevenlabs')).toBe('scribe_v3')
     expect(resolveAsrDisplayModel('qwen_omni_35_plus')).toBe('qwen3.5-omni-plus-realtime')
     expect(resolveAsrDisplayModel('qwen_omni_38_realtime')).toBe('qwen3.8-omni-flash-realtime')
   })
@@ -87,6 +88,10 @@ describe('cloud ASR language capabilities', () => {
     expect(resolveCloudAsrLanguageRequest('deepgram', 'de')).toBe('de')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'zh')).toBe('zh')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'auto')).toBeUndefined()
+    for (const language of ['ru', 'uk', 'en', 'de', 'zh'] as const) {
+      expect(resolveCloudAsrLanguageRequest('elevenlabs', language)).toBe(language)
+    }
+    expect(resolveCloudAsrLanguageRequest('elevenlabs', 'auto')).toBeUndefined()
     for (const provider of ['doubao_v2', 'qwen', 'qwen_omni_plus']) {
       for (const language of ['auto', 'ru', 'uk', 'en', 'de', 'zh'] as const) {
         expect(resolveCloudAsrLanguageRequest(provider, language)).toBeUndefined()
@@ -105,6 +110,7 @@ describe('cloud ASR language capabilities', () => {
     expect(getCloudAsrSupportedLanguages('groq_whisper')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('mimo')).toEqual(['zh', 'en'])
     expect(getCloudAsrSupportedLanguages('deepgram')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
+    expect(getCloudAsrSupportedLanguages('elevenlabs')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('qwen')).toBeNull()
   })
 })
@@ -124,7 +130,7 @@ describe('streaming display readiness', () => {
 describe('live computer-audio recognition support', () => {
   it('supports only Deepgram', () => {
     expect(isLiveRecognitionProvider('deepgram')).toBe(true)
-    for (const provider of ['doubao_v2', 'qwen', 'qwen_realtime', 'qwen_audio_stream', 'mimo', 'groq_whisper', '']) {
+    for (const provider of ['doubao_v2', 'qwen', 'qwen_realtime', 'qwen_audio_stream', 'mimo', 'groq_whisper', 'elevenlabs', '']) {
       expect(isLiveRecognitionProvider(provider), provider).toBe(false)
     }
   })
@@ -227,6 +233,13 @@ describe('buildCloudAsrExtra', () => {
     expect(buildCloudAsrExtra('deepgram', 'de', undefined, 'nova-3')).toEqual({
       model: 'nova-3',
       language: 'de',
+    })
+    expect(buildCloudAsrExtra('elevenlabs', 'uk', undefined, 'scribe_v3')).toEqual({
+      model: 'scribe_v3',
+      language: 'uk',
+    })
+    expect(buildCloudAsrExtra('elevenlabs', 'auto', undefined, 'scribe_v3')).toEqual({
+      model: 'scribe_v3',
     })
     expect(buildCloudAsrExtra('groq_whisper', 'de', undefined, 'whisper-large-v3')).toEqual({
       model: 'whisper-large-v3',
