@@ -6,13 +6,12 @@
 
 const PREFIX: &str = "sayit_error:";
 
-/// How a code is consumed: a UI code, a raw control code, or a parallel-downloader internal code.
+/// How a code is consumed: a UI code or a raw control code.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeKind {
     Native,
     Control,
-    Internal,
 }
 
 /// Defines every wire code exactly once: its variant, its string, and (for tests) its kind.
@@ -68,10 +67,6 @@ error_codes! {
     ConnectFailed = "connect_failed", Native;
 
     AsrProtocolMismatch = "asr_protocol_mismatch", Control;
-
-    DownloadRangeInvalid = "download_range_invalid", Internal;
-    DownloadSourceChanged = "download_source_changed", Internal;
-    DownloadParallelVerifyFailed = "download_parallel_verify_failed", Internal;
 }
 
 pub fn encode(code: ErrorCode, detail: impl AsRef<str>) -> String {
