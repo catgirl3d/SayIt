@@ -133,9 +133,10 @@ pub async fn transcribe(
     if !resp.status().is_success() {
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
+        return Err(diag::fail_http(
             SCOPE,
             "http_status",
+            status.as_u16(),
             format!(
                 "Doubao ASR request failed with HTTP {} [{} status={} msg={}]: {}",
                 status,
@@ -306,9 +307,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
                 let body = resp.text().await.unwrap_or_default();
                 TestResult {
                     ok: false,
-                    message: diag::fail(
+                    message: diag::fail_http(
                         "doubao/flash-test",
                         "http_status",
+                        status.as_u16(),
                         format!("API error {}: {}", status, diag::truncate(&body, 100)),
                     ),
                     elapsed_ms,

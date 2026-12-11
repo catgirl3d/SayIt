@@ -68,9 +68,10 @@ pub async fn polish(
     if !resp.status().is_success() {
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
+        return Err(diag::fail_http(
             SCOPE,
             "http_status",
+            status.as_u16(),
             format!(
                 "Ollama returned error {} [{}]: {}",
                 status,
@@ -187,9 +188,10 @@ pub async fn polish_stream(
     if !resp.status().is_success() {
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
+        return Err(diag::fail_http(
             SCOPE,
             "http_status",
+            status.as_u16(),
             format!(
                 "Ollama returned error {} [{}]: {}",
                 status,
@@ -319,9 +321,10 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
             let body_text = resp.text().await.unwrap_or_default();
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_http(
                     "ai/ollama-test",
                     "http_status",
+                    status.as_u16(),
                     format!(
                         "Ollama returned {}: {}",
                         status,
@@ -388,9 +391,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<String>, Strin
         let status = resp.status();
         let summary = diag::http_summary(status, resp.headers());
         let body_text = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
+        return Err(diag::fail_http(
             SCOPE,
             "list_http_status",
+            status.as_u16(),
             format!(
                 "Ollama returned error {} [{}]: {}",
                 status,

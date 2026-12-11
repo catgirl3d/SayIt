@@ -328,9 +328,10 @@ fn chat_send_failure(error: ChatSendError) -> String {
             status,
             summary,
             body,
-        } => diag::fail(
+        } => diag::fail_http(
             SCOPE,
             "http_status",
+            status.as_u16(),
             format!(
                 "API returned error {} [{}]: {}",
                 status,
@@ -751,9 +752,10 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
             let elapsed_ms = start.elapsed().as_millis() as u64;
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_http(
                     "ai/openai-compat-test",
                     "http_status",
+                    status.as_u16(),
                     format!(
                         "API returned {} [{}]: {}",
                         status,
@@ -832,7 +834,7 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
                 message,
             )
         } else {
-            diag::fail(SCOPE, "list_http_status", message)
+            diag::fail_http(SCOPE, "list_http_status", status.as_u16(), message)
         };
         return Err(failure);
     }

@@ -164,9 +164,10 @@ pub async fn transcribe(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
+        return Err(diag::fail_http(
             SCOPE,
             "http_status",
+            status.as_u16(),
             // 曾经这里是 `&body[..body.len().min(300)]`：DashScope 的报错体是中文，
             // 按字节切会切在汉字中间直接 panic —— 一出错就崩，反而什么都查不到
             format!(
@@ -268,9 +269,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             let body = resp.text().await.unwrap_or_default();
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_http(
                     "qwen/asr-flash-test",
                     "http_status",
+                    status.as_u16(),
                     format!(
                         "API error {} [{}]: {}",
                         status,

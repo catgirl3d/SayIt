@@ -252,9 +252,10 @@ fn response_error(status: StatusCode, body: &str) -> String {
             "endpoint path or model unavailable; verify URL/model".to_string(),
         );
     }
-    diag::fail(
+    diag::fail_http(
         SCOPE,
         "http_status",
+        status.as_u16(),
         format!(
             "OpenAI-compatible ASR returned HTTP {}; response body omitted",
             status.as_u16()

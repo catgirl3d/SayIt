@@ -43,6 +43,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 
 #### Speech Recognition and Models
+- Errors from cloud speech recognition and AI providers are no longer shown as a rejected key, a missing model, or a rate limit just because the provider's request ID or reply contains a number such as 401, 404, or 429. SayIt now uses the HTTP status the provider actually returned.
 - Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
 - When SayIt re-downloads a model file automatically after a failed integrity check, the model card no longer shows a download error with Retry buttons while the new download starts.
 
