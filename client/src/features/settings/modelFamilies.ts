@@ -1,141 +1,51 @@
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
-import { getLocale, tForLocale, type TranslationKey } from '@/i18n'
+import { getLocale, tForLocale } from '@/i18n'
 import { localModelDisplayName } from '@/i18n/displayNames'
 import { modelSupportsSpeechLanguage, sortModelsBySpeechLanguageSupport } from '@/lib/asrModels'
+import { LOCAL_MODEL_CATALOG, LOCAL_MODEL_CATALOG_BY_ID } from '@/lib/localModelCatalog'
 import { matchesModelSearch, type FilterableModel, type ModelFilterTab } from './modelFilter'
-
-interface ModelVariantSpec {
-  /** Short pill label rendered inside the family switcher (e.g. "v4", "Ultra", "0.6B"). */
-  label: string
-  /** Key for a localized suffix appended to `label` when needed. */
-  labelSuffixKey?: TranslationKey
-}
 
 interface FamilyDefinition {
   id: string
   title: string
-  /** Variant IDs in variant-switcher (pill) order. The default variant is chosen by FAMILY_DEFAULT_VARIANT_ID, not by position. */
+  /** Variant IDs in variant-switcher (pill) order. The default variant is marked in the model registry, not by position. */
   modelIds: readonly string[]
 }
 
-const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = [
-  {
-    id: 'gigaam',
-    title: 'GigaAM',
-    modelIds: [
-      'gigaam-v4-e2e-rnnt-gguf',
-      'gigaam-v3-e2e-rnnt-gguf',
-      'gigaam-v3-e2e-ctc-gguf',
-    ],
-  },
-  {
-    id: 'parakeet',
-    title: 'Parakeet',
-    modelIds: [
-      'parakeet-ultra-gguf',
-      'parakeet-unified-en-0.6b-gguf',
-      'parakeet-tdt-0.6b-v3-gguf',
-      'parakeet-tdt-1.1b-gguf',
-    ],
-  },
-  {
-    id: 'nemotron',
-    title: 'Nemotron',
-    modelIds: [
-      'nemotron-asr-streaming-0.6b-gguf',
-      'nemotron-labs-unified-asr-0.6b-gguf',
-    ],
-  },
-  {
-    id: 'cohere',
-    title: 'Cohere Transcribe',
-    modelIds: ['cohere-transcribe-2-nano-gguf'],
-  },
-  {
-    id: 'sensevoice',
-    title: 'SenseVoice',
-    modelIds: ['sensevoice-small-gguf'],
-  },
-  {
-    id: 'funasr',
-    title: 'Fun-ASR',
-    modelIds: [
-      'funasr-nano-2512-gguf',
-      'funasr-mlt-nano-2512-gguf',
-    ],
-  },
-  {
-    id: 'qwen3',
-    title: 'Qwen3-ASR',
-    modelIds: [
-      'qwen3-asr-0.6b-gguf',
-      'qwen3-asr-1.7b-q4-gguf',
-      'qwen3-asr-1.7b-gguf',
-    ],
-  },
-  {
-    id: 'canary',
-    title: 'Canary',
-    modelIds: ['canary-1b-v2-gguf'],
-  },
-  {
-    id: 'whisper',
-    title: 'Whisper',
-    modelIds: [
-      'whisper-small-gguf',
-      'whisper-large-v3-turbo-gguf',
-      'whisper-large-v3-gguf',
-    ],
-  },
-]
-
-const VARIANT_SPECS: Record<string, ModelVariantSpec> = {
-  'gigaam-v4-e2e-rnnt-gguf': { label: 'v4' },
-  'gigaam-v3-e2e-rnnt-gguf': { label: 'v3' },
-  'gigaam-v3-e2e-ctc-gguf': { label: 'v3 CTC' },
-
-  'parakeet-ultra-gguf': { label: 'Ultra' },
-  'parakeet-unified-en-0.6b-gguf': { label: 'Unified EN' },
-  'parakeet-tdt-0.6b-v3-gguf': { label: 'TDT v3' },
-  'parakeet-tdt-1.1b-gguf': { label: 'TDT 1.1B' },
-
-  'nemotron-asr-streaming-0.6b-gguf': { label: '3.5 Streaming' },
-  'nemotron-labs-unified-asr-0.6b-gguf': { label: 'Labs Unified' },
-
-  'cohere-transcribe-2-nano-gguf': { label: '2 Nano' },
-  'sensevoice-small-gguf': { label: 'Small' },
-
-  'funasr-nano-2512-gguf': { label: 'Nano' },
-  'funasr-mlt-nano-2512-gguf': { label: 'MLT Nano' },
-
-  'qwen3-asr-0.6b-gguf': { label: '0.6B' },
-  'qwen3-asr-1.7b-q4-gguf': { label: '1.7B', labelSuffixKey: 'local.variant.fast' },
-  'qwen3-asr-1.7b-gguf': { label: '1.7B', labelSuffixKey: 'local.variant.max' },
-
-  'canary-1b-v2-gguf': { label: '1B v2' },
-
-  'whisper-small-gguf': { label: 'Small' },
-  'whisper-large-v3-turbo-gguf': { label: 'Large v3 Turbo' },
-  'whisper-large-v3-gguf': { label: 'Large v3' },
+/**
+ * Families are derived from the model registry, so each model is described exactly once.
+ * The first appearance in LOCAL_MODEL_CATALOG fixes family order; entries inside a family
+ * fix the variant pill order.
+ */
+function buildFamilyDefinitions(): FamilyDefinition[] {
+  const families = new Map<string, { id: string; title: string; modelIds: string[] }>()
+  for (const entry of LOCAL_MODEL_CATALOG) {
+    let family = families.get(entry.family.id)
+    if (!family) {
+      family = { id: entry.family.id, title: entry.family.title, modelIds: [] }
+      families.set(entry.family.id, family)
+    }
+    family.modelIds.push(entry.id)
+  }
+  return [...families.values()]
 }
+
+const FAMILY_DEFINITIONS: readonly FamilyDefinition[] = buildFamilyDefinitions()
 
 const FAMILY_BY_MODEL_ID = new Map<string, FamilyDefinition>(
   FAMILY_DEFINITIONS.flatMap((family) => family.modelIds.map((id) => [id, family] as const)),
 )
 
 const FAMILY_ORDER = new Map<string, number>(
-  FAMILY_DEFINITIONS.map((family, index) => [family.id, index]),
+  FAMILY_DEFINITIONS.map((family, index) => [family.id, index] as const),
 )
 
 /** Preferred default variant inside multi-variant families when no downloaded/selected match exists. */
-const FAMILY_DEFAULT_VARIANT_ID: Record<string, string> = {
-  gigaam: 'gigaam-v4-e2e-rnnt-gguf',
-  parakeet: 'parakeet-ultra-gguf',
-  nemotron: 'nemotron-asr-streaming-0.6b-gguf',
-  funasr: 'funasr-nano-2512-gguf',
-  qwen3: 'qwen3-asr-1.7b-gguf',
-  whisper: 'whisper-large-v3-turbo-gguf',
-}
+const FAMILY_DEFAULT_VARIANT_ID = new Map<string, string>(
+  LOCAL_MODEL_CATALOG.filter((entry) => entry.defaultVariant).map(
+    (entry) => [entry.family.id, entry.id] as const,
+  ),
+)
 
 export interface ModelVariantItem<T extends FilterableModel> {
   model: T
@@ -151,38 +61,21 @@ export interface ModelFamilyGroup<T extends FilterableModel> {
 }
 
 export function formatVariantLabel(model: FilterableModel, locale: string = getLocale()): string {
-  const spec = VARIANT_SPECS[model.id]
-  if (!spec) return localModelDisplayName(model, locale)
-  if (!spec.labelSuffixKey) return spec.label
-  return `${spec.label} ${tForLocale(spec.labelSuffixKey, locale)}`
-}
-
-const RECOMMENDED_MODELS_BY_LANGUAGE: Partial<
-  Record<Exclude<SpeechInputLanguage, 'auto'>, readonly string[]>
-> = {
-  uk: ['nemotron-asr-streaming-0.6b-gguf'],
-  ru: ['parakeet-ultra-gguf', 'gigaam-v4-e2e-rnnt-gguf'],
-  en: ['parakeet-unified-en-0.6b-gguf'],
-  de: ['parakeet-ultra-gguf'],
+  const entry = LOCAL_MODEL_CATALOG_BY_ID.get(model.id)
+  if (!entry) return localModelDisplayName(model, locale)
+  if (!entry.variantLabelSuffixKey) return entry.variantLabel
+  return `${entry.variantLabel} ${tForLocale(entry.variantLabelSuffixKey, locale)}`
 }
 
 export function isModelRecommendedForLanguage(
   modelId: string,
   badgeLanguage: Exclude<SpeechInputLanguage, 'auto'>,
 ): boolean {
-  return RECOMMENDED_MODELS_BY_LANGUAGE[badgeLanguage]?.includes(modelId) ?? false
+  return LOCAL_MODEL_CATALOG_BY_ID.get(modelId)?.recommendedFor?.includes(badgeLanguage) ?? false
 }
 
-const NEW_MODEL_IDS = new Set([
-  'gigaam-v4-e2e-rnnt-gguf',
-  'parakeet-ultra-gguf',
-  'nemotron-labs-unified-asr-0.6b-gguf',
-  'canary-1b-v2-gguf',
-  'cohere-transcribe-2-nano-gguf',
-])
-
 export function isNewModel(modelId: string): boolean {
-  return NEW_MODEL_IDS.has(modelId)
+  return LOCAL_MODEL_CATALOG_BY_ID.get(modelId)?.isNew === true
 }
 
 export interface BuildFamilyGroupsOptions<T extends FilterableModel> {
@@ -333,7 +226,7 @@ export function resolveActiveVariant<T extends FilterableModel>(options: {
     )
     if (downloadedSupported) return downloadedSupported
 
-    const preferredId = FAMILY_DEFAULT_VARIANT_ID[group.id]
+    const preferredId = FAMILY_DEFAULT_VARIANT_ID.get(group.id)
     const preferredSupported = preferredId
       ? variants.find(
           (v) => v.model.id === preferredId && modelSupportsSpeechLanguage(v.model.languages, badgeLanguage) === true,
@@ -348,7 +241,7 @@ export function resolveActiveVariant<T extends FilterableModel>(options: {
   const downloaded = variants.find((v) => downloadedIds.has(v.model.id))
   if (downloaded) return downloaded
 
-  const preferredId = FAMILY_DEFAULT_VARIANT_ID[group.id]
+  const preferredId = FAMILY_DEFAULT_VARIANT_ID.get(group.id)
   if (preferredId) {
     const preferred = variants.find((v) => v.model.id === preferredId)
     if (preferred) return preferred
