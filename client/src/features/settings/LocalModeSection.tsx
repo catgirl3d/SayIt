@@ -284,13 +284,13 @@ export default function LocalModeSection({ speechLanguage }: Props) {
     }
   }
 
-  async function handleDownload(modelId: string) {
+  async function handleDownload(modelId: string, source: string) {
     const generation = ++modelIntentGenerationRef.current
     // A new model intent invalidates any pending preload indicator. The old
     // operation may still finish, but its generation no longer owns cleanup.
     setPreloadingModelId('')
     try {
-      await invoke('download_model', { modelId, source: downloadSource })
+      await invoke('download_model', { modelId, source })
       if (!mountedRef.current || modelIntentGenerationRef.current !== generation) return
       // Select and preload automatically after download completes
       selectedModelIdRef.current = modelId
@@ -354,15 +354,15 @@ export default function LocalModeSection({ speechLanguage }: Props) {
   /** Switch to another download source and retry immediately. This is the most common next step after a failed download. */
   async function retryWithOtherSource(modelId: string) {
     const options = availableModels[0]?.sources.map((s) => s.source) ?? []
-    const next = options.find((s) => s !== downloadSource) ?? downloadSource
-    setDownloadSource(next)
-    await setSetting('localAsr.downloadSource', next)
+    const nextSource = options.find((s) => s !== downloadSource) ?? downloadSource
+    setDownloadSource(nextSource)
+    await setSetting('localAsr.downloadSource', nextSource)
     setDownloading((prev) => {
       const rest = { ...prev }
       delete rest[modelId]
       return rest
     })
-    await handleDownload(modelId)
+    await handleDownload(modelId, nextSource)
   }
 
   async function handleSelectModel(modelId: string) {
@@ -644,7 +644,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
                                   [group.id]: variantId,
                                 })),
                               selectModel: (modelId) => void handleSelectModel(modelId),
-                              download: (modelId) => void handleDownload(modelId),
+                              download: (modelId) => void handleDownload(modelId, downloadSource),
                               retryWithOtherSource: (modelId) => void retryWithOtherSource(modelId),
                               requestDelete: (modelId) => setConfirmDeleteId(modelId),
                               openOfflineGuide: () => setOfflineGuideOpen(true),

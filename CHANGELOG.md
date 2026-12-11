@@ -39,6 +39,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 
+#### Speech Recognition and Models
+- Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
+
 ## v0.4.1 — 2026-12-09
 
 ### Added
