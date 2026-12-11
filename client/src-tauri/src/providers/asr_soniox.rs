@@ -18,6 +18,7 @@
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use super::wav::pcm_to_wav;
+use crate::error_protocol::ErrorCode;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -113,28 +114,28 @@ fn parse_transcript(data: &Value) -> Result<String, String> {
         })
 }
 
-fn error_code_for_type(error_type: &str) -> Option<&'static str> {
+fn error_code_for_type(error_type: &str) -> Option<ErrorCode> {
     match error_type {
-        "unauthenticated" => Some("provider_bad_key"),
-        "permission_denied" => Some("provider_forbidden"),
-        "model_not_available" => Some("provider_no_model"),
-        "invalid_audio_file" => Some("provider_invalid_audio"),
+        "unauthenticated" => Some(ErrorCode::ProviderBadKey),
+        "permission_denied" => Some(ErrorCode::ProviderForbidden),
+        "model_not_available" => Some(ErrorCode::ProviderNoModel),
+        "invalid_audio_file" => Some(ErrorCode::ProviderInvalidAudio),
         "organization_balance_exhausted"
         | "organization_monthly_budget_exhausted"
-        | "project_monthly_budget_exhausted" => Some("provider_insufficient_balance"),
-        "limit_exceeded" => Some("provider_rate_limit"),
+        | "project_monthly_budget_exhausted" => Some(ErrorCode::ProviderInsufficientBalance),
+        "limit_exceeded" => Some(ErrorCode::ProviderRateLimit),
         _ => None,
     }
 }
 
-fn error_code_for_status(status: reqwest::StatusCode) -> &'static str {
+fn error_code_for_status(status: reqwest::StatusCode) -> ErrorCode {
     match status.as_u16() {
-        401 => "provider_bad_key",
-        402 => "provider_insufficient_balance",
-        403 => "provider_forbidden",
-        429 => "provider_rate_limit",
-        408 => "provider_timeout",
-        _ => "connect_failed",
+        401 => ErrorCode::ProviderBadKey,
+        402 => ErrorCode::ProviderInsufficientBalance,
+        403 => ErrorCode::ProviderForbidden,
+        429 => ErrorCode::ProviderRateLimit,
+        408 => ErrorCode::ProviderTimeout,
+        _ => ErrorCode::ConnectFailed,
     }
 }
 
@@ -264,7 +265,7 @@ fn parse_job_state(data: &Value) -> Result<JobState, String> {
 }
 
 fn job_error(error_type: &str, error_message: &str, request_id: Option<&str>) -> String {
-    let code = error_code_for_type(error_type).unwrap_or("connect_failed");
+    let code = error_code_for_type(error_type).unwrap_or(ErrorCode::ConnectFailed);
     let message = if error_message.trim().is_empty() {
         "no error message"
     } else {
@@ -283,7 +284,7 @@ fn timeout_error() -> String {
     diag::fail_code(
         SCOPE,
         "timeout",
-        "provider_timeout",
+        ErrorCode::ProviderTimeout,
         "Soniox ASR request timed out".to_string(),
     )
 }
@@ -379,7 +380,7 @@ fn request_failure(stage: &str, context: &str, error: reqwest::Error) -> String 
         diag::fail_code(
             SCOPE,
             stage,
-            "provider_timeout",
+            ErrorCode::ProviderTimeout,
             format!("{} timed out: {}", context, error),
         )
     } else {
@@ -810,7 +811,7 @@ async fn transcribe_with_base(
         return Err(diag::fail_code(
             SCOPE,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             super::connection::missing_key_message("Soniox ASR"),
         ));
     }
@@ -992,7 +993,7 @@ async fn probe_models(base: &str, config: &AsrProviderConfig) -> Result<(), Stri
         return Err(diag::fail_code(
             TEST_SCOPE,
             "model_missing",
-            "provider_no_model",
+            ErrorCode::ProviderNoModel,
             format!("Soniox model {} is not available for this account", MODEL),
         ));
     }
@@ -1121,15 +1122,15 @@ mod tests {
     fn structured_errors_map_to_the_standard_provider_codes() {
         assert_eq!(
             error_code_for_type("unauthenticated"),
-            Some("provider_bad_key")
+            Some(ErrorCode::ProviderBadKey)
         );
         assert_eq!(
             error_code_for_type("permission_denied"),
-            Some("provider_forbidden")
+            Some(ErrorCode::ProviderForbidden)
         );
         assert_eq!(
             error_code_for_type("model_not_available"),
-            Some("provider_no_model")
+            Some(ErrorCode::ProviderNoModel)
         );
         for exhausted in [
             "organization_balance_exhausted",
@@ -1138,33 +1139,33 @@ mod tests {
         ] {
             assert_eq!(
                 error_code_for_type(exhausted),
-                Some("provider_insufficient_balance"),
+                Some(ErrorCode::ProviderInsufficientBalance),
                 "{exhausted}"
             );
         }
         assert_eq!(
             error_code_for_type("limit_exceeded"),
-            Some("provider_rate_limit")
+            Some(ErrorCode::ProviderRateLimit)
         );
         assert_eq!(
             error_code_for_type("invalid_audio_file"),
-            Some("provider_invalid_audio")
+            Some(ErrorCode::ProviderInvalidAudio)
         );
         assert_eq!(
             error_code_for_status(reqwest::StatusCode::UNAUTHORIZED),
-            "provider_bad_key"
+            ErrorCode::ProviderBadKey
         );
         assert_eq!(
             error_code_for_status(reqwest::StatusCode::PAYMENT_REQUIRED),
-            "provider_insufficient_balance"
+            ErrorCode::ProviderInsufficientBalance
         );
         assert_eq!(
             error_code_for_status(reqwest::StatusCode::TOO_MANY_REQUESTS),
-            "provider_rate_limit"
+            ErrorCode::ProviderRateLimit
         );
         assert_eq!(
             error_code_for_status(reqwest::StatusCode::REQUEST_TIMEOUT),
-            "provider_timeout"
+            ErrorCode::ProviderTimeout
         );
     }
 

@@ -2,6 +2,7 @@ use super::connection;
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use super::wav::pcm_to_wav;
+use crate::error_protocol::ErrorCode;
 use std::time::{Duration, Instant};
 
 const API_URL: &str = "https://api.elevenlabs.io/v1/speech-to-text";
@@ -75,33 +76,33 @@ fn build_request_to(
 fn http_status_error(scope: &str, status: reqwest::StatusCode, summary: &str) -> String {
     let (code, message) = match status.as_u16() {
         401 => (
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             format!("ElevenLabs rejected the API key ({})", summary),
         ),
         402 => (
-            "provider_insufficient_balance",
+            ErrorCode::ProviderInsufficientBalance,
             format!("ElevenLabs account has insufficient credits ({})", summary),
         ),
         403 => (
-            "provider_forbidden",
+            ErrorCode::ProviderForbidden,
             format!("ElevenLabs refused the transcription request ({})", summary),
         ),
         422 => (
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!(
                 "ElevenLabs transcription request validation failed ({})",
                 summary
             ),
         ),
         429 => (
-            "provider_rate_limit",
+            ErrorCode::ProviderRateLimit,
             format!(
                 "ElevenLabs rate-limited the transcription request ({})",
                 summary
             ),
         ),
         _ => (
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!(
                 "ElevenLabs transcription request returned HTTP status {} ({})",
                 status.as_u16(),
@@ -129,7 +130,7 @@ fn parse_response_body(body: &str, scope: &str, summary: &str) -> Result<String,
         diag::fail_code(
             scope,
             "parse_json",
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!(
                 "ElevenLabs returned malformed transcription JSON: {} ({})",
                 error, summary
@@ -143,7 +144,7 @@ fn parse_response_body(body: &str, scope: &str, summary: &str) -> Result<String,
             diag::fail_code(
                 scope,
                 "parse_response",
-                "connect_failed",
+                ErrorCode::ConnectFailed,
                 format!(
                     "ElevenLabs response is missing a string text field ({})",
                     summary
@@ -176,7 +177,7 @@ async fn request_transcription(
             diag::fail_code(
                 scope,
                 "http_send",
-                "provider_timeout",
+                ErrorCode::ProviderTimeout,
                 format!("Request failed: timed out ({})", error),
             )
         } else {
@@ -194,7 +195,7 @@ async fn request_transcription(
             diag::fail_code(
                 scope,
                 "read_body",
-                "provider_timeout",
+                ErrorCode::ProviderTimeout,
                 format!(
                     "Failed to read response: timed out ({}) ({})",
                     error, summary
@@ -229,7 +230,7 @@ async fn transcribe_to_endpoint(
         return Err(diag::fail_code(
             SCOPE,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             connection::missing_key_message("ElevenLabs transcription"),
         ));
     }

@@ -10,11 +10,14 @@ on:
       - '.github/actions/install-vulkan-sdk/**'
       - '.github/workflows/ci-rust.yml'
       # Rust tests read frontend sources via include_str! (defaults reconciliation, the
-      # OpenRouter hotword allowlist parity, and the local model registry sync), so a
-      # frontend-only edit must still run Rust CI.
+      # OpenRouter hotword allowlist parity, the local model registry sync, and the error-code
+      # contract that keeps Rust codes in sync with the frontend), so a frontend-only edit
+      # must still run Rust CI.
       - 'client/src/services/defaults.ts'
       - 'client/src/lib/asrModels.ts'
       - 'client/src/lib/localModelCatalog.ts'
+      - 'client/src/lib/errorMessages.ts'
+      - 'client/src/services/transcription/customAsrRequest.ts'
   pull_request:
     paths:
       - 'client/src-tauri/**'
@@ -23,11 +26,14 @@ on:
       - '.github/actions/install-vulkan-sdk/**'
       - '.github/workflows/ci-rust.yml'
       # Rust tests read frontend sources via include_str! (defaults reconciliation, the
-      # OpenRouter hotword allowlist parity, and the local model registry sync), so a
-      # frontend-only edit must still run Rust CI.
+      # OpenRouter hotword allowlist parity, the local model registry sync, and the error-code
+      # contract that keeps Rust codes in sync with the frontend), so a frontend-only edit
+      # must still run Rust CI.
       - 'client/src/services/defaults.ts'
       - 'client/src/lib/asrModels.ts'
       - 'client/src/lib/localModelCatalog.ts'
+      - 'client/src/lib/errorMessages.ts'
+      - 'client/src/services/transcription/customAsrRequest.ts'
   workflow_dispatch: {}
 
 concurrency:

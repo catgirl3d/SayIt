@@ -37,21 +37,13 @@ pub(super) fn cloud_window_recognition_error(
     position_ms: Option<u64>,
     detail: &str,
 ) -> String {
-    let (code, detail) = match error_protocol::decode(detail) {
-        Some((code, text)) => (Some(code), text),
-        None => (None, detail),
-    };
-    let message = match position_ms {
+    error_protocol::map_detail(detail, |detail| match position_ms {
         Some(position_ms) => format!(
             "Recognition failed with cloud ASR \"{label}\" at {}: {detail}",
             format_position_hms(position_ms)
         ),
         None => format!("Recognition failed with cloud ASR \"{label}\": {detail}"),
-    };
-    match code {
-        Some(code) => error_protocol::encode(code, message),
-        None => message,
-    }
+    })
 }
 
 pub(super) fn model_load_error(model: &str, detail: &str) -> String {

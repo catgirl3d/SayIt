@@ -1,5 +1,6 @@
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use std::time::{Duration, Instant};
 
 const API_URL: &str = "https://openrouter.ai/api/v1/audio/transcriptions";
@@ -160,7 +161,7 @@ fn http_status_error(status: reqwest::StatusCode) -> String {
         diag::fail_code(
             SCOPE,
             "http_status",
-            "provider_insufficient_balance",
+            ErrorCode::ProviderInsufficientBalance,
             message,
         )
     } else {
@@ -218,7 +219,7 @@ async fn transcribe_to_endpoint(
         return Err(diag::fail_code(
             SCOPE,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             super::connection::missing_key_message("OpenRouter transcription"),
         ));
     }

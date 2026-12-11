@@ -15,7 +15,7 @@
 //      字符中间会直接 panic —— 而这些截断只在出错路径上执行，等于「一出错就崩」，
 //      把一个看得懂的错误变成一次没有日志的崩溃。
 
-use crate::error_protocol;
+use crate::error_protocol::{self, ErrorCode};
 use crate::logging::write_log_line;
 
 /// 统一前缀。所有 provider 日志共用一个标签，排查时 `Select-String '\[provider\]'`
@@ -69,13 +69,13 @@ pub fn fail(scope: &str, stage: &str, user_msg: String) -> String {
 }
 
 /// Explicit variant for failures whose semantic category is known at the call site.
-pub fn fail_code(scope: &str, stage: &str, code: &str, user_msg: String) -> String {
+pub fn fail_code(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
     write_log_line(&format!(
         "{} {} {} FAILED code={} {}",
         TAG,
         scope,
         stage,
-        code,
+        code.as_str(),
         truncate(&user_msg, 400)
     ));
     error_protocol::encode(code, user_msg)
@@ -92,7 +92,7 @@ fn contains_http_status(message: &str, expected: &[u16]) -> bool {
         .any(|status| expected.contains(&status))
 }
 
-fn classify_failure(stage: &str, message: &str) -> &'static str {
+fn classify_failure(stage: &str, message: &str) -> ErrorCode {
     let lower = message.to_ascii_lowercase();
     // 401 才是明确的鉴权失败。**403 不是** —— 它更常见的成因是"这个请求根本不该到这儿"：
     // CDN 按 IP 地区拒绝、账号没开通该模型、被 WAF 拦下，响应里一个字都不提密钥。
@@ -106,7 +106,7 @@ fn classify_failure(stage: &str, message: &str) -> &'static str {
         || message.contains("认证失败")
         || message.contains("鉴权")
     {
-        return "provider_bad_key";
+        return ErrorCode::ProviderBadKey;
     }
     if contains_http_status(message, &[429])
         || lower.contains("rate limit")
@@ -114,28 +114,28 @@ fn classify_failure(stage: &str, message: &str) -> &'static str {
         || message.contains("欠费")
         || message.contains("余额")
     {
-        return "provider_rate_limit";
+        return ErrorCode::ProviderRateLimit;
     }
     // 排在限流之后：403 + quota 字样更可能是配额问题而不是权限问题
     if contains_http_status(message, &[403]) {
-        return "provider_forbidden";
+        return ErrorCode::ProviderForbidden;
     }
     if contains_http_status(message, &[404])
         || lower.contains("model not found")
         || lower.contains("model does not exist")
     {
-        return "provider_no_model";
+        return ErrorCode::ProviderNoModel;
     }
     if lower.contains("timeout") || lower.contains("timed out") || message.contains("超时") {
-        return "provider_timeout";
+        return ErrorCode::ProviderTimeout;
     }
     if matches!(
         stage,
         "http_send" | "connect" | "send_request" | "recv" | "recv_ack"
     ) {
-        return "provider_unreachable";
+        return ErrorCode::ProviderUnreachable;
     }
-    "connect_failed"
+    ErrorCode::ConnectFailed
 }
 
 /// 记一条「服务端返回了空结果」。
@@ -253,19 +253,19 @@ mod tests {
     fn classifies_provider_failures_before_the_detail_is_translated() {
         assert_eq!(
             classify_failure("http_status", "HTTP 401 Unauthorized"),
-            "provider_bad_key"
+            ErrorCode::ProviderBadKey
         );
         assert_eq!(
             classify_failure("http_status", "HTTP 429 Too Many Requests"),
-            "provider_rate_limit"
+            ErrorCode::ProviderRateLimit
         );
         assert_eq!(
             classify_failure("http_send", "request timed out"),
-            "provider_timeout"
+            ErrorCode::ProviderTimeout
         );
         assert_eq!(
             classify_failure("connect", "socket closed"),
-            "provider_unreachable"
+            ErrorCode::ProviderUnreachable
         );
     }
 
@@ -281,17 +281,17 @@ mod tests {
                 "http_status",
                 r#"API error 403 Forbidden [http=403]: {"error":{"message":"Forbidden"}}"#
             ),
-            "provider_forbidden"
+            ErrorCode::ProviderForbidden
         );
         // 403 但服务端明确提了密钥无效，仍然算密钥问题
         assert_eq!(
             classify_failure("http_status", "HTTP 403: Invalid API Key"),
-            "provider_bad_key"
+            ErrorCode::ProviderBadKey
         );
         // 403 但说的是配额，归到限流而不是权限
         assert_eq!(
             classify_failure("http_status", "HTTP 403: quota exceeded"),
-            "provider_rate_limit"
+            ErrorCode::ProviderRateLimit
         );
     }
 

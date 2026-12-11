@@ -13,7 +13,7 @@ use super::pcm::{
 };
 use super::state::update_active;
 use super::transcript::{append_transcript, should_retry_empty_fragment};
-use crate::error_protocol;
+use crate::error_protocol::{self, ErrorCode};
 use crate::providers::registry;
 use base64::Engine as _;
 use std::cell::RefCell;
@@ -40,18 +40,20 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Every other message — including ones without a `sayit_error` code — keeps
 /// the historical retry behavior; fast failures such as an unreachable host
 /// stay cheap to retry.
-const CLOUD_NON_RETRYABLE_ERROR_CODES: &[&str] = &[
-    "provider_bad_key",
-    "provider_forbidden",
-    "provider_no_model",
-    "provider_insufficient_balance",
-    "provider_invalid_audio",
-    "provider_timeout",
+const CLOUD_NON_RETRYABLE_ERROR_CODES: &[ErrorCode] = &[
+    ErrorCode::ProviderBadKey,
+    ErrorCode::ProviderForbidden,
+    ErrorCode::ProviderNoModel,
+    ErrorCode::ProviderInsufficientBalance,
+    ErrorCode::ProviderInvalidAudio,
+    ErrorCode::ProviderTimeout,
 ];
 
 fn cloud_error_is_retryable(error: &str) -> bool {
     match error_protocol::decode(error) {
-        Some((code, _)) => !CLOUD_NON_RETRYABLE_ERROR_CODES.contains(&code),
+        Some((code, _)) => !CLOUD_NON_RETRYABLE_ERROR_CODES
+            .iter()
+            .any(|non_retryable| non_retryable.as_str() == code),
         None => true,
     }
 }
@@ -642,15 +644,16 @@ mod tests {
     fn cloud_retry_policy_only_stops_on_non_retryable_codes() {
         for code in CLOUD_NON_RETRYABLE_ERROR_CODES {
             assert!(
-                !cloud_error_is_retryable(&error_protocol::encode(code, "detail")),
-                "{code} must not be retried"
+                !cloud_error_is_retryable(&error_protocol::encode(*code, "detail")),
+                "{} must not be retried",
+                code.as_str()
             );
         }
         for error in [
-            error_protocol::encode("provider_rate_limit", "HTTP 429"),
-            error_protocol::encode("provider_unreachable", "connection reset"),
-            error_protocol::encode("connect_failed", "HTTP 500"),
-            error_protocol::encode("unknown_future_code", "detail"),
+            error_protocol::encode(ErrorCode::ProviderRateLimit, "HTTP 429"),
+            error_protocol::encode(ErrorCode::ProviderUnreachable, "connection reset"),
+            error_protocol::encode(ErrorCode::ConnectFailed, "HTTP 500"),
+            "sayit_error:unknown_future_code:detail".to_string(),
             "plain failure without a code".to_string(),
         ] {
             assert!(
@@ -671,7 +674,7 @@ mod tests {
             |_| {
                 attempts += 1;
                 Err(error_protocol::encode(
-                    "provider_timeout",
+                    ErrorCode::ProviderTimeout,
                     "request timed out",
                 ))
             },
@@ -700,7 +703,7 @@ mod tests {
             |_| {
                 attempts += 1;
                 Err(error_protocol::encode(
-                    "provider_bad_key",
+                    ErrorCode::ProviderBadKey,
                     "HTTP 401: invalid api key",
                 ))
             },

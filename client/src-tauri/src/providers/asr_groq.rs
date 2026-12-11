@@ -16,6 +16,7 @@
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use super::wav::pcm_to_wav;
+use crate::error_protocol::ErrorCode;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -438,11 +439,11 @@ fn transcription_http_error(
 
     let provider_name = "Groq";
     let code = match status.as_u16() {
-        401 => "provider_bad_key",
-        403 => "provider_forbidden",
-        404 => "provider_no_model",
-        429 => "provider_rate_limit",
-        _ => "connect_failed",
+        401 => ErrorCode::ProviderBadKey,
+        403 => ErrorCode::ProviderForbidden,
+        404 => ErrorCode::ProviderNoModel,
+        429 => ErrorCode::ProviderRateLimit,
+        _ => ErrorCode::ConnectFailed,
     };
     diag::fail_code(
         scope,
@@ -470,7 +471,7 @@ pub async fn transcribe(
         return Err(diag::fail_code(
             scope,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             super::connection::missing_key_message("OpenAI transcription"),
         ));
     }
@@ -793,11 +794,11 @@ async fn test_groq_connection(config: &AsrProviderConfig, url: &str) -> TestResu
             let status = resp.status();
             let summary = diag::http_summary(status, resp.headers());
             let code = match status.as_u16() {
-                401 => "provider_bad_key",
-                403 => "provider_forbidden",
-                404 => "provider_no_model",
-                429 => "provider_rate_limit",
-                _ => "connect_failed",
+                401 => ErrorCode::ProviderBadKey,
+                403 => ErrorCode::ProviderForbidden,
+                404 => ErrorCode::ProviderNoModel,
+                429 => ErrorCode::ProviderRateLimit,
+                _ => ErrorCode::ConnectFailed,
             };
             TestResult {
                 ok: false,

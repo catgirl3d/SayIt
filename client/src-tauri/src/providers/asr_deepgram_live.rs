@@ -12,6 +12,7 @@ use tungstenite::http::header::{AUTHORIZATION, USER_AGENT};
 
 use super::diag;
 use super::pcm_stream;
+use crate::error_protocol::ErrorCode;
 
 pub(crate) type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -94,7 +95,7 @@ fn build_request(
             diag::fail_code(
                 scope,
                 "authorization_header",
-                "provider_bad_key",
+                ErrorCode::ProviderBadKey,
                 "Invalid Authorization header".to_string(),
             )
         })?,
@@ -159,13 +160,13 @@ pub(crate) fn connect_failure_error(
         ConnectFailure::Http { status, .. } if status == 401 => diag::fail_code(
             scope,
             "connect",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             format!("{} WebSocket connection failed: HTTP 401", provider_label),
         ),
         ConnectFailure::Http { status, .. } if status == 403 => diag::fail_code(
             scope,
             "connect",
-            "provider_forbidden",
+            ErrorCode::ProviderForbidden,
             format!("{} WebSocket connection failed: HTTP 403", provider_label),
         ),
         ConnectFailure::Http { status, .. } => diag::fail(

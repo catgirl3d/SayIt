@@ -1,10 +1,10 @@
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use reqwest::{StatusCode, Url};
 use std::time::Instant;
 
 const SCOPE: &str = "openai-compat/asr";
-const ROUTE_MISMATCH_CODE: &str = "asr_protocol_mismatch";
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +240,7 @@ fn response_error(status: StatusCode, body: &str) -> String {
         return diag::fail_code(
             SCOPE,
             "http_status",
-            ROUTE_MISMATCH_CODE,
+            ErrorCode::AsrProtocolMismatch,
             "The endpoint explicitly reported that this route is not supported".to_string(),
         );
     }
@@ -248,7 +248,7 @@ fn response_error(status: StatusCode, body: &str) -> String {
         return diag::fail_code(
             SCOPE,
             "http_status",
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             "endpoint path or model unavailable; verify URL/model".to_string(),
         );
     }
@@ -291,7 +291,7 @@ async fn transcribe_with_settings(
     let response = client.execute(request).await.map_err(|error| {
         let detail = "OpenAI-compatible ASR request failed; endpoint details omitted".to_string();
         if error.is_timeout() {
-            diag::fail_code(SCOPE, "http_send", "provider_timeout", detail)
+            diag::fail_code(SCOPE, "http_send", ErrorCode::ProviderTimeout, detail)
         } else {
             diag::fail(SCOPE, "http_send", detail)
         }
@@ -301,7 +301,7 @@ async fn transcribe_with_settings(
     let body = response.text().await.map_err(|error| {
         let detail = "Could not read OpenAI-compatible ASR response".to_string();
         if error.is_timeout() {
-            diag::fail_code(SCOPE, "read_body", "provider_timeout", detail)
+            diag::fail_code(SCOPE, "read_body", ErrorCode::ProviderTimeout, detail)
         } else {
             diag::fail(SCOPE, "read_body", detail)
         }

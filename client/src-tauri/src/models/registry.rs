@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::path::Path;
 use tauri::AppHandle;
 
-use crate::error_protocol;
+use crate::error_protocol::{self, ErrorCode};
 
 /// 列出所有可用模型
 #[tauri::command]
@@ -72,7 +72,10 @@ pub async fn download_model(
 ) -> Result<(), String> {
     let catalog = catalog::get_available_models();
     let model = catalog.iter().find(|m| m.id == model_id).ok_or_else(|| {
-        error_protocol::encode("download_failed", format!("Unknown model: {}", model_id))
+        error_protocol::encode(
+            ErrorCode::DownloadFailed,
+            format!("Unknown model: {}", model_id),
+        )
     })?;
 
     let dest_dir = downloader::model_dir(&model_id);
@@ -85,7 +88,7 @@ pub async fn download_model(
         .or_else(|| model.sources.first())
         .ok_or_else(|| {
             error_protocol::encode(
-                "download_network",
+                ErrorCode::DownloadNetwork,
                 format!("Model {} has no available download source", model_id),
             )
         })?;
@@ -121,7 +124,7 @@ pub async fn download_model(
     )
     .map_err(|e| {
         error_protocol::encode(
-            "download_failed",
+            ErrorCode::DownloadFailed,
             format!("Failed to write meta.json: {}", e),
         )
     })?;

@@ -29,6 +29,7 @@ interface CloudTranscribeRequest {
   leading_context_ms?: number
 }
 
+// Must equal ErrorCode::AsrProtocolMismatch, checked by a Rust test in error_protocol.rs.
 const AUTO_PROTOCOL_MISMATCH_CODE = 'asr_protocol_mismatch'
 type CustomAsrProtocol = 'transcriptions' | 'chat'
 const successfulAutoProtocol = new Map<string, CustomAsrProtocol>()

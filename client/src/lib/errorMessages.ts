@@ -13,7 +13,11 @@ import { REASONING_EFFORT_OPTIONS } from '@/services/settings/aiProviderCatalog'
 
 export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'retry' | 'none'
 
-/** Error codes the native (Rust/Tauri) side sends in the `sayit_error:` envelope. */
+/**
+ * Error codes the native (Rust/Tauri) side sends in the `sayit_error:` envelope.
+ * A Rust test (`client/src-tauri/src/error_protocol.rs`) parses this array, so keep one
+ * `'code',` entry per line and close the list with `] as const`.
+ */
 export const NATIVE_ERROR_CODES = [
   'provider_timeout',
   'provider_unreachable',

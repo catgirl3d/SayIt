@@ -8,6 +8,7 @@
 
 use super::diag;
 use super::types::TestResult;
+use crate::error_protocol::ErrorCode;
 use std::time::Duration;
 
 /// Timeout for a settings-page connection probe. Long-running transcription
@@ -36,7 +37,7 @@ pub fn missing_api_key(scope: &str, label: &str, detail: String) -> TestResult {
         message: diag::fail_code(
             scope,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             missing_key_message(label),
         ),
         elapsed_ms: 0,
