@@ -724,7 +724,9 @@ mod tests {
     /// lists must match exactly: a catalog model missing from the registry would render as an
     /// unstyled single card with the raw catalog name, and a registry id missing from the
     /// catalog would never appear. Parsing the TS literal instead of duplicating the list
-    /// keeps the test honest when either side changes.
+    /// keeps the test honest when either side changes; only full `id: '...'` lines are read, so
+    /// commented-out entries are skipped, while unsupported quoting and an id squeezed into a
+    /// one-line object fail loudly.
     #[test]
     fn frontend_model_registry_matches_catalog() {
         fn ts_registry_ids() -> Vec<String> {
@@ -740,33 +742,67 @@ mod tests {
                 + SOURCE[assign..]
                     .find('[')
                     .expect("TS model registry array is missing");
-            let mut depth = 0usize;
-            let mut in_string = false;
-            let mut close = None;
-            for (offset, ch) in SOURCE[open..].char_indices() {
-                match ch {
-                    '\'' => in_string = !in_string,
-                    '[' if !in_string => depth += 1,
-                    ']' if !in_string => {
-                        depth -= 1;
-                        if depth == 0 {
-                            close = Some(open + offset);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let body = &SOURCE[open + 1..close.expect("TS model registry array is not closed")];
+            let body_start = open
+                + SOURCE[open..]
+                    .find('\n')
+                    .expect("TS model registry array must start on its own line");
 
             let mut ids = Vec::new();
-            let mut rest = body;
-            while let Some(hit) = rest.find("id: '") {
-                rest = &rest[hit + "id: '".len()..];
-                let end = rest.find('\'').expect("TS model registry id is not closed");
-                ids.push(rest[..end].to_string());
-                rest = &rest[end + 1..];
+            let mut in_block_comment = false;
+            let mut closed = false;
+            for line in SOURCE[body_start..].lines() {
+                if line == "]" {
+                    closed = true;
+                    break;
+                }
+                let mut text = line.trim();
+                if in_block_comment {
+                    let Some(end) = text.find("*/") else {
+                        continue;
+                    };
+                    in_block_comment = false;
+                    text = text[end + 2..].trim();
+                }
+                if let Some(comment_start) = text.find("/*") {
+                    match text[comment_start + 2..].find("*/") {
+                        Some(end) => text = text[comment_start + 2 + end + 2..].trim(),
+                        None => {
+                            in_block_comment = true;
+                            text = text[..comment_start].trim();
+                        }
+                    }
+                }
+                if text.is_empty() || text.starts_with("//") {
+                    continue;
+                }
+                if !text.starts_with("id") {
+                    assert!(
+                        !text.contains("id:"),
+                        "TS model registry id must start its own line as `id: '...'`: {text}"
+                    );
+                    continue;
+                }
+                let Some(value) = text.strip_prefix("id: ") else {
+                    panic!("TS model registry id must use the form `id: '...'`: {text}");
+                };
+                let Some(value) = value.strip_prefix('\'') else {
+                    panic!("TS model registry id must use single quotes: {text}");
+                };
+                let Some(end) = value.find('\'') else {
+                    panic!("TS model registry id is not closed: {text}");
+                };
+                let after = value[end + 1..].trim();
+                let after = after.strip_prefix(',').map_or(after, str::trim);
+                assert!(
+                    after.is_empty() || after.starts_with("//"),
+                    "TS model registry id is followed by unexpected text: {text}"
+                );
+                ids.push(value[..end].to_string());
             }
+            assert!(
+                closed,
+                "TS model registry array must close on a line holding only `]`"
+            );
             ids
         }
 
