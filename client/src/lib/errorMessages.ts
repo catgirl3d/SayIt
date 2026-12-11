@@ -13,123 +13,8 @@ import { REASONING_EFFORT_OPTIONS } from '@/services/settings/aiProviderCatalog'
 
 export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'retry' | 'none'
 
-export type FriendlyErrorCode =
-  | 'server_timeout'
-  | 'server_unreachable'
-  | 'server_forbidden'
-  | 'server_not_sayit'
-  | 'server_internal'
-  | 'server_quota_exceeded'
-  | 'server_busy'
-  | 'server_asr_unavailable'
-  | 'provider_timeout'
-  | 'provider_unreachable'
-  | 'provider_bad_key'
-  | 'provider_insufficient_balance'
-  | 'provider_invalid_audio'
-  | 'provider_forbidden'
-  | 'provider_rate_limit'
-  | 'provider_no_model'
-  | 'provider_model_list_unavailable'
-  | 'provider_reasoning_effort_invalid'
-  | 'truncated_completion'
-  | 'empty_completion'
-  | 'deepgram_keyterm_retry_failed'
-  | 'download_network'
-  | 'download_busy'
-  | 'download_source_mismatch'
-  | 'download_no_space'
-  | 'download_permission'
-  | 'download_checksum'
-  | 'download_failed'
-  | 'connect_failed'
-
-export interface FriendlyError {
-  /** 稳定分类；可持久化，展示时再按当前界面语言取文案。 */
-  code: FriendlyErrorCode
-  /** 一句话说清发生了什么，以及该往哪个方向查 */
-  message: string
-  /** 原始异常文本，供排查用；UI 以次要字号展示 */
-  detail: string
-  /** 建议提供的动作按钮类型，由调用方决定要不要渲染 */
-  action: ErrorActionHint
-}
-
-const ERROR_PROTOCOL_PREFIX = 'sayit_error:'
-
-interface DecodedError {
-  code: FriendlyErrorCode | null
-  text: string
-}
-
-/** Split `sayit_error:<code>:<detail>`; null when the value does not carry the envelope. */
-function errorProtocolParts(error: unknown): { code: string; text: string } | null {
-  const value = error instanceof Error ? (error.message || String(error)) : String(error)
-  if (!value.startsWith(ERROR_PROTOCOL_PREFIX)) return null
-
-  const separator = value.indexOf(':', ERROR_PROTOCOL_PREFIX.length)
-  if (separator < 0) return null
-  return {
-    code: value.slice(ERROR_PROTOCOL_PREFIX.length, separator),
-    text: value.slice(separator + 1),
-  }
-}
-
-/** Build the `sayit_error:<code>:<detail>` envelope that `decodeError` reads back. */
-export function encodeErrorProtocol(code: FriendlyErrorCode, detail: string): string {
-  return `${ERROR_PROTOCOL_PREFIX}${code}:${detail}`
-}
-
-interface TaggedServerError {
-  /** Error code sent by the SayIt server (the Cloudflare ASR Worker). */
-  serverCode: string
-  code: FriendlyErrorCode
-  messageKey: TranslationKey
-  action: ErrorActionHint
-}
-
-/** Server errors with a dedicated client message. This is the only such table. */
-const TAGGED_SERVER_ERRORS: readonly TaggedServerError[] = [
-  { serverCode: 'quota_exceeded', code: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded', action: 'none' },
-  { serverCode: 'provider_busy', code: 'server_busy', messageKey: 'err.server.busy', action: 'retry' },
-  { serverCode: 'server_disabled', code: 'server_asr_unavailable', messageKey: 'err.server.asrUnavailable', action: 'none' },
-]
-
-/**
- * Tag a SayIt server error with its stable client code when the table has one.
- * Every other error, including one without a string code, keeps its plain text for the
- * legacy text classifiers.
- */
-export function tagServerError(code: unknown, message: string): string {
-  const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.serverCode === code)
-  return tagged ? encodeErrorProtocol(tagged.code, message) : message
-}
-
-/** User-facing description for a tagged server code; null for every other error. */
-function describeTaggedServerError(stableCode: FriendlyErrorCode | null, text: string): FriendlyError | null {
-  const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.code === stableCode)
-  return tagged
-    ? { code: tagged.code, message: t(tagged.messageKey), detail: text, action: tagged.action }
-    : null
-}
-
-/**
- * Raw stable code from the `sayit_error:` envelope, without the friendly-code filter.
- * For callers that branch on their own Rust-side code before the UI translation layer.
- */
-export function errorProtocolCode(error: unknown): string | null {
-  return errorProtocolParts(error)?.code ?? null
-}
-
-const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
-  'server_timeout',
-  'server_unreachable',
-  'server_forbidden',
-  'server_not_sayit',
-  'server_internal',
-  'server_quota_exceeded',
-  'server_busy',
-  'server_asr_unavailable',
+/** Error codes the native (Rust/Tauri) side sends in the `sayit_error:` envelope. */
+export const NATIVE_ERROR_CODES = [
   'provider_timeout',
   'provider_unreachable',
   'provider_bad_key',
@@ -150,13 +35,114 @@ const FRIENDLY_ERROR_CODES = new Set<FriendlyErrorCode>([
   'download_checksum',
   'download_failed',
   'connect_failed',
+] as const
+
+/** Error codes produced only by text classification here; they never arrive in the envelope. */
+export const CLASSIFIED_ERROR_CODES = [
+  'server_timeout',
+  'server_unreachable',
+  'server_forbidden',
+  'server_not_sayit',
+  'server_internal',
+  'provider_reasoning_effort_invalid',
+] as const
+
+interface TaggedServerError {
+  /** Error code sent by the SayIt server (the Cloudflare ASR Worker). */
+  serverCode: string
+  code: string
+  messageKey: TranslationKey
+  action: ErrorActionHint
+}
+
+/** Server errors with a dedicated client message. This is the only such table. */
+export const TAGGED_SERVER_ERRORS = [
+  { serverCode: 'quota_exceeded', code: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded', action: 'none' },
+  { serverCode: 'provider_busy', code: 'server_busy', messageKey: 'err.server.busy', action: 'retry' },
+  { serverCode: 'server_disabled', code: 'server_asr_unavailable', messageKey: 'err.server.asrUnavailable', action: 'none' },
+] as const satisfies readonly TaggedServerError[]
+
+type EnvelopeErrorCode =
+  | (typeof NATIVE_ERROR_CODES)[number]
+  | (typeof TAGGED_SERVER_ERRORS)[number]['code']
+
+export type FriendlyErrorCode = EnvelopeErrorCode | (typeof CLASSIFIED_ERROR_CODES)[number]
+
+export interface FriendlyError {
+  /** 稳定分类；可持久化，展示时再按当前界面语言取文案。 */
+  code: FriendlyErrorCode
+  /** 一句话说清发生了什么，以及该往哪个方向查 */
+  message: string
+  /** 原始异常文本，供排查用；UI 以次要字号展示 */
+  detail: string
+  /** 建议提供的动作按钮类型，由调用方决定要不要渲染 */
+  action: ErrorActionHint
+}
+
+const ERROR_PROTOCOL_PREFIX = 'sayit_error:'
+
+interface DecodedError {
+  code: EnvelopeErrorCode | null
+  text: string
+}
+
+/** Split `sayit_error:<code>:<detail>`; null when the value does not carry the envelope. */
+function errorProtocolParts(error: unknown): { code: string; text: string } | null {
+  const value = error instanceof Error ? (error.message || String(error)) : String(error)
+  if (!value.startsWith(ERROR_PROTOCOL_PREFIX)) return null
+
+  const separator = value.indexOf(':', ERROR_PROTOCOL_PREFIX.length)
+  if (separator < 0) return null
+  return {
+    code: value.slice(ERROR_PROTOCOL_PREFIX.length, separator),
+    text: value.slice(separator + 1),
+  }
+}
+
+/** Build the `sayit_error:<code>:<detail>` envelope that `decodeError` reads back. */
+export function encodeErrorProtocol(code: EnvelopeErrorCode, detail: string): string {
+  return `${ERROR_PROTOCOL_PREFIX}${code}:${detail}`
+}
+
+/**
+ * Tag a SayIt server error with its stable client code when the table has one.
+ * Every other error, including one without a string code, keeps its plain text for the
+ * legacy text classifiers.
+ */
+export function tagServerError(code: unknown, message: string): string {
+  const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.serverCode === code)
+  return tagged ? encodeErrorProtocol(tagged.code, message) : message
+}
+
+/** User-facing description for a tagged server code; null for every other error. */
+function describeTaggedServerError(stableCode: EnvelopeErrorCode | null, text: string): FriendlyError | null {
+  const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.code === stableCode)
+  return tagged
+    ? { code: tagged.code, message: t(tagged.messageKey), detail: text, action: tagged.action }
+    : null
+}
+
+/**
+ * Raw stable code from the `sayit_error:` envelope, without the friendly-code filter.
+ * For callers that branch on their own Rust-side code before the UI translation layer.
+ */
+export function errorProtocolCode(error: unknown): string | null {
+  return errorProtocolParts(error)?.code ?? null
+}
+
+/** Codes the `sayit_error:` envelope can carry: native codes plus server-tagged codes. */
+const ENVELOPE_ERROR_CODES: ReadonlySet<string> = new Set<EnvelopeErrorCode>([
+  ...NATIVE_ERROR_CODES,
+  ...TAGGED_SERVER_ERRORS.map((entry) => entry.code),
 ])
 
 /**
  * Rust/Tauri errors use `sayit_error:<stable-code>:<diagnostic detail>`; so do server errors that the
  * WebSocket layer tags with `encodeErrorProtocol`.
  * The code is the contract; the detail may change language and remains useful for diagnostics.
- * Unknown codes deliberately fall back to legacy text classification for forward compatibility.
+ * Only codes the envelope can actually carry are accepted: native and server-tagged. A
+ * classified-only or unknown code yields `code: null`, and the detail is still returned with
+ * the envelope stripped, so legacy text classification and raw-detail display keep working.
  */
 function decodeError(error: unknown): DecodedError {
   const parts = errorProtocolParts(error)
@@ -164,8 +150,8 @@ function decodeError(error: unknown): DecodedError {
     const value = error instanceof Error ? (error.message || String(error)) : String(error)
     return { code: null, text: value }
   }
-  return FRIENDLY_ERROR_CODES.has(parts.code as FriendlyErrorCode)
-    ? { code: parts.code as FriendlyErrorCode, text: parts.text }
+  return ENVELOPE_ERROR_CODES.has(parts.code)
+    ? { code: parts.code as EnvelopeErrorCode, text: parts.text }
     : { code: null, text: parts.text }
 }
 
@@ -236,7 +222,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
 
   const status = extractHttpStatus(text)
 
-  if (stableCode === 'server_timeout' || isTimeout(text)) {
+  if (isTimeout(text)) {
     return {
       code: 'server_timeout',
       message: t('err.server.timeout'),
@@ -244,7 +230,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: 'retry',
     }
   }
-  if (stableCode === 'server_unreachable' || isNetworkFailure(text)) {
+  if (isNetworkFailure(text)) {
     return {
       code: 'server_unreachable',
       message: t('err.server.unreachable'),
@@ -252,7 +238,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: hasCustomUrl ? 'reset_url' : 'retry',
     }
   }
-  if (stableCode === 'server_forbidden' || status === 401 || status === 403) {
+  if (status === 401 || status === 403) {
     return {
       code: 'server_forbidden',
       message: t('err.server.forbidden', { status: String(status) }),
@@ -260,7 +246,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: 'retry',
     }
   }
-  if (stableCode === 'server_not_sayit' || status === 404) {
+  if (status === 404) {
     return {
       code: 'server_not_sayit',
       message: t('err.server.notSayIt'),
@@ -268,7 +254,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: hasCustomUrl ? 'reset_url' : 'retry',
     }
   }
-  if (stableCode === 'server_internal' || (status && status >= 500)) {
+  if (status && status >= 500) {
     return {
       code: 'server_internal',
       message: t('err.server.internal', { status: String(status) }),

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import {
+  CLASSIFIED_ERROR_CODES,
   describeDownloadError,
   describeProviderError,
   describeServerError,
   errorProtocolCode,
+  NATIVE_ERROR_CODES,
+  TAGGED_SERVER_ERRORS,
   tagServerError,
 } from '../errorMessages'
 
@@ -13,6 +16,23 @@ const TAGGED_SERVER_ERROR_CASES = [
   ['server_busy', 'err.server.busy', 'retry'],
   ['server_asr_unavailable', 'err.server.asrUnavailable', 'none'],
 ] as const
+
+describe('error code sources', () => {
+  it('lists the native, server-tagged, and classified-only codes without repeats', () => {
+    const allCodes = [
+      ...NATIVE_ERROR_CODES,
+      ...TAGGED_SERVER_ERRORS.map(({ code }) => code),
+      ...CLASSIFIED_ERROR_CODES,
+    ]
+    expect(new Set(allCodes).size).toBe(allCodes.length)
+  })
+
+  it('treats a classified-only code in the envelope like an unknown code', () => {
+    expect(describeServerError('sayit_error:server_timeout:boom', false).code).toBe('connect_failed')
+    expect(describeServerError('sayit_error:server_timeout:Request timed out', false).code).toBe('server_timeout')
+    expect(describeProviderError('sayit_error:provider_reasoning_effort_invalid:boom').code).toBe('connect_failed')
+  })
+})
 
 describe('tagServerError', () => {
   it.each([
