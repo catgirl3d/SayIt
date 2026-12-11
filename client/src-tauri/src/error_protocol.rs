@@ -86,11 +86,6 @@ pub fn decode(message: &str) -> Option<(&str, &str)> {
     message.strip_prefix(PREFIX)?.split_once(':')
 }
 
-/// True when `message` is an envelope whose code equals `code` exactly.
-pub fn has_code(message: &str, code: ErrorCode) -> bool {
-    matches!(decode(message), Some((decoded, _)) if decoded == code.as_str())
-}
-
 /// Wraps the detail of an envelope while keeping its code string exactly as decoded, including
 /// codes this crate does not know. A plain message is wrapped whole.
 pub fn map_detail(message: &str, wrap: impl FnOnce(&str) -> String) -> String {
@@ -197,23 +192,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn has_code_matches_only_the_exact_code() {
-        assert!(has_code(
-            "sayit_error:download_network: connection reset",
-            ErrorCode::DownloadNetwork
-        ));
-        assert!(!has_code("plain failure", ErrorCode::DownloadNetwork));
-        assert!(!has_code(
-            "sayit_error:download_checksum: mismatch",
-            ErrorCode::DownloadNetwork
-        ));
-        assert!(!has_code(
-            "sayit_error:download_network_x: prefix only",
-            ErrorCode::DownloadNetwork
-        ));
     }
 
     #[test]
