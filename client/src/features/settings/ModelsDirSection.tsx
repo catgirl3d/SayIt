@@ -9,6 +9,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { Feedback } from '@/components/ui/feedback'
 import { Modal } from '@/components/ui/modal'
 import { t } from '@/i18n'
+import { useT } from '@/i18n/useT'
 import type { ModelsDirInfo } from './localModeShared'
 
 /** Model storage location: view / change / restore default. On change, downloaded models can optionally be migrated along. */
@@ -21,6 +22,7 @@ export function ModelsDirSection({
   onReload: () => Promise<void>
   onChanged: () => void
 }) {
+  useT()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // Pending directory change: null = none; dir=null means restore the default.
