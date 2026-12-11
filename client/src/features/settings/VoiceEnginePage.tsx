@@ -13,7 +13,8 @@ import {
 import { setEngineDraftDirty } from '@/stores/engineDraft'
 import WorkModeSection from './WorkModeSection'
 import CloudAPISection from './CloudAPISection'
-import LocalModeSection, { LocalModeAdvancedSection } from './LocalModeSection'
+import LocalModeSection from './LocalModeSection'
+import { LocalModeAdvancedSection } from './LocalModeAdvancedSection'
 import ServerSection from './ServerSection'
 import AsrTestSection from './AsrTestSection'
 import { PageHelp } from './PageHelp'
@@ -91,7 +92,7 @@ export default function VoiceEnginePage() {
 
         <AsrTestSection workMode={workMode} speechLanguage={speechLanguage} />
 
-        {workMode === 'local' && <LocalModeAdvancedSection collapsible />}
+        {workMode === 'local' && <LocalModeAdvancedSection />}
       </div>
     </div>
   )
