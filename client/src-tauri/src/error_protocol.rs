@@ -15,7 +15,7 @@ pub enum CodeKind {
 }
 
 /// Defines every wire code exactly once: its variant, its string, and (for tests) its kind.
-/// Native codes must match `NATIVE_ERROR_CODES` in `client/src/lib/errorMessages.ts`.
+/// Native codes must match `NATIVE_ERROR_CODES` in `client/src/lib/errorCodes.ts`.
 macro_rules! error_codes {
     ($($variant:ident = $code:literal, $kind:ident;)+) => {
         /// A stable `sayit_error` code. Native codes are UI codes and must match the frontend list.
@@ -100,7 +100,7 @@ mod tests {
     use super::*;
 
     fn frontend_native_codes() -> Vec<String> {
-        let source = include_str!("../../src/lib/errorMessages.ts");
+        let source = include_str!("../../src/lib/errorCodes.ts");
         let mut lines = source.lines();
         let mut codes = Vec::new();
         let mut found_header = false;
@@ -167,16 +167,16 @@ mod tests {
 
     #[test]
     fn control_code_matches_frontend_consumer() {
-        let source = include_str!("../../src/services/transcription/customAsrRequest.ts");
+        let source = include_str!("../../src/lib/errorCodes.ts");
         let line = source
             .lines()
-            .find(|line| line.starts_with("const AUTO_PROTOCOL_MISMATCH_CODE = '"))
-            .expect("AUTO_PROTOCOL_MISMATCH_CODE declaration not found");
+            .find(|line| line.starts_with("export const ASR_PROTOCOL_MISMATCH_CODE = '"))
+            .expect("ASR_PROTOCOL_MISMATCH_CODE declaration not found");
         let value = line
-            .strip_prefix("const AUTO_PROTOCOL_MISMATCH_CODE = '")
+            .strip_prefix("export const ASR_PROTOCOL_MISMATCH_CODE = '")
             .and_then(|rest| rest.strip_suffix('\''))
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| panic!("malformed AUTO_PROTOCOL_MISMATCH_CODE line: {line}"));
+            .unwrap_or_else(|| panic!("malformed ASR_PROTOCOL_MISMATCH_CODE line: {line}"));
         assert_eq!(value, ErrorCode::AsrProtocolMismatch.as_str());
     }
 

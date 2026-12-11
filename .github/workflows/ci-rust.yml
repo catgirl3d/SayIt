@@ -16,8 +16,7 @@ on:
       - 'client/src/services/defaults.ts'
       - 'client/src/lib/asrModels.ts'
       - 'client/src/lib/localModelCatalog.ts'
-      - 'client/src/lib/errorMessages.ts'
-      - 'client/src/services/transcription/customAsrRequest.ts'
+      - 'client/src/lib/errorCodes.ts'
   pull_request:
     paths:
       - 'client/src-tauri/**'
@@ -32,8 +31,7 @@ on:
       - 'client/src/services/defaults.ts'
       - 'client/src/lib/asrModels.ts'
       - 'client/src/lib/localModelCatalog.ts'
-      - 'client/src/lib/errorMessages.ts'
-      - 'client/src/services/transcription/customAsrRequest.ts'
+      - 'client/src/lib/errorCodes.ts'
   workflow_dispatch: {}
 
 concurrency:
