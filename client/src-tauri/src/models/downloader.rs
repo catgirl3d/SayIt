@@ -27,11 +27,16 @@ fn download_io_error(context: &str, error: std::io::Error) -> String {
 }
 
 /// Why the parallel path gave up in a way a full single-stream download can still recover from.
+/// Only an incompatible range protocol, a changed remote file, or a failed final reconciliation
+/// (assembly size or checksum) justify starting over as a full single stream; an ordinary
+/// network interruption keeps the chunks, so the next attempt resumes them from their current
+/// lengths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FallbackReason {
     RangeInvalid,
     SourceChanged,
     VerifyFailed,
+    ChecksumMismatch,
 }
 
 #[derive(Debug)]
@@ -49,6 +54,18 @@ impl From<String> for ParallelError {
     fn from(message: String) -> Self {
         ParallelError::Failed(message)
     }
+}
+
+#[derive(Debug)]
+enum RangeRejection {
+    /// HTTP 429 or 5xx: the server may recover, so the chunk retries; the last attempt
+    /// reports download_network.
+    Transient(String),
+    /// The range protocol or the remote file cannot be trusted.
+    Fallback {
+        reason: FallbackReason,
+        detail: String,
+    },
 }
 
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -118,9 +135,21 @@ pub fn acquire_model_storage() -> Result<ModelStorageLease, String> {
     Ok(ModelStorageLease)
 }
 
-/// 精确判断错误是否为 checksum 不匹配（Fail-Closed 设计）
-fn is_checksum_error(err_msg: &str) -> bool {
-    error_protocol::has_code(err_msg, ErrorCode::DownloadChecksum)
+#[derive(Debug)]
+enum ChecksumError {
+    /// The whole file was read and its SHA-256 differs: its bytes are wrong.
+    Mismatch(String),
+    /// The file could not be read, so nothing is known about its bytes. A `sayit_error` envelope.
+    Io(String),
+}
+
+impl ChecksumError {
+    fn into_message(self) -> String {
+        match self {
+            ChecksumError::Mismatch(detail) => download_error(ErrorCode::DownloadChecksum, detail),
+            ChecksumError::Io(message) => message,
+        }
+    }
 }
 
 /// 统一安全删除文件（文件不存在视为成功，其他 I/O 或权限错误显式返回）
@@ -136,18 +165,25 @@ fn remove_file_if_exists(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验落地文件的 SHA-256 哈希值
-fn verify_file_sha256(file_path: &Path, expected_sha256: &str) -> Result<(), String> {
+/// Verifies the SHA-256 hash of a landed file.
+fn verify_file_sha256(file_path: &Path, expected_sha256: &str) -> Result<(), ChecksumError> {
     use std::io::Read;
-    let mut file = std::fs::File::open(file_path)
-        .map_err(|e| download_io_error("Failed to open file for SHA-256 verification", e))?;
+    let mut file = std::fs::File::open(file_path).map_err(|e| {
+        ChecksumError::Io(download_io_error(
+            "Failed to open file for SHA-256 verification",
+            e,
+        ))
+    })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
 
     loop {
-        let n = file
-            .read(&mut buffer)
-            .map_err(|e| download_io_error("Failed to read file during SHA-256 verification", e))?;
+        let n = file.read(&mut buffer).map_err(|e| {
+            ChecksumError::Io(download_io_error(
+                "Failed to read file during SHA-256 verification",
+                e,
+            ))
+        })?;
         if n == 0 {
             break;
         }
@@ -158,27 +194,24 @@ fn verify_file_sha256(file_path: &Path, expected_sha256: &str) -> Result<(), Str
     let expected_lower = expected_sha256.to_ascii_lowercase();
 
     if actual_hash != expected_lower {
-        return Err(download_error(
-            ErrorCode::DownloadChecksum,
-            format!(
-                "SHA-256 verification failed: expected {}, got {}",
-                expected_lower, actual_hash
-            ),
-        ));
+        return Err(ChecksumError::Mismatch(format!(
+            "SHA-256 verification failed: expected {}, got {}",
+            expected_lower, actual_hash
+        )));
     }
 
     Ok(())
 }
 
-/// 校验临时文件；仅明确哈希不匹配时删除，I/O 错误保留现场。
-fn verify_temp_file_sha256(file_path: &Path, expected_sha256: &str) -> Result<(), String> {
+/// Only a confirmed hash mismatch deletes the file; an I/O error keeps it for inspection.
+fn verify_temp_file_sha256(file_path: &Path, expected_sha256: &str) -> Result<(), ChecksumError> {
     match verify_file_sha256(file_path, expected_sha256) {
         Ok(()) => Ok(()),
-        Err(e) if is_checksum_error(&e) => {
-            remove_file_if_exists(file_path)?;
-            Err(e)
+        Err(ChecksumError::Mismatch(detail)) => {
+            remove_file_if_exists(file_path).map_err(ChecksumError::Io)?;
+            Err(ChecksumError::Mismatch(detail))
         }
-        Err(e) => Err(e),
+        Err(error) => Err(error),
     }
 }
 
@@ -420,39 +453,32 @@ fn validate_range_response_parts(
     expected_start: u64,
     expected_end: u64,
     expected_total: u64,
-) -> Result<(), ParallelError> {
+) -> Result<(), RangeRejection> {
     if status != 206 {
         let detail = format!("Expected HTTP 206 for Range request, got HTTP {}", status);
-        if status == 412 {
-            return Err(ParallelError::Fallback {
-                reason: FallbackReason::SourceChanged,
-                detail,
-            });
-        }
         if status == 429 || status >= 500 {
-            return Err(ParallelError::Failed(download_error(
-                ErrorCode::DownloadNetwork,
-                detail,
-            )));
+            return Err(RangeRejection::Transient(detail));
         }
-        return Err(ParallelError::Fallback {
-            reason: FallbackReason::RangeInvalid,
-            detail,
-        });
+        let reason = if status == 412 {
+            FallbackReason::SourceChanged
+        } else {
+            FallbackReason::RangeInvalid
+        };
+        return Err(RangeRejection::Fallback { reason, detail });
     }
 
-    let header = content_range_str.ok_or_else(|| ParallelError::Fallback {
+    let header = content_range_str.ok_or_else(|| RangeRejection::Fallback {
         reason: FallbackReason::RangeInvalid,
         detail: "Missing Content-Range header in 206 response".to_string(),
     })?;
     let (start, end, total) =
-        parse_content_range_header(header).ok_or_else(|| ParallelError::Fallback {
+        parse_content_range_header(header).ok_or_else(|| RangeRejection::Fallback {
             reason: FallbackReason::RangeInvalid,
             detail: format!("Invalid Content-Range: {}", header),
         })?;
 
     if start != expected_start || end != expected_end {
-        return Err(ParallelError::Fallback {
+        return Err(RangeRejection::Fallback {
             reason: FallbackReason::RangeInvalid,
             detail: format!(
                 "Content-Range mismatch: expected bytes {}-{}, got bytes {}-{}",
@@ -461,7 +487,7 @@ fn validate_range_response_parts(
         });
     }
     if total != expected_total {
-        return Err(ParallelError::Fallback {
+        return Err(RangeRejection::Fallback {
             reason: FallbackReason::SourceChanged,
             detail: format!(
                 "Remote size changed during download: expected {}, got {}",
@@ -473,7 +499,7 @@ fn validate_range_response_parts(
     let expected_len = expected_end - expected_start + 1;
     if let Some(content_len) = content_length {
         if content_len != expected_len {
-            return Err(ParallelError::Fallback {
+            return Err(RangeRejection::Fallback {
                 reason: FallbackReason::RangeInvalid,
                 detail: format!(
                     "Content-Length mismatch: expected {}, got {}",
@@ -492,7 +518,7 @@ fn validate_chunk_response(
     expected_end: u64,
     expected_total: u64,
     expected_etag: Option<&str>,
-) -> Result<(), ParallelError> {
+) -> Result<(), RangeRejection> {
     let content_range = resp
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
@@ -513,7 +539,7 @@ fn validate_chunk_response(
             .and_then(|value| value.to_str().ok()),
     ) {
         if actual.trim() != expected {
-            return Err(ParallelError::Fallback {
+            return Err(RangeRejection::Fallback {
                 reason: FallbackReason::SourceChanged,
                 detail: format!("Remote ETag changed from {} to {}", expected, actual.trim()),
             });
@@ -590,20 +616,25 @@ async fn download_chunk(
             }
         };
 
-        if let Err(error) = validate_chunk_response(
+        if let Err(rejection) = validate_chunk_response(
             &response,
             current_start,
             chunk.end,
             total_file_size,
             expected_etag.as_deref(),
         ) {
-            let retryable = matches!(
-                &error,
-                ParallelError::Failed(message)
-                    if error_protocol::has_code(message, ErrorCode::DownloadNetwork)
-            );
-            if !retryable || attempt == max_attempts {
-                return Err(error);
+            match rejection {
+                RangeRejection::Transient(detail) => {
+                    if attempt == max_attempts {
+                        return Err(ParallelError::Failed(download_error(
+                            ErrorCode::DownloadNetwork,
+                            detail,
+                        )));
+                    }
+                }
+                RangeRejection::Fallback { reason, detail } => {
+                    return Err(ParallelError::Fallback { reason, detail });
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
             continue;
@@ -1072,6 +1103,8 @@ async fn download_file_parallel(
     if let Some(expected_hash) = expected_sha256 {
         if let Err(error) = verify_temp_file_sha256(temp_path, expected_hash) {
             cleanup_parallel_artifacts_best_effort(temp_path, &state_path, &chunks);
+            let mismatch = matches!(&error, ChecksumError::Mismatch(_));
+            let message = error.into_message();
             emit_progress(
                 app,
                 model_id,
@@ -1079,11 +1112,18 @@ async fn download_file_parallel(
                 assembled_size,
                 total_size,
                 "failed",
-                Some(&error),
+                Some(&message),
                 file_index,
                 file_count,
             );
-            return Err(error.into());
+            return Err(if mismatch {
+                ParallelError::Fallback {
+                    reason: FallbackReason::ChecksumMismatch,
+                    detail: message,
+                }
+            } else {
+                ParallelError::Failed(message)
+            });
         }
     }
 
@@ -1107,18 +1147,6 @@ async fn download_file_parallel(
         total_size
     );
     Ok(())
-}
-
-/// Only an incompatible range protocol, a changed remote file, or a failed final reconciliation
-/// (including the checksum) justify starting over as a full single stream. An ordinary network
-/// interruption keeps the chunks, so the next attempt resumes them from their current lengths.
-/// `Ok` carries the reason and detail for the log.
-fn single_stream_fallback(error: ParallelError) -> Result<String, String> {
-    match error {
-        ParallelError::Fallback { reason, detail } => Ok(format!("{:?}: {}", reason, detail)),
-        ParallelError::Failed(message) if is_checksum_error(&message) => Ok(message),
-        ParallelError::Failed(message) => Err(message),
-    }
 }
 
 /// 纯函数校验断点续传响应（严格遵循 RFC 9110 §14.1.2）
@@ -1165,7 +1193,7 @@ enum ResumeDecision {
 fn inspect_resume_state(
     current_bytes: u64,
     total_size: u64,
-    sha_verify_result: Option<Result<(), String>>,
+    sha_verify_result: Option<Result<(), ChecksumError>>,
 ) -> Result<ResumeDecision, String> {
     if total_size == 0 || current_bytes < total_size {
         return Ok(ResumeDecision::Resume(current_bytes));
@@ -1175,8 +1203,8 @@ fn inspect_resume_state(
     }
 
     match sha_verify_result {
-        Some(Err(e)) if is_checksum_error(&e) => Ok(ResumeDecision::Restart),
-        Some(Err(e)) => Err(e),
+        Some(Err(ChecksumError::Mismatch(_))) => Ok(ResumeDecision::Restart),
+        Some(Err(ChecksumError::Io(message))) => Err(message),
         Some(Ok(())) | None => Ok(ResumeDecision::Finalize),
     }
 }
@@ -1348,10 +1376,10 @@ async fn download_file_single_stream(
                                 );
                                 return Ok(());
                             }
-                            Err(error) if is_checksum_error(&error) => {
+                            Err(ChecksumError::Mismatch(_)) => {
                                 remove_file_if_exists(temp_path)?;
                             }
-                            Err(error) => return Err(error),
+                            Err(ChecksumError::Io(message)) => return Err(message),
                         }
                     } else {
                         remove_file_if_exists(temp_path)?;
@@ -1475,6 +1503,7 @@ async fn download_file_single_stream(
     }
     if let Some(expected_hash) = expected_sha256 {
         if let Err(error) = verify_temp_file_sha256(temp_path, expected_hash) {
+            let message = error.into_message();
             emit_progress(
                 app,
                 model_id,
@@ -1482,11 +1511,11 @@ async fn download_file_single_stream(
                 downloaded,
                 final_total,
                 "failed",
-                Some(&error),
+                Some(&message),
                 file_index,
                 file_count,
             );
-            return Err(error);
+            return Err(message);
         }
     }
     std::fs::rename(temp_path, dest_path)
@@ -1537,8 +1566,8 @@ pub async fn download_file(
                 match expected_sha256 {
                     Some(hash) => match verify_file_sha256(&dest_path, hash) {
                         Ok(()) => true,
-                        Err(error) if is_checksum_error(&error) => false,
-                        Err(error) => return Err(error),
+                        Err(ChecksumError::Mismatch(_)) => false,
+                        Err(ChecksumError::Io(message)) => return Err(message),
                     },
                     None => true,
                 }
@@ -1636,11 +1665,12 @@ pub async fn download_file(
                 }
                 Ok(())
             }
-            Err(error) => match single_stream_fallback(error) {
-                Ok(detail) => {
+            Err(error) => match error {
+                ParallelError::Fallback { reason, detail } => {
                     log::warn!(
-                        "Parallel protocol failed for {}; falling back to a full single stream: {}",
+                        "Parallel protocol failed for {}; falling back to a full single stream: {:?}: {}",
                         file_name,
+                        reason,
                         detail
                     );
                     let chunks = calculate_chunks(total_size);
@@ -1664,7 +1694,7 @@ pub async fn download_file(
                     )
                     .await
                 }
-                Err(message) => {
+                ParallelError::Failed(message) => {
                     // A network interruption keeps every chunk; the next attempt resumes each
                     // chunk from its current length.
                     emit_progress(
@@ -2039,7 +2069,7 @@ mod tests {
     fn validate_range_response_parts_maps_fallback_reasons() {
         assert!(matches!(
             validate_range_response_parts(412, None, None, 0, 99, 1000),
-            Err(ParallelError::Fallback {
+            Err(RangeRejection::Fallback {
                 reason: FallbackReason::SourceChanged,
                 ..
             })
@@ -2047,27 +2077,26 @@ mod tests {
         for status in [429, 503] {
             assert!(matches!(
                 validate_range_response_parts(status, None, None, 0, 99, 1000),
-                Err(ParallelError::Failed(message))
-                    if error_protocol::has_code(&message, ErrorCode::DownloadNetwork)
+                Err(RangeRejection::Transient(_))
             ));
         }
         assert!(matches!(
             validate_range_response_parts(200, Some("bytes 0-99/1000"), Some(100), 0, 99, 1000),
-            Err(ParallelError::Fallback {
+            Err(RangeRejection::Fallback {
                 reason: FallbackReason::RangeInvalid,
                 ..
             })
         ));
         assert!(matches!(
             validate_range_response_parts(206, Some("bytes 0-99/999"), Some(100), 0, 99, 1000),
-            Err(ParallelError::Fallback {
+            Err(RangeRejection::Fallback {
                 reason: FallbackReason::SourceChanged,
                 ..
             })
         ));
         assert!(matches!(
             validate_range_response_parts(206, Some("bytes 10-99/1000"), Some(90), 0, 99, 1000),
-            Err(ParallelError::Fallback {
+            Err(RangeRejection::Fallback {
                 reason: FallbackReason::RangeInvalid,
                 ..
             })
@@ -2145,42 +2174,6 @@ mod tests {
     }
 
     #[test]
-    fn test_single_stream_fallback_classification() {
-        for reason in [
-            FallbackReason::RangeInvalid,
-            FallbackReason::SourceChanged,
-            FallbackReason::VerifyFailed,
-        ] {
-            assert!(
-                single_stream_fallback(ParallelError::Fallback {
-                    reason,
-                    detail: "detail".to_string(),
-                })
-                .is_ok()
-            );
-        }
-        assert!(
-            single_stream_fallback(ParallelError::Failed(
-                "sayit_error:download_checksum: SHA-256 mismatch".to_string()
-            ))
-            .is_ok()
-        );
-
-        // An ordinary network interruption must keep the chunks so the next attempt resumes
-        // from their current lengths; it must never wipe them for a full single-stream restart.
-        for message in [
-            "sayit_error:download_network: connection reset",
-            "sayit_error:download_no_space: No space on disk",
-            "sayit_error:download_permission: Access denied",
-        ] {
-            assert_eq!(
-                single_stream_fallback(ParallelError::Failed(message.to_string())).unwrap_err(),
-                message
-            );
-        }
-    }
-
-    #[test]
     fn test_verify_file_sha256() {
         let temp_dir = std::env::temp_dir();
         let test_file = temp_dir.join("sayit_test_sha256.tmp");
@@ -2205,20 +2198,21 @@ mod tests {
             .is_ok()
         );
 
-        // hash 不匹配生成前端可识别的 sayit_error:download_checksum: 错误代码
-        let mismatch_err = verify_file_sha256(
+        // A hash mismatch is typed; its message is the frontend-visible checksum envelope.
+        let mismatch = verify_file_sha256(
             &test_file,
             "0000000000000000000000000000000000000000000000000000000000000000",
         )
         .unwrap_err();
-        assert!(is_checksum_error(&mismatch_err));
+        assert!(matches!(&mismatch, ChecksumError::Mismatch(_)));
+        assert!(
+            mismatch
+                .into_message()
+                .starts_with("sayit_error:download_checksum:")
+        );
 
-        // 验证非前缀的文本（即便是包含关键字）不会被生产分类器误判
-        let wrapped_err = format!("other_wrapper: {}", mismatch_err);
-        assert!(!is_checksum_error(&wrapped_err));
-
-        let mismatch_err = verify_temp_file_sha256(&test_file, "0").unwrap_err();
-        assert!(is_checksum_error(&mismatch_err));
+        let mismatch = verify_temp_file_sha256(&test_file, "0").unwrap_err();
+        assert!(matches!(mismatch, ChecksumError::Mismatch(_)));
         assert!(!test_file.exists());
     }
 
@@ -2228,8 +2222,8 @@ mod tests {
             std::env::temp_dir().join(format!("sayit_sha256_dir_{}", std::process::id()));
         std::fs::create_dir(&test_dir).unwrap();
 
-        let err = verify_temp_file_sha256(&test_dir, "0").unwrap_err();
-        assert!(!is_checksum_error(&err));
+        let error = verify_temp_file_sha256(&test_dir, "0").unwrap_err();
+        assert!(matches!(error, ChecksumError::Io(_)));
         assert!(test_dir.is_dir());
 
         std::fs::remove_dir(test_dir).unwrap();
@@ -2238,8 +2232,10 @@ mod tests {
     #[test]
     fn test_inspect_resume_state() {
         let ok_res = Ok(());
-        let hash_err = Err("sayit_error:download_checksum: bad hash".to_string());
-        let io_err = Err("sayit_error:download_permission: Access denied".to_string());
+        let hash_err = Err(ChecksumError::Mismatch("bad hash".to_string()));
+        let io_err = Err(ChecksumError::Io(
+            "sayit_error:download_permission: Access denied".to_string(),
+        ));
 
         // 1. 完整文件且 SHA-256 匹配（或无预期 hash） -> Finalize
         assert_eq!(

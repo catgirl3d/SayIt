@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { addRuntimeEvent } from '../debugLog'
 import { loadRuntimeAiConfig } from '../aiRuntimeConfig'
 import { assessAiConfig, buildAiProviderConfig } from '@/services/settings/aiProviderCatalog'
-import { errorProtocolCode } from '@/lib/errorMessages'
+import { hasErrorCode } from '@/lib/errorMessages'
 import {
   logAiOutcome,
   outcomeToResultFields,
@@ -238,7 +238,7 @@ export async function polishWithClientAi(
       ...conclude({
         kind: 'client_error',
         timedOut,
-        emptyCompletion: errorProtocolCode(error) === 'empty_completion',
+        emptyCompletion: hasErrorCode(error, 'empty_completion'),
       }, 0),
       aiProvider: config.provider,
       aiModel: model || undefined,

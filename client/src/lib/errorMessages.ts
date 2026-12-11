@@ -9,7 +9,7 @@
  */
 
 import { t, type TranslationKey } from '@/i18n'
-import { NATIVE_ERROR_CODES } from '@/lib/errorCodes'
+import { ASR_PROTOCOL_MISMATCH_CODE, NATIVE_ERROR_CODES } from '@/lib/errorCodes'
 import { REASONING_EFFORT_OPTIONS } from '@/services/settings/aiProviderCatalog'
 
 export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'retry' | 'none'
@@ -27,6 +27,11 @@ export const CLASSIFIED_ERROR_CODES = [
 interface TaggedServerError {
   /** Error code sent by the SayIt server (the Cloudflare ASR Worker). */
   serverCode: string
+  /**
+   * Typed as string on purpose: the literal codes come from `as const` on
+   * TAGGED_SERVER_ERRORS, and `FriendlyErrorCode` is derived from this table, so referring to
+   * it here would be circular.
+   */
   code: string
   messageKey: TranslationKey
   action: ErrorActionHint
@@ -77,7 +82,7 @@ function errorProtocolParts(error: unknown): { code: string; text: string } | nu
 }
 
 /** Build the `sayit_error:<code>:<detail>` envelope that `decodeError` reads back. */
-export function encodeErrorProtocol(code: EnvelopeErrorCode, detail: string): string {
+function encodeErrorProtocol(code: EnvelopeErrorCode, detail: string): string {
   return `${ERROR_PROTOCOL_PREFIX}${code}:${detail}`
 }
 
@@ -99,12 +104,16 @@ function describeTaggedServerError(stableCode: EnvelopeErrorCode | null, text: s
     : null
 }
 
+/** Raw codes callers may branch on before the friendly translation layer. */
+type RawErrorCode = (typeof NATIVE_ERROR_CODES)[number] | typeof ASR_PROTOCOL_MISMATCH_CODE
+
 /**
- * Raw stable code from the `sayit_error:` envelope, without the friendly-code filter.
- * For callers that branch on their own Rust-side code before the UI translation layer.
+ * True when `error` carries the `sayit_error:` envelope with exactly `code`.
+ * For callers that branch on a Rust-side code before the UI translation layer; the parameter
+ * type limits `code` to the shared contract, so a renamed or mistyped code fails type checking.
  */
-export function errorProtocolCode(error: unknown): string | null {
-  return errorProtocolParts(error)?.code ?? null
+export function hasErrorCode(error: unknown, code: RawErrorCode): boolean {
+  return errorProtocolParts(error)?.code === code
 }
 
 /** Codes the `sayit_error:` envelope can carry: native codes plus server-tagged codes. */

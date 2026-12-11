@@ -3,7 +3,7 @@ import { buildAsrProviderConfig, CUSTOM_ASR_PROVIDER, findAsrProvider, type AsrP
 import { isLiveOnlyAsrProvider } from '@/lib/asrModels'
 import { t } from '@/i18n'
 import { ASR_PROTOCOL_MISMATCH_CODE } from '@/lib/errorCodes'
-import { errorProtocolCode } from '@/lib/errorMessages'
+import { hasErrorCode } from '@/lib/errorMessages'
 import type { SpeechInputLanguage } from '../speechInputLanguage'
 import { PCM_SAMPLE_RATE } from '../pcmFormat'
 import type { AsrWarningCode } from './types'
@@ -113,7 +113,7 @@ export async function transcribeCustomAsr(input: CustomAsrInput): Promise<Custom
     return result
   } catch (error) {
     if (!input.isCurrent()) return null
-    if (errorProtocolCode(error) !== ASR_PROTOCOL_MISMATCH_CODE) {
+    if (!hasErrorCode(error, ASR_PROTOCOL_MISMATCH_CODE)) {
       throw error
     }
     try {
