@@ -133,9 +133,10 @@ pub async fn transcribe(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(diag::fail(
+        return Err(diag::fail_http(
             SCOPE,
             "http_status",
+            status.as_u16(),
             // 原来是 `&body[..body.len().min(300)]`，中文报错体会切在汉字中间 panic
             format!(
                 "MiMo ASR error {} [{}]: {}",
@@ -198,9 +199,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             let body = resp.text().await.unwrap_or_default();
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_http(
                     "mimo/asr-test",
                     "http_status",
+                    status.as_u16(),
                     format!(
                         "API error {} [{}]: {}",
                         status,

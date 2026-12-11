@@ -48,15 +48,20 @@ pub fn log(scope: &str, stage: &str, detail: &str) {
     }
 }
 
-/// 记一条失败，并把**原样的用户可见消息**返回，供 `?` / `map_err` 直接用：
+/// Log a failure and return the **unchanged user-visible message** so `?` / `map_err` can use
+/// it directly:
 ///
 /// ```ignore
-/// .map_err(|e| diag::fail(SCOPE, "send_audio", format!("发送音频失败: {}", e)))?
+/// .map_err(|e| diag::fail(SCOPE, "send_audio", format!("Failed to send audio: {}", e)))?
 /// ```
 ///
-/// 刻意做成「记录 + 返回同一条」，是为了让漏记变成不可能：只要这个错误被返回过，
-/// 它就一定进过日志。否则加日志这件事永远是半覆盖的 —— 总会漏掉某个 early return，
-/// 而漏掉的那个偏偏就是线上真正走到的分支。
+/// Deliberately "log and return the same string", so a missed log entry becomes impossible:
+/// whenever this error is returned, it must have gone through the log. Otherwise logging would
+/// always be partial coverage — some early return would be missed, and the missed one would be
+/// exactly the branch that actually runs in production.
+///
+/// For an HTTP error response with a known status use [`fail_http`]; when the category is
+/// known at the call site use [`fail_code`].
 pub fn fail(scope: &str, stage: &str, user_msg: String) -> String {
     write_log_line(&format!(
         "{} {} {} FAILED {}",
@@ -66,6 +71,22 @@ pub fn fail(scope: &str, stage: &str, user_msg: String) -> String {
         truncate(&user_msg, 400)
     ));
     error_protocol::encode(classify_failure(stage, &user_msg), user_msg)
+}
+
+/// Like `fail`, for an HTTP error response whose status is known: the status rules use
+/// `status` instead of any three-digit number in the message, which also carries the
+/// provider's body and trace headers.
+pub fn fail_http(scope: &str, stage: &str, status: u16, user_msg: String) -> String {
+    let code = classify_failure_with_status(stage, &user_msg, Some(status));
+    write_log_line(&format!(
+        "{} {} {} FAILED code={} {}",
+        TAG,
+        scope,
+        stage,
+        code.as_str(),
+        truncate(&user_msg, 400)
+    ));
+    error_protocol::encode(code, user_msg)
 }
 
 /// Explicit variant for failures whose semantic category is known at the call site.
@@ -92,14 +113,28 @@ fn contains_http_status(message: &str, expected: &[u16]) -> bool {
         .any(|status| expected.contains(&status))
 }
 
+fn status_matches(status: Option<u16>, message: &str, expected: u16) -> bool {
+    match status {
+        Some(status) => status == expected,
+        None => contains_http_status(message, &[expected]),
+    }
+}
+
 fn classify_failure(stage: &str, message: &str) -> ErrorCode {
+    classify_failure_with_status(stage, message, None)
+}
+
+fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>) -> ErrorCode {
     let lower = message.to_ascii_lowercase();
-    // 401 才是明确的鉴权失败。**403 不是** —— 它更常见的成因是"这个请求根本不该到这儿"：
-    // CDN 按 IP 地区拒绝、账号没开通该模型、被 WAF 拦下，响应里一个字都不提密钥。
-    // 这两个状态码曾经一起归成 provider_bad_key，于是国内直连 Groq（Cloudflare 边缘
-    // 按 IP 拒，返回 403 {"error":{"message":"Forbidden"}}，连鉴权头都没被读过）
-    // 被报成「密钥被拒绝，确认复制完整、没有多余空格」—— 用户只会一遍遍重建密钥。
-    if contains_http_status(message, &[401])
+    // 401 is the unambiguous authentication failure. **403 is not** — its more common causes
+    // are "this request should never have reached here": the CDN rejects by IP region, the
+    // account does not have this model enabled, or a WAF blocks it, and the response says not
+    // a word about the key. These two status codes used to be grouped together as
+    // provider_bad_key, so a direct Groq connection from mainland China (the Cloudflare edge
+    // rejects by IP and returns 403 {"error":{"message":"Forbidden"}}, without even reading
+    // the auth header) was reported as "the key was rejected; check that it was copied
+    // completely and has no extra spaces" — the user would only rebuild the key over and over.
+    if status_matches(status, message, 401)
         || lower.contains("unauthorized")
         || lower.contains("invalid api key")
         || lower.contains("invalid_api_key")
@@ -108,7 +143,7 @@ fn classify_failure(stage: &str, message: &str) -> ErrorCode {
     {
         return ErrorCode::ProviderBadKey;
     }
-    if contains_http_status(message, &[429])
+    if status_matches(status, message, 429)
         || lower.contains("rate limit")
         || lower.contains("quota")
         || message.contains("欠费")
@@ -116,11 +151,12 @@ fn classify_failure(stage: &str, message: &str) -> ErrorCode {
     {
         return ErrorCode::ProviderRateLimit;
     }
-    // 排在限流之后：403 + quota 字样更可能是配额问题而不是权限问题
-    if contains_http_status(message, &[403]) {
+    // Ordered after the rate-limit rule: 403 plus the word "quota" is more likely a quota
+    // problem than a permission problem.
+    if status_matches(status, message, 403) {
         return ErrorCode::ProviderForbidden;
     }
-    if contains_http_status(message, &[404])
+    if status_matches(status, message, 404)
         || lower.contains("model not found")
         || lower.contains("model does not exist")
     {
@@ -293,6 +329,104 @@ mod tests {
             classify_failure("http_status", "HTTP 403: quota exceeded"),
             ErrorCode::ProviderRateLimit
         );
+    }
+
+    fn envelope_code(message: &str) -> &str {
+        error_protocol::decode(message)
+            .unwrap_or_else(|| panic!("not an envelope: {}", message))
+            .0
+    }
+
+    /// Regression for the text-scanning bug: the real HTTP status wins over any three-digit
+    /// number that the provider's request ID or body happens to contain.
+    #[test]
+    fn fail_http_uses_the_real_status_not_numbers_in_the_message() {
+        let message = "API returned error 500 [http=500 x-request-id=req-401-abc]: boom";
+        assert_eq!(
+            envelope_code(&fail_http(
+                "test/http",
+                "http_status",
+                500,
+                message.to_string()
+            )),
+            "connect_failed"
+        );
+        // The old heuristic reads the request ID, which documents the bug being fixed.
+        assert_eq!(
+            classify_failure("http_status", message),
+            ErrorCode::ProviderBadKey
+        );
+
+        let message = "API returned error 500 [http=500 x-request-id=a404b]: boom";
+        assert_eq!(
+            envelope_code(&fail_http(
+                "test/http",
+                "http_status",
+                500,
+                message.to_string()
+            )),
+            "connect_failed"
+        );
+    }
+
+    #[test]
+    fn fail_http_classifies_http_error_responses_by_status() {
+        for (status, message, expected) in [
+            (
+                401,
+                "API returned error 401 [http=401]: nope",
+                "provider_bad_key",
+            ),
+            (
+                429,
+                "API returned error 429 [http=429]: slow down",
+                "provider_rate_limit",
+            ),
+            (
+                403,
+                "API returned error 403 [http=403]: Forbidden",
+                "provider_forbidden",
+            ),
+            (
+                403,
+                "API returned error 403 [http=403]: quota exceeded",
+                "provider_rate_limit",
+            ),
+            (
+                403,
+                "API returned error 403 [http=403]: Invalid API Key",
+                "provider_bad_key",
+            ),
+            (
+                404,
+                "API returned error 404 [http=404]: missing",
+                "provider_no_model",
+            ),
+            (
+                400,
+                "API returned error 400 [http=400]: model not found",
+                "provider_no_model",
+            ),
+            (
+                500,
+                "API returned error 500 [http=500]: timed out",
+                "provider_timeout",
+            ),
+            (
+                502,
+                "API returned error 502 [http=502]: gateway",
+                "connect_failed",
+            ),
+        ] {
+            let failure = fail_http("test/http", "http_status", status, message.to_string());
+            assert_eq!(
+                envelope_code(&failure),
+                expected,
+                "status={} message={}",
+                status,
+                message
+            );
+        }
     }
 
     /// 关键回归：按字节切中文会 panic。历史上 doubao / ollama / qwen / mimo 四处

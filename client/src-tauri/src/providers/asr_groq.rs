@@ -427,9 +427,10 @@ fn transcription_http_error(
     scope: &str,
 ) -> String {
     if scope == OPENAI_SCOPE {
-        return diag::fail(
+        return diag::fail_http(
             scope,
             "http_status",
+            status.as_u16(),
             format!(
                 "OpenAI transcription request returned HTTP status {}",
                 status.as_u16()

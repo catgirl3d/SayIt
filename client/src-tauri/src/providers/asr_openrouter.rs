@@ -165,7 +165,7 @@ fn http_status_error(status: reqwest::StatusCode) -> String {
             message,
         )
     } else {
-        diag::fail(SCOPE, "http_status", message)
+        diag::fail_http(SCOPE, "http_status", status.as_u16(), message)
     }
 }
 

@@ -135,7 +135,12 @@ fn status_error_message(status: reqwest::StatusCode) -> String {
 }
 
 fn status_error(scope: &str, status: reqwest::StatusCode) -> String {
-    diag::fail(scope, "http_status", status_error_message(status))
+    diag::fail_http(
+        scope,
+        "http_status",
+        status.as_u16(),
+        status_error_message(status),
+    )
 }
 
 fn endpoint(model: &str) -> String {
