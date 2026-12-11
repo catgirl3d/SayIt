@@ -5,9 +5,8 @@
  */
 
 /**
- * Error codes the native (Rust/Tauri) side sends in the `sayit_error:` envelope.
- * A Rust test (`client/src-tauri/src/error_protocol.rs`) parses this array, so keep one
- * `'code',` entry per line and close the list with `] as const`.
+ * Codes the native (Rust/Tauri) side sends in the `sayit_error:` envelope. Keep one `'code',`
+ * per line and close with `] as const`: the Rust test parses this layout.
  */
 export const NATIVE_ERROR_CODES = [
   'provider_timeout',
@@ -33,7 +32,7 @@ export const NATIVE_ERROR_CODES = [
 ] as const
 
 /**
- * A control code, not a UI code: the frontend reads it raw via `errorProtocolCode`.
+ * A control code, not a UI code: the frontend reads it raw via `hasErrorCode`.
  * Must equal `ErrorCode::AsrProtocolMismatch` in Rust.
  */
 export const ASR_PROTOCOL_MISMATCH_CODE = 'asr_protocol_mismatch'

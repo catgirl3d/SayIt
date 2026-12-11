@@ -19,7 +19,7 @@ import {
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
-import { errorProtocolCode } from '@/lib/errorMessages'
+import { hasErrorCode } from '@/lib/errorMessages'
 import { normalizeSpeechInputLanguage } from '../speechInputLanguage'
 import { withoutLeadingContext } from '../subtitleSegmentation'
 import { uint8ArrayToBase64 } from '@/lib/encoding'
@@ -1104,7 +1104,7 @@ export class CloudAPIProvider implements TranscriptionProvider {
       }, 200)
     } catch (err) {
       if (!this.isRunCurrent(runId)) return
-      if (errorProtocolCode(err) === 'deepgram_keyterm_retry_failed') {
+      if (hasErrorCode(err, 'deepgram_keyterm_retry_failed')) {
         this.streamOpenFailure = { runId, error: String(err) }
         this.teardownPartials()
         return

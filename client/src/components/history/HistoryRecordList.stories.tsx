@@ -216,7 +216,7 @@ export const ReprocessFailure: Story = {
   args: {
     records: [records[0]],
     onDelete: () => undefined,
-    onReprocess: () => Promise.reject('sayit_error:server_timeout:Retranscription timed out'),
+    onReprocess: () => Promise.reject('sayit_error:provider_timeout:Retranscription timed out'),
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)

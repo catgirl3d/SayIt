@@ -106,7 +106,7 @@ describe('history rerun failures', () => {
   }
 
   it('shows why a rerun failed and records the reason in the runtime log', async () => {
-    await startRerun(() => Promise.reject('sayit_error:server_timeout:Retranscription timed out'))
+    await startRerun(() => Promise.reject('sayit_error:provider_timeout:Retranscription timed out'))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(
@@ -122,7 +122,7 @@ describe('history rerun failures', () => {
 
   it.each([
     { label: 'an empty string', rejection: '' },
-    { label: 'an empty envelope detail', rejection: 'sayit_error:server_timeout:' },
+    { label: 'an empty envelope detail', rejection: 'sayit_error:provider_timeout:' },
   ])('shows a fallback reason for $label', async ({ rejection }) => {
     await startRerun(() => Promise.reject(rejection))
 

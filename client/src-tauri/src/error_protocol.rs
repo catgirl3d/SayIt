@@ -15,10 +15,10 @@ pub enum CodeKind {
 }
 
 /// Defines every wire code exactly once: its variant, its string, and (for tests) its kind.
-/// Native codes must match `NATIVE_ERROR_CODES` in `client/src/lib/errorCodes.ts`.
 macro_rules! error_codes {
     ($($variant:ident = $code:literal, $kind:ident;)+) => {
-        /// A stable `sayit_error` code. Native codes are UI codes and must match the frontend list.
+        /// A stable `sayit_error` code. Native codes must match `NATIVE_ERROR_CODES` in
+        /// `client/src/lib/errorCodes.ts`.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum ErrorCode {
             $($variant,)+
@@ -69,8 +69,13 @@ error_codes! {
     AsrProtocolMismatch = "asr_protocol_mismatch", Control;
 }
 
+fn envelope(code: &str, detail: &str) -> String {
+    format!("{}{}:{}", PREFIX, code, detail)
+}
+
+/// Builds the `sayit_error:<code>:<detail>` envelope.
 pub fn encode(code: ErrorCode, detail: impl AsRef<str>) -> String {
-    format!("{}{}:{}", PREFIX, code.as_str(), detail.as_ref())
+    envelope(code.as_str(), detail.as_ref())
 }
 
 /// Splits `sayit_error:<code>:<detail>` back into its parts; `None` when the value is not an
@@ -90,7 +95,7 @@ pub fn has_code(message: &str, code: ErrorCode) -> bool {
 /// codes this crate does not know. A plain message is wrapped whole.
 pub fn map_detail(message: &str, wrap: impl FnOnce(&str) -> String) -> String {
     match decode(message) {
-        Some((code, detail)) => format!("{}{}:{}", PREFIX, code, wrap(detail)),
+        Some((code, detail)) => envelope(code, &wrap(detail)),
         None => wrap(message),
     }
 }

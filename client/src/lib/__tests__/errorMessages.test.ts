@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import en from '@/i18n/locales/en.json'
-import { NATIVE_ERROR_CODES } from '../errorCodes'
+import { ASR_PROTOCOL_MISMATCH_CODE, NATIVE_ERROR_CODES } from '../errorCodes'
 import {
   CLASSIFIED_ERROR_CODES,
   describeDownloadError,
   describeProviderError,
   describeServerError,
-  errorProtocolCode,
+  hasErrorCode,
   TAGGED_SERVER_ERRORS,
   tagServerError,
 } from '../errorMessages'
@@ -354,19 +354,21 @@ describe('describeDownloadError', () => {
   })
 })
 
-describe('errorProtocolCode', () => {
-  it('returns codes that are not in the friendly registry', () => {
-    expect(errorProtocolCode('sayit_error:deepgram_keyterm_retry_failed:retry failed')).toBe('deepgram_keyterm_retry_failed')
-    expect(errorProtocolCode('sayit_error:provider_bad_key:HTTP 418')).toBe('provider_bad_key')
+describe('hasErrorCode', () => {
+  it('matches the exact code from a string or an Error', () => {
+    expect(hasErrorCode('sayit_error:deepgram_keyterm_retry_failed:retry failed', 'deepgram_keyterm_retry_failed')).toBe(true)
+    expect(hasErrorCode('sayit_error:provider_bad_key:HTTP 418', 'provider_bad_key')).toBe(true)
+    expect(hasErrorCode(new Error('sayit_error:asr_protocol_mismatch:route mismatch'), ASR_PROTOCOL_MISMATCH_CODE)).toBe(true)
   })
 
-  it('reads the code from an Error message the same way', () => {
-    expect(errorProtocolCode(new Error('sayit_error:asr_protocol_mismatch:route mismatch'))).toBe('asr_protocol_mismatch')
+  it('rejects a different code or a code that only shares a prefix', () => {
+    expect(hasErrorCode('sayit_error:provider_bad_key:HTTP 418', 'provider_timeout')).toBe(false)
+    expect(hasErrorCode('sayit_error:empty_completion_x:detail', 'empty_completion')).toBe(false)
   })
 
-  it('returns null without the protocol envelope', () => {
-    expect(errorProtocolCode('plain failure')).toBeNull()
-    expect(errorProtocolCode('sayit_error:missing-separator')).toBeNull()
-    expect(errorProtocolCode(new TypeError('Failed to fetch'))).toBeNull()
+  it('rejects values without the protocol envelope', () => {
+    expect(hasErrorCode('plain failure', 'empty_completion')).toBe(false)
+    expect(hasErrorCode('sayit_error:missing-separator', 'empty_completion')).toBe(false)
+    expect(hasErrorCode(new TypeError('Failed to fetch'), 'provider_timeout')).toBe(false)
   })
 })
