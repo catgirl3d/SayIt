@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import en from '@/i18n/locales/en.json'
+import { NATIVE_ERROR_CODES } from '../errorCodes'
 import {
   CLASSIFIED_ERROR_CODES,
   describeDownloadError,
   describeProviderError,
   describeServerError,
   errorProtocolCode,
-  NATIVE_ERROR_CODES,
   TAGGED_SERVER_ERRORS,
   tagServerError,
 } from '../errorMessages'

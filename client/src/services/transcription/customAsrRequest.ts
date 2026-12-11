@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { buildAsrProviderConfig, CUSTOM_ASR_PROVIDER, findAsrProvider, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { isLiveOnlyAsrProvider } from '@/lib/asrModels'
 import { t } from '@/i18n'
+import { ASR_PROTOCOL_MISMATCH_CODE } from '@/lib/errorCodes'
 import { errorProtocolCode } from '@/lib/errorMessages'
 import type { SpeechInputLanguage } from '../speechInputLanguage'
 import { PCM_SAMPLE_RATE } from '../pcmFormat'
@@ -29,8 +30,6 @@ interface CloudTranscribeRequest {
   leading_context_ms?: number
 }
 
-// Must equal ErrorCode::AsrProtocolMismatch, checked by a Rust test in error_protocol.rs.
-const AUTO_PROTOCOL_MISMATCH_CODE = 'asr_protocol_mismatch'
 type CustomAsrProtocol = 'transcriptions' | 'chat'
 const successfulAutoProtocol = new Map<string, CustomAsrProtocol>()
 
@@ -114,7 +113,7 @@ export async function transcribeCustomAsr(input: CustomAsrInput): Promise<Custom
     return result
   } catch (error) {
     if (!input.isCurrent()) return null
-    if (errorProtocolCode(error) !== AUTO_PROTOCOL_MISMATCH_CODE) {
+    if (errorProtocolCode(error) !== ASR_PROTOCOL_MISMATCH_CODE) {
       throw error
     }
     try {
