@@ -44,6 +44,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Speech Recognition and Models
 - Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
+- When SayIt re-downloads a model file automatically after a failed integrity check, the model card no longer shows a download error with Retry buttons while the new download starts.
 
 ## v0.4.1 — 2026-12-09
 
