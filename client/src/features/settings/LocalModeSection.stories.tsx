@@ -51,6 +51,55 @@ export const ModelsReady: Story = {
     const catalog = await canvas.findByRole('tabpanel')
     await expect(await within(catalog).findByText('Nemotron 3.5 ASR', { exact: true })).toBeVisible()
     await expect(await within(catalog).findByText('SenseVoice Small', { exact: true })).toBeVisible()
+
+    await userEvent.click(within(catalog).getByRole('button', { name: 'Delete' }))
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog')
+    await expect(within(dialog).getByText(/Nemotron 3\.5 ASR/)).toBeVisible()
+    await expect(within(dialog).queryByText(/Nemotron ASR Streaming/)).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(within(canvasElement.ownerDocument.body).queryByRole('dialog')).toBeNull(),
+    )
+  },
+}
+
+const bothModelsDownloaded = [
+  ...downloadedModels,
+  {
+    id: secondaryModelId,
+    name: 'SenseVoice Small',
+    model_type: 'gguf',
+    total_size_bytes: 310 * 1024 * 1024,
+    path: 'C:/Users/Storybook/AppData/Local/SayIt/models/sensevoice',
+    complete: true,
+  },
+]
+
+// The preload never settles, so the status banner stays on screen for the assertions.
+export const PreloadingModel: Story = {
+  args: { speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      commands: {
+        list_available_models: () => availableModels,
+        list_downloaded_models: () => bothModelsDownloaded,
+        gguf_asr_diagnostics: () => diagnosticsWithGpu,
+        preload_local_model: () => new Promise<string>(() => undefined),
+      },
+      settings: {
+        'localAsr.modelId': secondaryModelId,
+        'localAsr.downloadSource': 'HuggingFace',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const catalog = await canvas.findByRole('tabpanel')
+    await userEvent.click(await within(catalog).findByText('Nemotron 3.5 ASR', { exact: true }))
+
+    const banner = await canvas.findByText(/Loading "Nemotron 3\.5 ASR"…/)
+    await expect(banner).toBeVisible()
+    await expect(banner).not.toHaveTextContent('Nemotron ASR Streaming')
   },
 }
 

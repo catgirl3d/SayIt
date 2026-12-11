@@ -4,6 +4,7 @@ import { Languages, ChevronDown, Check, CheckCircle2, AlertCircle, Search, X } f
 import { Tooltip } from '@/components/ui/tooltip'
 import { usePopover } from '@/hooks/usePopover'
 import { t } from '@/i18n'
+import { localModelDisplayName } from '@/i18n/displayNames'
 import { useLocale, useT } from '@/i18n/useT'
 import type { PlacementOptions } from '@/lib/popoverPlacement'
 import { getLanguageDisplayName, resolveModelLanguages } from '@/lib/languageNames'
@@ -153,7 +154,7 @@ export function ModelLanguageBadge({ model, badgeLanguage }: ModelLanguageBadgeP
                   {t('local.languagesTitle', { count: languages.length })}
                 </span>
                 <span className="text-[11px] text-muted-foreground truncate">
-                  ({model.name})
+                  ({localModelDisplayName(model, locale)})
                 </span>
               </div>
               <button

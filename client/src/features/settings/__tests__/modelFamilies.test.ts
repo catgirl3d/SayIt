@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { LOCALES, tForLocale } from '@/i18n'
 import { LOCAL_MODEL_CATALOG } from '@/lib/localModelCatalog'
 import type { FilterableModel } from '../modelFilter'
 import {
@@ -339,6 +340,18 @@ describe('local model registry', () => {
       expect(family.defaults, `family ${id} marks more than one default variant`).toBeLessThanOrEqual(1)
       if (family.variants > 1) {
         expect(family.defaults, `family ${id} must mark exactly one default variant`).toBe(1)
+      }
+    }
+  })
+
+  it('gives every model a distinct localized name in each locale', () => {
+    for (const locale of LOCALES) {
+      const owners = new Map<string, string>()
+      for (const entry of LOCAL_MODEL_CATALOG) {
+        const name = tForLocale(entry.display.name, locale)
+        const owner = owners.get(name)
+        expect(owner, `${entry.id} and ${owner} share the ${locale} name "${name}"`).toBeUndefined()
+        owners.set(name, entry.id)
       }
     }
   })
