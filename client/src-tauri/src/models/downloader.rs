@@ -26,6 +26,31 @@ fn download_io_error(context: &str, error: std::io::Error) -> String {
     download_error(code, format!("{}: {}", context, error))
 }
 
+/// Why the parallel path gave up in a way a full single-stream download can still recover from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackReason {
+    RangeInvalid,
+    SourceChanged,
+    VerifyFailed,
+}
+
+#[derive(Debug)]
+enum ParallelError {
+    /// Retry as a single stream; `detail` only goes to the log.
+    Fallback {
+        reason: FallbackReason,
+        detail: String,
+    },
+    /// Any other failure: a `sayit_error` envelope with a native code, surfaced to the UI as is.
+    Failed(String),
+}
+
+impl From<String> for ParallelError {
+    fn from(message: String) -> Self {
+        ParallelError::Failed(message)
+    }
+}
+
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const READ_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const PARALLEL_STATE_VERSION: u32 = 1;
@@ -387,7 +412,7 @@ fn resolve_download_size(expected_size: u64, remote_size: u64) -> Result<u64, St
     })
 }
 
-/// 纯函数校验 Range 响应头（支持零依赖单元测试与生产复用）
+/// Validates Range response headers; pure so it is unit-testable and reused in production.
 fn validate_range_response_parts(
     status: u16,
     content_range_str: Option<&str>,
@@ -395,63 +420,66 @@ fn validate_range_response_parts(
     expected_start: u64,
     expected_end: u64,
     expected_total: u64,
-) -> Result<(), String> {
+) -> Result<(), ParallelError> {
     if status != 206 {
-        let code = if status == 412 {
-            ErrorCode::DownloadSourceChanged
-        } else if status == 429 || status >= 500 {
-            ErrorCode::DownloadNetwork
-        } else {
-            ErrorCode::DownloadRangeInvalid
-        };
-        return Err(download_error(
-            code,
-            format!("Expected HTTP 206 for Range request, got HTTP {}", status),
-        ));
+        let detail = format!("Expected HTTP 206 for Range request, got HTTP {}", status);
+        if status == 412 {
+            return Err(ParallelError::Fallback {
+                reason: FallbackReason::SourceChanged,
+                detail,
+            });
+        }
+        if status == 429 || status >= 500 {
+            return Err(ParallelError::Failed(download_error(
+                ErrorCode::DownloadNetwork,
+                detail,
+            )));
+        }
+        return Err(ParallelError::Fallback {
+            reason: FallbackReason::RangeInvalid,
+            detail,
+        });
     }
 
-    let header = content_range_str.ok_or_else(|| {
-        download_error(
-            ErrorCode::DownloadRangeInvalid,
-            "Missing Content-Range header in 206 response",
-        )
+    let header = content_range_str.ok_or_else(|| ParallelError::Fallback {
+        reason: FallbackReason::RangeInvalid,
+        detail: "Missing Content-Range header in 206 response".to_string(),
     })?;
-    let (start, end, total) = parse_content_range_header(header).ok_or_else(|| {
-        download_error(
-            ErrorCode::DownloadRangeInvalid,
-            format!("Invalid Content-Range: {}", header),
-        )
-    })?;
+    let (start, end, total) =
+        parse_content_range_header(header).ok_or_else(|| ParallelError::Fallback {
+            reason: FallbackReason::RangeInvalid,
+            detail: format!("Invalid Content-Range: {}", header),
+        })?;
 
     if start != expected_start || end != expected_end {
-        return Err(download_error(
-            ErrorCode::DownloadRangeInvalid,
-            format!(
+        return Err(ParallelError::Fallback {
+            reason: FallbackReason::RangeInvalid,
+            detail: format!(
                 "Content-Range mismatch: expected bytes {}-{}, got bytes {}-{}",
                 expected_start, expected_end, start, end
             ),
-        ));
+        });
     }
     if total != expected_total {
-        return Err(download_error(
-            ErrorCode::DownloadSourceChanged,
-            format!(
+        return Err(ParallelError::Fallback {
+            reason: FallbackReason::SourceChanged,
+            detail: format!(
                 "Remote size changed during download: expected {}, got {}",
                 expected_total, total
             ),
-        ));
+        });
     }
 
     let expected_len = expected_end - expected_start + 1;
     if let Some(content_len) = content_length {
         if content_len != expected_len {
-            return Err(download_error(
-                ErrorCode::DownloadRangeInvalid,
-                format!(
+            return Err(ParallelError::Fallback {
+                reason: FallbackReason::RangeInvalid,
+                detail: format!(
                     "Content-Length mismatch: expected {}, got {}",
                     expected_len, content_len
                 ),
-            ));
+            });
         }
     }
 
@@ -464,7 +492,7 @@ fn validate_chunk_response(
     expected_end: u64,
     expected_total: u64,
     expected_etag: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), ParallelError> {
     let content_range = resp
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
@@ -485,10 +513,10 @@ fn validate_chunk_response(
             .and_then(|value| value.to_str().ok()),
     ) {
         if actual.trim() != expected {
-            return Err(download_error(
-                ErrorCode::DownloadSourceChanged,
-                format!("Remote ETag changed from {} to {}", expected, actual.trim()),
-            ));
+            return Err(ParallelError::Fallback {
+                reason: FallbackReason::SourceChanged,
+                detail: format!("Remote ETag changed from {} to {}", expected, actual.trim()),
+            });
         }
     }
     Ok(())
@@ -516,7 +544,7 @@ async fn download_chunk(
     total_file_size: u64,
     expected_etag: Option<String>,
     downloaded_total: Arc<AtomicU64>,
-) -> Result<usize, String> {
+) -> Result<usize, ParallelError> {
     let chunk_total = chunk.len();
     let mut downloaded_in_chunk = match std::fs::metadata(&chunk_path) {
         Ok(metadata) if metadata.len() <= chunk_total => metadata.len(),
@@ -525,7 +553,9 @@ async fn download_chunk(
             0
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(download_io_error("Failed to inspect chunk file", error)),
+        Err(error) => {
+            return Err(download_io_error("Failed to inspect chunk file", error).into());
+        }
     };
     if downloaded_in_chunk == chunk_total {
         return Ok(chunk.index);
@@ -552,7 +582,8 @@ async fn download_chunk(
                             "Chunk {} failed after {} attempts: {}",
                             chunk.index, max_attempts, error
                         ),
-                    ));
+                    )
+                    .into());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
                 continue;
@@ -566,9 +597,12 @@ async fn download_chunk(
             total_file_size,
             expected_etag.as_deref(),
         ) {
-            if !error_protocol::has_code(&error, ErrorCode::DownloadNetwork)
-                || attempt == max_attempts
-            {
+            let retryable = matches!(
+                &error,
+                ParallelError::Failed(message)
+                    if error_protocol::has_code(message, ErrorCode::DownloadNetwork)
+            );
+            if !retryable || attempt == max_attempts {
                 return Err(error);
             }
             tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
@@ -588,10 +622,10 @@ async fn download_chunk(
                 Ok(bytes) => {
                     let len = bytes.len() as u64;
                     if downloaded_in_chunk + len > chunk_total {
-                        return Err(download_error(
-                            ErrorCode::DownloadRangeInvalid,
-                            format!("Chunk {} exceeded its requested range", chunk.index),
-                        ));
+                        return Err(ParallelError::Fallback {
+                            reason: FallbackReason::RangeInvalid,
+                            detail: format!("Chunk {} exceeded its requested range", chunk.index),
+                        });
                     }
                     file.write_all(&bytes)
                         .map_err(|error| download_io_error("Failed to write chunk data", error))?;
@@ -628,7 +662,8 @@ async fn download_chunk(
             "Chunk {} incomplete: received {}/{} bytes",
             chunk.index, downloaded_in_chunk, chunk_total
         ),
-    ))
+    )
+    .into())
 }
 
 /// 根据总大小计算合理的分片规划
@@ -817,7 +852,7 @@ fn prepare_assembly_file(
     temp_path: &Path,
     chunks: &[ChunkSpec],
     assembled_chunks: usize,
-) -> Result<(), String> {
+) -> Result<(), ParallelError> {
     let expected_len: u64 = chunks
         .iter()
         .take(assembled_chunks)
@@ -833,13 +868,13 @@ fn prepare_assembly_file(
         .map_err(|error| download_io_error("Failed to inspect assembly file", error))?
         .len();
     if actual_len < expected_len {
-        return Err(download_error(
-            ErrorCode::DownloadParallelVerifyFailed,
-            format!(
+        return Err(ParallelError::Fallback {
+            reason: FallbackReason::VerifyFailed,
+            detail: format!(
                 "Assembly file is shorter than its persisted state: {}/{} bytes",
                 actual_len, expected_len
             ),
-        ));
+        });
     }
     if actual_len != expected_len {
         file.set_len(expected_len)
@@ -848,7 +883,8 @@ fn prepare_assembly_file(
     Ok(())
 }
 
-/// 并发下载到独立分片文件；每个分片可跨调用续传，完成后按顺序组装并逐段释放空间。
+/// Downloads concurrently into independent chunk files; each chunk resumes across calls, and the
+/// completed chunks are assembled in order while freeing space piece by piece.
 async fn download_file_parallel(
     app: &AppHandle,
     model_id: &str,
@@ -861,7 +897,7 @@ async fn download_file_parallel(
     dest_path: &Path,
     file_index: u32,
     file_count: u32,
-) -> Result<(), String> {
+) -> Result<(), ParallelError> {
     let chunks = calculate_chunks(total_size);
     let state_path = parallel_state_path(temp_path);
     let mut state = load_or_create_parallel_state(
@@ -935,12 +971,17 @@ async fn download_file_parallel(
                 }
             }
         }
-        // 必须先释放其他 worker 持有的文件句柄，再决定是否清理临时文件。
+        // Release the file handles held by the other workers before deciding whether to clean up
+        // temporary files.
         drop(futures);
         if let Some(error) = worker_error {
-            if error_protocol::has_code(&error, ErrorCode::DownloadRangeInvalid)
-                || error_protocol::has_code(&error, ErrorCode::DownloadSourceChanged)
-            {
+            if matches!(
+                &error,
+                ParallelError::Fallback {
+                    reason: FallbackReason::RangeInvalid | FallbackReason::SourceChanged,
+                    ..
+                }
+            ) {
                 cleanup_parallel_artifacts(temp_path, &state_path, &chunks)?;
             }
             return Err(error);
@@ -950,15 +991,15 @@ async fn download_file_parallel(
             let path = parallel_chunk_path(temp_path, chunk.index);
             let actual = chunk_file_len(&path, chunk.len())?;
             if actual != chunk.len() {
-                return Err(download_error(
-                    ErrorCode::DownloadParallelVerifyFailed,
-                    format!(
+                return Err(ParallelError::Fallback {
+                    reason: FallbackReason::VerifyFailed,
+                    detail: format!(
                         "Chunk {} is incomplete after workers finished: {}/{} bytes",
                         chunk.index,
                         actual,
                         chunk.len()
                     ),
-                ));
+                });
             }
         }
 
@@ -986,25 +1027,25 @@ async fn download_file_parallel(
         let chunk_path = parallel_chunk_path(temp_path, chunk.index);
         let actual = chunk_file_len(&chunk_path, chunk.len())?;
         if actual != chunk.len() {
-            return Err(download_error(
-                ErrorCode::DownloadParallelVerifyFailed,
-                format!("Chunk {} disappeared before assembly", chunk.index),
-            ));
+            return Err(ParallelError::Fallback {
+                reason: FallbackReason::VerifyFailed,
+                detail: format!("Chunk {} disappeared before assembly", chunk.index),
+            });
         }
         let mut source = std::fs::File::open(&chunk_path)
             .map_err(|error| download_io_error("Failed to open completed chunk", error))?;
         let copied = std::io::copy(&mut source, &mut assembled)
             .map_err(|error| download_io_error("Failed to assemble chunk", error))?;
         if copied != chunk.len() {
-            return Err(download_error(
-                ErrorCode::DownloadParallelVerifyFailed,
-                format!(
+            return Err(ParallelError::Fallback {
+                reason: FallbackReason::VerifyFailed,
+                detail: format!(
                     "Chunk {} changed during assembly: copied {}/{} bytes",
                     chunk.index,
                     copied,
                     chunk.len()
                 ),
-            ));
+            });
         }
         assembled
             .flush()
@@ -1023,10 +1064,10 @@ async fn download_file_parallel(
         .len();
     if assembled_size != total_size {
         cleanup_parallel_artifacts(temp_path, &state_path, &chunks)?;
-        return Err(download_error(
-            ErrorCode::DownloadParallelVerifyFailed,
-            format!("Assembled file has size {}/{}", assembled_size, total_size),
-        ));
+        return Err(ParallelError::Fallback {
+            reason: FallbackReason::VerifyFailed,
+            detail: format!("Assembled file has size {}/{}", assembled_size, total_size),
+        });
     }
     if let Some(expected_hash) = expected_sha256 {
         if let Err(error) = verify_temp_file_sha256(temp_path, expected_hash) {
@@ -1042,7 +1083,7 @@ async fn download_file_parallel(
                 file_index,
                 file_count,
             );
-            return Err(error);
+            return Err(error.into());
         }
     }
 
@@ -1068,13 +1109,16 @@ async fn download_file_parallel(
     Ok(())
 }
 
-/// 并发失败后只有协议不兼容或最终对账失败适合改走单流；
-/// 普通网络中断保留分片，让用户重试时从已有进度继续。
-fn should_fallback_to_single_stream(err_msg: &str) -> bool {
-    error_protocol::has_code(err_msg, ErrorCode::DownloadRangeInvalid)
-        || error_protocol::has_code(err_msg, ErrorCode::DownloadSourceChanged)
-        || error_protocol::has_code(err_msg, ErrorCode::DownloadParallelVerifyFailed)
-        || is_checksum_error(err_msg)
+/// Only an incompatible range protocol, a changed remote file, or a failed final reconciliation
+/// (including the checksum) justify starting over as a full single stream. An ordinary network
+/// interruption keeps the chunks, so the next attempt resumes them from their current lengths.
+/// `Ok` carries the reason and detail for the log.
+fn single_stream_fallback(error: ParallelError) -> Result<String, String> {
+    match error {
+        ParallelError::Fallback { reason, detail } => Ok(format!("{:?}: {}", reason, detail)),
+        ParallelError::Failed(message) if is_checksum_error(&message) => Ok(message),
+        ParallelError::Failed(message) => Err(message),
+    }
 }
 
 /// 纯函数校验断点续传响应（严格遵循 RFC 9110 §14.1.2）
@@ -1461,7 +1505,8 @@ async fn download_file_single_stream(
     Ok(())
 }
 
-/// 下载单个文件，支持智能并发分片、临时文件隔离、SHA-256 完整性验证与安全 Fallback 降级
+/// Downloads a single file with smart parallel chunks, temporary-file isolation, SHA-256
+/// integrity verification and a safe single-stream fallback.
 pub async fn download_file(
     app: AppHandle,
     model_id: &str,
@@ -1591,48 +1636,51 @@ pub async fn download_file(
                 }
                 Ok(())
             }
-            Err(error) if should_fallback_to_single_stream(&error) => {
-                log::warn!(
-                    "Parallel protocol failed for {}; falling back to a full single stream: {}",
-                    file_name,
-                    error
-                );
-                let chunks = calculate_chunks(total_size);
-                cleanup_parallel_artifacts_best_effort(
-                    &parallel_temp,
-                    &parallel_state_path(&parallel_temp),
-                    &chunks,
-                );
-                download_file_single_stream(
-                    &app,
-                    model_id,
-                    file_name,
-                    url,
-                    total_size,
-                    expected_sha256,
-                    probe.strong_etag.as_deref(),
-                    &stream_temp,
-                    &dest_path,
-                    file_index,
-                    file_count,
-                )
-                .await
-            }
-            Err(error) => {
-                // 网络中断保留各 chunk；再次点击会从每个 chunk 的现有长度继续。
-                emit_progress(
-                    &app,
-                    model_id,
-                    file_name,
-                    0,
-                    total_size,
-                    "failed",
-                    Some(&error),
-                    file_index,
-                    file_count,
-                );
-                Err(error)
-            }
+            Err(error) => match single_stream_fallback(error) {
+                Ok(detail) => {
+                    log::warn!(
+                        "Parallel protocol failed for {}; falling back to a full single stream: {}",
+                        file_name,
+                        detail
+                    );
+                    let chunks = calculate_chunks(total_size);
+                    cleanup_parallel_artifacts_best_effort(
+                        &parallel_temp,
+                        &parallel_state_path(&parallel_temp),
+                        &chunks,
+                    );
+                    download_file_single_stream(
+                        &app,
+                        model_id,
+                        file_name,
+                        url,
+                        total_size,
+                        expected_sha256,
+                        probe.strong_etag.as_deref(),
+                        &stream_temp,
+                        &dest_path,
+                        file_index,
+                        file_count,
+                    )
+                    .await
+                }
+                Err(message) => {
+                    // A network interruption keeps every chunk; the next attempt resumes each
+                    // chunk from its current length.
+                    emit_progress(
+                        &app,
+                        model_id,
+                        file_name,
+                        0,
+                        total_size,
+                        "failed",
+                        Some(&message),
+                        file_index,
+                        file_count,
+                    );
+                    Err(message)
+                }
+            },
         }
     } else {
         let result = download_file_single_stream(
@@ -1790,7 +1838,13 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.starts_with("sayit_error:download_source_changed:"));
+        assert!(matches!(
+            error,
+            ParallelError::Fallback {
+                reason: FallbackReason::SourceChanged,
+                ..
+            }
+        ));
         assert!(!chunk_path.exists());
         let request = server.join().unwrap()[0].to_ascii_lowercase();
         assert!(request.contains("if-match: \"model-v1\""));
@@ -1982,6 +2036,45 @@ mod tests {
     }
 
     #[test]
+    fn validate_range_response_parts_maps_fallback_reasons() {
+        assert!(matches!(
+            validate_range_response_parts(412, None, None, 0, 99, 1000),
+            Err(ParallelError::Fallback {
+                reason: FallbackReason::SourceChanged,
+                ..
+            })
+        ));
+        for status in [429, 503] {
+            assert!(matches!(
+                validate_range_response_parts(status, None, None, 0, 99, 1000),
+                Err(ParallelError::Failed(message))
+                    if error_protocol::has_code(&message, ErrorCode::DownloadNetwork)
+            ));
+        }
+        assert!(matches!(
+            validate_range_response_parts(200, Some("bytes 0-99/1000"), Some(100), 0, 99, 1000),
+            Err(ParallelError::Fallback {
+                reason: FallbackReason::RangeInvalid,
+                ..
+            })
+        ));
+        assert!(matches!(
+            validate_range_response_parts(206, Some("bytes 0-99/999"), Some(100), 0, 99, 1000),
+            Err(ParallelError::Fallback {
+                reason: FallbackReason::SourceChanged,
+                ..
+            })
+        ));
+        assert!(matches!(
+            validate_range_response_parts(206, Some("bytes 10-99/1000"), Some(90), 0, 99, 1000),
+            Err(ParallelError::Fallback {
+                reason: FallbackReason::RangeInvalid,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn test_is_valid_resume_content_range_rfc9110() {
         // 1. 标准有效匹配（bytes 100-999/1000，请求 100-，覆盖到末尾 999，长度 900）
         assert!(is_valid_resume_content_range(
@@ -2053,29 +2146,38 @@ mod tests {
 
     #[test]
     fn test_single_stream_fallback_classification() {
-        assert!(should_fallback_to_single_stream(
-            "sayit_error:download_range_invalid: bad Content-Range"
-        ));
-        assert!(should_fallback_to_single_stream(
-            "sayit_error:download_source_changed: ETag changed"
-        ));
-        assert!(should_fallback_to_single_stream(
-            "sayit_error:download_parallel_verify_failed: bytes mismatch"
-        ));
-        assert!(should_fallback_to_single_stream(
-            "sayit_error:download_checksum: SHA-256 mismatch"
-        ));
+        for reason in [
+            FallbackReason::RangeInvalid,
+            FallbackReason::SourceChanged,
+            FallbackReason::VerifyFailed,
+        ] {
+            assert!(
+                single_stream_fallback(ParallelError::Fallback {
+                    reason,
+                    detail: "detail".to_string(),
+                })
+                .is_ok()
+            );
+        }
+        assert!(
+            single_stream_fallback(ParallelError::Failed(
+                "sayit_error:download_checksum: SHA-256 mismatch".to_string()
+            ))
+            .is_ok()
+        );
 
-        // 普通网络中断必须保留 chunk，等待下次从现有长度续传，不能清空后全量重下。
-        assert!(!should_fallback_to_single_stream(
-            "sayit_error:download_network: connection reset"
-        ));
-        assert!(!should_fallback_to_single_stream(
-            "sayit_error:download_no_space: No space on disk"
-        ));
-        assert!(!should_fallback_to_single_stream(
-            "sayit_error:download_permission: Access denied"
-        ));
+        // An ordinary network interruption must keep the chunks so the next attempt resumes
+        // from their current lengths; it must never wipe them for a full single-stream restart.
+        for message in [
+            "sayit_error:download_network: connection reset",
+            "sayit_error:download_no_space: No space on disk",
+            "sayit_error:download_permission: Access denied",
+        ] {
+            assert_eq!(
+                single_stream_fallback(ParallelError::Failed(message.to_string())).unwrap_err(),
+                message
+            );
+        }
     }
 
     #[test]
