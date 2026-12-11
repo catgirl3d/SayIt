@@ -1103,26 +1103,13 @@ async fn download_file_parallel(
     if let Some(expected_hash) = expected_sha256 {
         if let Err(error) = verify_temp_file_sha256(temp_path, expected_hash) {
             cleanup_parallel_artifacts_best_effort(temp_path, &state_path, &chunks);
-            let mismatch = matches!(&error, ChecksumError::Mismatch(_));
-            let message = error.into_message();
-            emit_progress(
-                app,
-                model_id,
-                file_name,
-                assembled_size,
-                total_size,
-                "failed",
-                Some(&message),
-                file_index,
-                file_count,
-            );
-            return Err(if mismatch {
-                ParallelError::Fallback {
+            // No progress event here: a mismatch falls back to a single stream, and download_file reports every other failure.
+            return Err(match error {
+                ChecksumError::Mismatch(detail) => ParallelError::Fallback {
                     reason: FallbackReason::ChecksumMismatch,
-                    detail: message,
-                }
-            } else {
-                ParallelError::Failed(message)
+                    detail,
+                },
+                ChecksumError::Io(message) => ParallelError::Failed(message),
             });
         }
     }
