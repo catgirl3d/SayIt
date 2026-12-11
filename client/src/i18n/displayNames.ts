@@ -1,5 +1,6 @@
 import type { HistoryFailReasonCode, HistoryRecord, PromptPreset } from '@/services/store'
 import type { AppPromptRule } from '@/services/personalization/types'
+import { LOCAL_MODEL_CATALOG_BY_ID } from '@/lib/localModelCatalog'
 import { t, tForLocale, type TranslationKey } from '.'
 
 const BUILTIN_PRESET_NAME_KEYS: Record<string, TranslationKey> = {
@@ -21,116 +22,6 @@ const BUILTIN_APP_NAME_KEYS: Record<string, TranslationKey> = {
   codex: 'builtinApp.codex',
   weixin: 'builtinApp.weixin',
   qq: 'builtinApp.qq',
-}
-
-const LOCAL_MODEL_KEYS: Record<
-  string,
-  {
-    name: TranslationKey
-    description: TranslationKey
-    languages: TranslationKey
-  }
-> = {
-  'parakeet-unified-en-0.6b-gguf': {
-    name: 'localModel.parakeetEn.name',
-    description: 'localModel.parakeetEn.description',
-    languages: 'localModel.parakeetEn.languages',
-  },
-  'parakeet-tdt-0.6b-v3-gguf': {
-    name: 'localModel.parakeetV3.name',
-    description: 'localModel.parakeetV3.description',
-    languages: 'localModel.parakeetV3.languages',
-  },
-  'funasr-mlt-nano-2512-gguf': {
-    name: 'localModel.funasrMlt.name',
-    description: 'localModel.funasrMlt.description',
-    languages: 'localModel.funasrMlt.languages',
-  },
-  'parakeet-tdt-1.1b-gguf': {
-    name: 'localModel.parakeet11.name',
-    description: 'localModel.parakeet11.description',
-    languages: 'localModel.parakeet11.languages',
-  },
-  'gigaam-v3-e2e-ctc-gguf': {
-    name: 'localModel.gigaamCtc.name',
-    description: 'localModel.gigaamCtc.description',
-    languages: 'localModel.gigaamCtc.languages',
-  },
-  'whisper-large-v3-gguf': {
-    name: 'localModel.whisperLargeV3.name',
-    description: 'localModel.whisperLargeV3.description',
-    languages: 'localModel.whisperLargeV3.languages',
-  },
-  'sensevoice-small-gguf': {
-    name: 'localModel.sensevoice.name',
-    description: 'localModel.sensevoice.description',
-    languages: 'localModel.sensevoice.languages',
-  },
-  'nemotron-asr-streaming-0.6b-gguf': {
-    name: 'localModel.nemotron.name',
-    description: 'localModel.nemotron.description',
-    languages: 'localModel.nemotron.languages',
-  },
-  'gigaam-v3-e2e-rnnt-gguf': {
-    name: 'localModel.gigaam.name',
-    description: 'localModel.gigaam.description',
-    languages: 'localModel.gigaam.languages',
-  },
-  'funasr-nano-2512-gguf': {
-    name: 'localModel.funasr.name',
-    description: 'localModel.funasr.description',
-    languages: 'localModel.funasr.languages',
-  },
-  'qwen3-asr-0.6b-gguf': {
-    name: 'localModel.qwen06.name',
-    description: 'localModel.qwen06.description',
-    languages: 'localModel.qwen06.languages',
-  },
-  'qwen3-asr-1.7b-q4-gguf': {
-    name: 'localModel.qwen17Fast.name',
-    description: 'localModel.qwen17Fast.description',
-    languages: 'localModel.qwen17Fast.languages',
-  },
-  'qwen3-asr-1.7b-gguf': {
-    name: 'localModel.qwen17Accurate.name',
-    description: 'localModel.qwen17Accurate.description',
-    languages: 'localModel.qwen17Accurate.languages',
-  },
-  'whisper-small-gguf': {
-    name: 'localModel.whisperSmall.name',
-    description: 'localModel.whisperSmall.description',
-    languages: 'localModel.whisperSmall.languages',
-  },
-  'whisper-large-v3-turbo-gguf': {
-    name: 'localModel.whisperTurbo.name',
-    description: 'localModel.whisperTurbo.description',
-    languages: 'localModel.whisperTurbo.languages',
-  },
-  'gigaam-v4-e2e-rnnt-gguf': {
-    name: 'localModel.gigaamV4.name',
-    description: 'localModel.gigaamV4.description',
-    languages: 'localModel.gigaamV4.languages',
-  },
-  'parakeet-ultra-gguf': {
-    name: 'localModel.parakeetUltra.name',
-    description: 'localModel.parakeetUltra.description',
-    languages: 'localModel.parakeetUltra.languages',
-  },
-  'nemotron-labs-unified-asr-0.6b-gguf': {
-    name: 'localModel.nemotronLabs.name',
-    description: 'localModel.nemotronLabs.description',
-    languages: 'localModel.nemotronLabs.languages',
-  },
-  'canary-1b-v2-gguf': {
-    name: 'localModel.canaryV2.name',
-    description: 'localModel.canaryV2.description',
-    languages: 'localModel.canaryV2.languages',
-  },
-  'cohere-transcribe-2-nano-gguf': {
-    name: 'localModel.cohereNano.name',
-    description: 'localModel.cohereNano.description',
-    languages: 'localModel.cohereNano.languages',
-  },
 }
 
 const HISTORY_FAILURE_KEYS: Record<HistoryFailReasonCode, TranslationKey> = {
@@ -182,11 +73,15 @@ interface LocalModelDisplaySource {
   languages_label?: string
 }
 
-function localModelNameKey(modelId: string): TranslationKey | undefined {
-  return LOCAL_MODEL_KEYS[modelId]?.name
+function localModelDisplayKeys(modelId: string) {
+  return LOCAL_MODEL_CATALOG_BY_ID.get(modelId)?.display
 }
 
-/** Localized name for a mapped model id, or null when the id is not in the built-in map. */
+function localModelNameKey(modelId: string): TranslationKey | undefined {
+  return localModelDisplayKeys(modelId)?.name
+}
+
+/** Localized name for a mapped model id, or null when the id is not in the built-in registry. */
 export function builtinLocalModelName(modelId: string): string | null {
   const key = localModelNameKey(modelId)
   return key ? t(key) : null
@@ -202,12 +97,12 @@ export function localModelDisplayName(model: LocalModelDisplaySource, locale?: s
 }
 
 export function localModelDisplayDescription(model: LocalModelDisplaySource, locale?: string): string {
-  const key = LOCAL_MODEL_KEYS[model.id]?.description
+  const key = localModelDisplayKeys(model.id)?.description
   return key ? (locale ? tForLocale(key, locale) : t(key)) : model.description || ''
 }
 
 export function localModelDisplayLanguages(model: LocalModelDisplaySource, locale?: string): string {
-  const key = LOCAL_MODEL_KEYS[model.id]?.languages
+  const key = localModelDisplayKeys(model.id)?.languages
   return key ? (locale ? tForLocale(key, locale) : t(key)) : model.languages_label || ''
 }
 

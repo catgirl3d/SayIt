@@ -1443,7 +1443,7 @@
   "localModel.qwen17Fast.name": "Qwen3-ASR 1.7B",
   "localModel.qwen17Fast.description": "Lightweight version: ~15% faster, uses less memory",
   "localModel.qwen17Fast.languages": "30 languages",
-  "localModel.qwen17Accurate.name": "Qwen3-ASR 1.7B",
+  "localModel.qwen17Accurate.name": "Qwen3-ASR 1.7B High Precision",
   "localModel.qwen17Accurate.description": "Recommended version with maximum quality",
   "localModel.qwen17Accurate.languages": "30 languages",
   "localModel.whisperSmall.name": "Whisper Small",

@@ -58,6 +58,27 @@ export const PopoverDismissal: Story = {
   },
 }
 
+// The raw catalog name differs from the localized one on purpose: the popup title must follow the model card.
+export const PopoverTitleUsesLocalizedName: Story = {
+  args: {
+    model: {
+      id: 'nemotron-asr-streaming-0.6b-gguf',
+      name: 'Nemotron ASR Streaming',
+      languages: ['en', 'uk', 'ru', 'zh'],
+    },
+    badgeLanguage: 'uk',
+  },
+  play: async ({ canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body)
+    const label = t('local.languagesTitle', { count: 4 })
+
+    await userEvent.click(within(canvasElement).getByRole('button', { name: label }))
+    const dialog = await body.findByRole('dialog', { name: label })
+    await expect(within(dialog).getByText('(Nemotron 3.5 ASR)')).toBeVisible()
+    await expect(within(dialog).queryByText(/Nemotron ASR Streaming/)).toBeNull()
+  },
+}
+
 export const FallsBackForCurrentLanguage: Story = {
   args: {
     model: {

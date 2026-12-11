@@ -176,11 +176,9 @@ export const DEFAULTS: Record<string, unknown> = {
   'speechInput.language': 'auto',
 
   // ── ASR (local) ──
-  // Allowed values are the ids in catalog.rs: 'nemotron-asr-streaming-0.6b-gguf' (default;
-  // multilingual including Ukrainian and Russian) | 'sensevoice-small-gguf' (fastest)
-  // | 'funasr-nano-2512-gguf' | 'qwen3-asr-0.6b-gguf'
-  // | 'qwen3-asr-1.7b-q4-gguf' | 'qwen3-asr-1.7b-gguf' (most accurate)
-  // | 'whisper-small-gguf' | 'whisper-large-v3-turbo-gguf'
+  // Allowed values are the model ids in catalog.rs; 'nemotron-asr-streaming-0.6b-gguf' is the
+  // default (multilingual including Ukrainian and Russian). The settings UI lists every
+  // available model with its trade-offs, so keep this value to an id the user can select there.
   // ⚠️ Changing the default must be mirrored in src-tauri/src/defaults.rs, the Rust mirror
   // for the startup warm-up; `rust_defaults_match_frontend_defaults` fails on any drift.
   'localAsr.modelId': 'nemotron-asr-streaming-0.6b-gguf',

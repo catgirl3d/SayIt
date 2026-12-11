@@ -391,6 +391,10 @@ export default function LocalModeSection({ speechLanguage }: Props) {
     [downloadedModels],
   )
   const selectedModel = availableModels.find((m) => m.id === selectedModelId)
+  const preloadingModel = availableModels.find((m) => m.id === preloadingModelId)
+  const preloadingModelName = preloadingModel ? localModelDisplayName(preloadingModel) : preloadingModelId
+  const confirmDeleteModel = availableModels.find((m) => m.id === confirmDeleteId)
+  const confirmDeleteModelName = confirmDeleteModel ? localModelDisplayName(confirmDeleteModel) : (confirmDeleteId ?? '')
   const currentLocale = getLocale()
   const badgeLanguage = resolveBadgeLanguage(speechLanguage, currentLocale)
   const downloadedCount = availableModels.filter((m) => downloadedIds.has(m.id)).length
@@ -679,9 +683,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
               <p className="text-sm leading-relaxed text-foreground">
                 {/* Explicit {' '}: JSX swallows the newline between the two expressions, so in
                     English they would stick together like "…Loading" without a space */}
-                {t('local.preloading', {
-                  name: availableModels.find((m) => m.id === preloadingModelId)?.name || preloadingModelId,
-                })}{' '}
+                {t('local.preloading', { name: preloadingModelName })}{' '}
                 {t('local.preloadingNote')}
               </p>
             </div>
@@ -741,7 +743,7 @@ export default function LocalModeSection({ speechLanguage }: Props) {
           <>
             <p className="mt-2 text-sm text-muted-foreground">
               {t('local.deleteModelBody', {
-                name: availableModels.find((m) => m.id === confirmDeleteId)?.name || confirmDeleteId,
+                name: confirmDeleteModelName,
               })}
             </p>
             <div className="mt-5 flex justify-end gap-2">

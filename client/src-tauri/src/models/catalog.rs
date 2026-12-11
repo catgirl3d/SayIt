@@ -148,9 +148,11 @@ impl GgufWeight {
 /// Available local models. All models are GGUF (ggml / transcribe.cpp).
 /// Legacy ONNX models were removed alongside sherpa-onnx; legacy directories are reclaimed by `local_asr::reclaim_legacy_models`.
 ///
-/// The settings UI groups models into families and orders them itself (see
-/// `client/src/features/settings/modelFamilies.ts`); list order only decides where models
-/// that belong to no family appear, and which model's sources the download-source selector reads.
+/// Family grouping, labels, and display metadata live in the frontend model registry
+/// (`client/src/lib/localModelCatalog.ts`); the settings UI groups models into families and
+/// orders them itself (see `client/src/features/settings/modelFamilies.ts`). List order only
+/// decides where models that belong to no family appear, and which model's sources the
+/// download-source selector reads.
 pub fn get_available_models() -> Vec<ModelInfo> {
     vec![
         // ── Parakeet Unified EN 0.6B GGUF (NVIDIA, parakeet family) ──
@@ -715,6 +717,128 @@ mod tests {
             models.iter().any(|model| model.id == default_id),
             "default local model `{default_id}` is missing from the catalog"
         );
+    }
+
+    /// The frontend model registry is the single source for family grouping and display
+    /// metadata. The settings UI can only show models returned by this catalog, so both id
+    /// lists must match exactly: a catalog model missing from the registry would render as an
+    /// unstyled single card with the raw catalog name, and a registry id missing from the
+    /// catalog would never appear. Parsing the TS literal instead of duplicating the list
+    /// keeps the test honest when either side changes; only full `id: '...'` lines are read, so
+    /// commented-out entries are skipped, while unsupported quoting and an id squeezed into a
+    /// one-line object fail loudly.
+    #[test]
+    fn frontend_model_registry_matches_catalog() {
+        fn ts_registry_ids() -> Vec<String> {
+            const SOURCE: &str = include_str!("../../../src/lib/localModelCatalog.ts");
+            let start = SOURCE
+                .find("export const LOCAL_MODEL_CATALOG")
+                .expect("TS model registry export is missing");
+            let assign = start
+                + SOURCE[start..]
+                    .find('=')
+                    .expect("TS model registry initializer is missing");
+            let open = assign
+                + SOURCE[assign..]
+                    .find('[')
+                    .expect("TS model registry array is missing");
+            let body_start = open
+                + SOURCE[open..]
+                    .find('\n')
+                    .expect("TS model registry array must start on its own line");
+
+            let mut ids = Vec::new();
+            let mut in_block_comment = false;
+            let mut closed = false;
+            for line in SOURCE[body_start..].lines() {
+                if line == "]" {
+                    closed = true;
+                    break;
+                }
+                let mut text = line.trim();
+                if in_block_comment {
+                    let Some(end) = text.find("*/") else {
+                        continue;
+                    };
+                    in_block_comment = false;
+                    text = text[end + 2..].trim();
+                }
+                if let Some(comment_start) = text.find("/*") {
+                    match text[comment_start + 2..].find("*/") {
+                        Some(end) => text = text[comment_start + 2 + end + 2..].trim(),
+                        None => {
+                            in_block_comment = true;
+                            text = text[..comment_start].trim();
+                        }
+                    }
+                }
+                if text.is_empty() || text.starts_with("//") {
+                    continue;
+                }
+                if !text.starts_with("id") {
+                    assert!(
+                        !text.contains("id:"),
+                        "TS model registry id must start its own line as `id: '...'`: {text}"
+                    );
+                    continue;
+                }
+                let Some(value) = text.strip_prefix("id: ") else {
+                    panic!("TS model registry id must use the form `id: '...'`: {text}");
+                };
+                let Some(value) = value.strip_prefix('\'') else {
+                    panic!("TS model registry id must use single quotes: {text}");
+                };
+                let Some(end) = value.find('\'') else {
+                    panic!("TS model registry id is not closed: {text}");
+                };
+                let after = value[end + 1..].trim();
+                let after = after.strip_prefix(',').map_or(after, str::trim);
+                assert!(
+                    after.is_empty() || after.starts_with("//"),
+                    "TS model registry id is followed by unexpected text: {text}"
+                );
+                ids.push(value[..end].to_string());
+            }
+            assert!(
+                closed,
+                "TS model registry array must close on a line holding only `]`"
+            );
+            ids
+        }
+
+        let catalog_models = get_available_models();
+        let catalog_ids: Vec<&str> = catalog_models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect();
+        let registry_ids = ts_registry_ids();
+
+        assert_eq!(
+            registry_ids.len(),
+            catalog_ids.len(),
+            "frontend registry must list every catalog model exactly once"
+        );
+        let unique: std::collections::HashSet<&str> =
+            registry_ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            unique.len(),
+            registry_ids.len(),
+            "frontend registry contains duplicate model ids"
+        );
+
+        let catalog: std::collections::HashSet<&str> = catalog_ids.iter().copied().collect();
+        for id in &catalog_ids {
+            assert!(
+                unique.contains(id),
+                "catalog model `{id}` is missing from src/lib/localModelCatalog.ts"
+            );
+        }
+        for id in &registry_ids {
+            assert!(
+                catalog.contains(id.as_str()),
+                "frontend registry model `{id}` is missing from the Rust catalog"
+            );
+        }
     }
 
     /// Frontend source selector uses models[0].sources. All models must provide the same sources.

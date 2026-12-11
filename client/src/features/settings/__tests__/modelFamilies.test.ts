@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { LOCALES, tForLocale } from '@/i18n'
+import { LOCAL_MODEL_CATALOG } from '@/lib/localModelCatalog'
 import type { FilterableModel } from '../modelFilter'
 import {
   buildModelFamilyGroups,
@@ -319,5 +321,38 @@ describe('variant labels and new model metadata', () => {
     expect(isModelRecommendedForLanguage('nemotron-asr-streaming-0.6b-gguf', 'ru')).toBe(false)
     expect(isModelRecommendedForLanguage('parakeet-unified-en-0.6b-gguf', 'en')).toBe(true)
     expect(isModelRecommendedForLanguage('parakeet-ultra-gguf', 'de')).toBe(true)
+  })
+})
+
+describe('local model registry', () => {
+  it('keeps ids unique and marks exactly one default for every multi-variant family', () => {
+    const families = new Map<string, { variants: number; defaults: number }>()
+    const ids = new Set<string>()
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      expect(ids.has(entry.id), `duplicate model id: ${entry.id}`).toBe(false)
+      ids.add(entry.id)
+      const family = families.get(entry.family.id) ?? { variants: 0, defaults: 0 }
+      family.variants += 1
+      if (entry.defaultVariant) family.defaults += 1
+      families.set(entry.family.id, family)
+    }
+    for (const [id, family] of families) {
+      expect(family.defaults, `family ${id} marks more than one default variant`).toBeLessThanOrEqual(1)
+      if (family.variants > 1) {
+        expect(family.defaults, `family ${id} must mark exactly one default variant`).toBe(1)
+      }
+    }
+  })
+
+  it('gives every model a distinct localized name in each locale', () => {
+    for (const locale of LOCALES) {
+      const owners = new Map<string, string>()
+      for (const entry of LOCAL_MODEL_CATALOG) {
+        const name = tForLocale(entry.display.name, locale)
+        const owner = owners.get(name)
+        expect(owner, `${entry.id} and ${owner} share the ${locale} name "${name}"`).toBeUndefined()
+        owners.set(name, entry.id)
+      }
+    }
   })
 })
