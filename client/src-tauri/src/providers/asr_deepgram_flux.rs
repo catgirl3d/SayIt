@@ -6,6 +6,7 @@ use super::asr_deepgram_live::{self, EventEmitter, WsSink, WsStream};
 use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrWarningCode, TestResult};
+use crate::error_protocol::ErrorCode;
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use std::sync::Arc;
@@ -806,7 +807,7 @@ fn missing_api_key_error() -> String {
     diag::fail_code(
         SCOPE,
         "credentials",
-        "provider_bad_key",
+        ErrorCode::ProviderBadKey,
         super::connection::missing_key_message("Deepgram Flux ASR"),
     )
 }

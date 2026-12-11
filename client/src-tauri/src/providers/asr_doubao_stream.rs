@@ -5,6 +5,7 @@ use super::diag;
 use super::doubao_auth::{self, DoubaoAuth};
 use super::doubao_protocol;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use futures_util::{SinkExt, StreamExt};
 use std::time::Instant;
 use tokio_tungstenite::tungstenite;
@@ -120,7 +121,7 @@ pub async fn transcribe(
         return Err(diag::fail_code(
             SCOPE,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             format!("Doubao ASR is missing {}; complete it in Settings", missing),
         ));
     }

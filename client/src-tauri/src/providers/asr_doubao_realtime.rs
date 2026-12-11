@@ -18,6 +18,7 @@ use super::diag;
 use super::doubao_auth::{self, DoubaoAuth};
 use super::doubao_protocol;
 use super::types::AsrProviderConfig;
+use crate::error_protocol::ErrorCode;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
@@ -208,7 +209,7 @@ pub async fn doubao_stream_open(
         return Err(diag::fail_code(
             "doubao/realtime",
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             format!("Doubao ASR is missing {}; complete it in Settings", missing),
         ));
     }

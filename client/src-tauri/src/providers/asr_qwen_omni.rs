@@ -5,6 +5,7 @@
 use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use base64::Engine;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use std::time::{Duration, Instant};
@@ -176,7 +177,7 @@ fn attempt_failure(
     retryable: bool,
 ) -> AttemptError {
     let error = if rate_limited {
-        diag::fail_code(SCOPE, stage, "provider_rate_limit", detail)
+        diag::fail_code(SCOPE, stage, ErrorCode::ProviderRateLimit, detail)
     } else {
         diag::fail(SCOPE, stage, detail)
     };

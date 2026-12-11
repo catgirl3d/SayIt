@@ -6,6 +6,7 @@ use super::line_stream::LineStep;
 use super::prompt::{DEFAULT_SYSTEM_PROMPT, wrap_user_text};
 use super::reasoning::strip_thinking;
 use super::types::{AiProviderConfig, AiResult, TestResult, TextContext};
+use crate::error_protocol::ErrorCode;
 use std::time::Instant;
 
 const SCOPE: &str = "ai/ollama";
@@ -113,7 +114,7 @@ pub async fn polish(
         return Err(diag::fail_code(
             SCOPE,
             "empty_completion",
-            "empty_completion",
+            ErrorCode::EmptyCompletion,
             "AI returned no usable completion text".to_string(),
         ));
     }
@@ -249,7 +250,7 @@ pub async fn polish_stream(
         return Err(diag::fail_code(
             SCOPE,
             "empty_completion",
-            "empty_completion",
+            ErrorCode::EmptyCompletion,
             "AI returned no usable completion text".to_string(),
         ));
     }

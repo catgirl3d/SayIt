@@ -31,6 +31,7 @@ use super::pcm_stream;
 use super::types::{
     AsrProviderConfig, AsrResult, AsrWarningCode, CloudTranscribeResult, TestResult,
 };
+use crate::error_protocol::ErrorCode;
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use std::sync::Arc;
@@ -448,7 +449,7 @@ fn missing_key_error() -> String {
     diag::fail_code(
         SCOPE,
         "credentials",
-        "provider_bad_key",
+        ErrorCode::ProviderBadKey,
         super::connection::missing_key_message("Deepgram ASR"),
     )
 }
@@ -504,7 +505,7 @@ fn keyterm_retry_failed() -> String {
     diag::fail_code(
         SCOPE,
         "keyterm_retry",
-        "deepgram_keyterm_retry_failed",
+        ErrorCode::DeepgramKeytermRetryFailed,
         "Deepgram retry without keyterms failed after an explicit keyterm limit rejection"
             .to_string(),
     )
@@ -614,7 +615,7 @@ async fn send_batch(
             );
             let detail = "Deepgram batch request failed".to_string();
             if timed_out {
-                diag::fail_code(SCOPE, "http_send", "provider_timeout", detail)
+                diag::fail_code(SCOPE, "http_send", ErrorCode::ProviderTimeout, detail)
             } else {
                 diag::fail(SCOPE, "http_send", detail)
             }
@@ -623,11 +624,11 @@ async fn send_batch(
 
 fn batch_http_error(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> String {
     let code = match status.as_u16() {
-        401 => "provider_bad_key",
-        403 => "provider_forbidden",
-        404 => "provider_no_model",
-        429 => "provider_rate_limit",
-        _ => "connect_failed",
+        401 => ErrorCode::ProviderBadKey,
+        403 => ErrorCode::ProviderForbidden,
+        404 => ErrorCode::ProviderNoModel,
+        429 => ErrorCode::ProviderRateLimit,
+        _ => ErrorCode::ConnectFailed,
     };
     diag::fail_code(
         SCOPE,
@@ -683,7 +684,7 @@ async fn parse_batch_response(
         );
         let detail = "Failed to read Deepgram batch response".to_string();
         if timed_out {
-            diag::fail_code(SCOPE, "http_body", "provider_timeout", detail)
+            diag::fail_code(SCOPE, "http_body", ErrorCode::ProviderTimeout, detail)
         } else {
             diag::fail(SCOPE, "http_body", detail)
         }

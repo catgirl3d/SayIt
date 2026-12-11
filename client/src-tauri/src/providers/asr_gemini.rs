@@ -1,5 +1,6 @@
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use std::time::{Duration, Instant};
 
 const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -258,7 +259,7 @@ async fn transcribe_batch(
         return Err(diag::fail_code(
             SCOPE,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             super::connection::missing_key_message("Gemini transcription"),
         ));
     }

@@ -8,20 +8,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
 
-use crate::error_protocol;
+use crate::error_protocol::{self, ErrorCode};
 
-fn download_error(code: &str, detail: impl AsRef<str>) -> String {
+fn download_error(code: ErrorCode, detail: impl AsRef<str>) -> String {
     error_protocol::encode(code, detail)
 }
 
 fn download_io_error(context: &str, error: std::io::Error) -> String {
     let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
-        "download_permission"
+        ErrorCode::DownloadPermission
     } else if matches!(error.raw_os_error(), Some(28 | 112)) {
         // ENOSPC on Unix and ERROR_DISK_FULL on Windows.
-        "download_no_space"
+        ErrorCode::DownloadNoSpace
     } else {
-        "download_failed"
+        ErrorCode::DownloadFailed
     };
     download_error(code, format!("{}: {}", context, error))
 }
@@ -60,7 +60,7 @@ pub fn acquire_model_path(path: &Path) -> Result<ModelPathLease, String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if activity.storage_mutating || !activity.model_paths.insert(key.clone()) {
         return Err(download_error(
-            "download_busy",
+            ErrorCode::DownloadBusy,
             "The model is already being downloaded or the model directory is being changed",
         ));
     }
@@ -85,7 +85,7 @@ pub fn acquire_model_storage() -> Result<ModelStorageLease, String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if activity.storage_mutating || !activity.model_paths.is_empty() {
         return Err(download_error(
-            "download_busy",
+            ErrorCode::DownloadBusy,
             "Wait for active model downloads to finish before changing the model directory",
         ));
     }
@@ -95,7 +95,7 @@ pub fn acquire_model_storage() -> Result<ModelStorageLease, String> {
 
 /// 精确判断错误是否为 checksum 不匹配（Fail-Closed 设计）
 fn is_checksum_error(err_msg: &str) -> bool {
-    err_msg.starts_with("sayit_error:download_checksum:")
+    error_protocol::has_code(err_msg, ErrorCode::DownloadChecksum)
 }
 
 /// 统一安全删除文件（文件不存在视为成功，其他 I/O 或权限错误显式返回）
@@ -134,7 +134,7 @@ fn verify_file_sha256(file_path: &Path, expected_sha256: &str) -> Result<(), Str
 
     if actual_hash != expected_lower {
         return Err(download_error(
-            "download_checksum",
+            ErrorCode::DownloadChecksum,
             format!(
                 "SHA-256 verification failed: expected {}, got {}",
                 expected_lower, actual_hash
@@ -286,7 +286,7 @@ fn build_http_client() -> Result<reqwest::Client, String> {
         .build()
         .map_err(|e| {
             download_error(
-                "download_network",
+                ErrorCode::DownloadNetwork,
                 format!("Failed to create HTTP client: {}", e),
             )
         })
@@ -373,7 +373,7 @@ async fn probe_url(client: &reqwest::Client, url: &str) -> RemoteProbe {
 fn resolve_download_size(expected_size: u64, remote_size: u64) -> Result<u64, String> {
     if expected_size > 0 && remote_size > 0 && expected_size != remote_size {
         return Err(download_error(
-            "download_source_mismatch",
+            ErrorCode::DownloadSourceMismatch,
             format!(
                 "Catalog size is {}, but the server reports {} bytes",
                 expected_size, remote_size
@@ -398,11 +398,11 @@ fn validate_range_response_parts(
 ) -> Result<(), String> {
     if status != 206 {
         let code = if status == 412 {
-            "download_source_changed"
+            ErrorCode::DownloadSourceChanged
         } else if status == 429 || status >= 500 {
-            "download_network"
+            ErrorCode::DownloadNetwork
         } else {
-            "download_range_invalid"
+            ErrorCode::DownloadRangeInvalid
         };
         return Err(download_error(
             code,
@@ -412,20 +412,20 @@ fn validate_range_response_parts(
 
     let header = content_range_str.ok_or_else(|| {
         download_error(
-            "download_range_invalid",
+            ErrorCode::DownloadRangeInvalid,
             "Missing Content-Range header in 206 response",
         )
     })?;
     let (start, end, total) = parse_content_range_header(header).ok_or_else(|| {
         download_error(
-            "download_range_invalid",
+            ErrorCode::DownloadRangeInvalid,
             format!("Invalid Content-Range: {}", header),
         )
     })?;
 
     if start != expected_start || end != expected_end {
         return Err(download_error(
-            "download_range_invalid",
+            ErrorCode::DownloadRangeInvalid,
             format!(
                 "Content-Range mismatch: expected bytes {}-{}, got bytes {}-{}",
                 expected_start, expected_end, start, end
@@ -434,7 +434,7 @@ fn validate_range_response_parts(
     }
     if total != expected_total {
         return Err(download_error(
-            "download_source_changed",
+            ErrorCode::DownloadSourceChanged,
             format!(
                 "Remote size changed during download: expected {}, got {}",
                 expected_total, total
@@ -446,7 +446,7 @@ fn validate_range_response_parts(
     if let Some(content_len) = content_length {
         if content_len != expected_len {
             return Err(download_error(
-                "download_range_invalid",
+                ErrorCode::DownloadRangeInvalid,
                 format!(
                     "Content-Length mismatch: expected {}, got {}",
                     expected_len, content_len
@@ -486,7 +486,7 @@ fn validate_chunk_response(
     ) {
         if actual.trim() != expected {
             return Err(download_error(
-                "download_source_changed",
+                ErrorCode::DownloadSourceChanged,
                 format!("Remote ETag changed from {} to {}", expected, actual.trim()),
             ));
         }
@@ -547,7 +547,7 @@ async fn download_chunk(
             Err(error) => {
                 if attempt == max_attempts {
                     return Err(download_error(
-                        "download_network",
+                        ErrorCode::DownloadNetwork,
                         format!(
                             "Chunk {} failed after {} attempts: {}",
                             chunk.index, max_attempts, error
@@ -566,7 +566,9 @@ async fn download_chunk(
             total_file_size,
             expected_etag.as_deref(),
         ) {
-            if !error.starts_with("sayit_error:download_network:") || attempt == max_attempts {
+            if !error_protocol::has_code(&error, ErrorCode::DownloadNetwork)
+                || attempt == max_attempts
+            {
                 return Err(error);
             }
             tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
@@ -587,7 +589,7 @@ async fn download_chunk(
                     let len = bytes.len() as u64;
                     if downloaded_in_chunk + len > chunk_total {
                         return Err(download_error(
-                            "download_range_invalid",
+                            ErrorCode::DownloadRangeInvalid,
                             format!("Chunk {} exceeded its requested range", chunk.index),
                         ));
                     }
@@ -621,7 +623,7 @@ async fn download_chunk(
     }
 
     Err(download_error(
-        "download_network",
+        ErrorCode::DownloadNetwork,
         format!(
             "Chunk {} incomplete: received {}/{} bytes",
             chunk.index, downloaded_in_chunk, chunk_total
@@ -691,7 +693,7 @@ fn parallel_chunk_path(temp_path: &Path, index: usize) -> PathBuf {
 fn persist_parallel_state(path: &Path, state: &ParallelDownloadState) -> Result<(), String> {
     let bytes = serde_json::to_vec(state).map_err(|error| {
         download_error(
-            "download_failed",
+            ErrorCode::DownloadFailed,
             format!("Failed to serialize download state: {}", error),
         )
     })?;
@@ -832,7 +834,7 @@ fn prepare_assembly_file(
         .len();
     if actual_len < expected_len {
         return Err(download_error(
-            "download_parallel_verify_failed",
+            ErrorCode::DownloadParallelVerifyFailed,
             format!(
                 "Assembly file is shorter than its persisted state: {}/{} bytes",
                 actual_len, expected_len
@@ -936,8 +938,8 @@ async fn download_file_parallel(
         // 必须先释放其他 worker 持有的文件句柄，再决定是否清理临时文件。
         drop(futures);
         if let Some(error) = worker_error {
-            if error.starts_with("sayit_error:download_range_invalid:")
-                || error.starts_with("sayit_error:download_source_changed:")
+            if error_protocol::has_code(&error, ErrorCode::DownloadRangeInvalid)
+                || error_protocol::has_code(&error, ErrorCode::DownloadSourceChanged)
             {
                 cleanup_parallel_artifacts(temp_path, &state_path, &chunks)?;
             }
@@ -949,7 +951,7 @@ async fn download_file_parallel(
             let actual = chunk_file_len(&path, chunk.len())?;
             if actual != chunk.len() {
                 return Err(download_error(
-                    "download_parallel_verify_failed",
+                    ErrorCode::DownloadParallelVerifyFailed,
                     format!(
                         "Chunk {} is incomplete after workers finished: {}/{} bytes",
                         chunk.index,
@@ -985,7 +987,7 @@ async fn download_file_parallel(
         let actual = chunk_file_len(&chunk_path, chunk.len())?;
         if actual != chunk.len() {
             return Err(download_error(
-                "download_parallel_verify_failed",
+                ErrorCode::DownloadParallelVerifyFailed,
                 format!("Chunk {} disappeared before assembly", chunk.index),
             ));
         }
@@ -995,7 +997,7 @@ async fn download_file_parallel(
             .map_err(|error| download_io_error("Failed to assemble chunk", error))?;
         if copied != chunk.len() {
             return Err(download_error(
-                "download_parallel_verify_failed",
+                ErrorCode::DownloadParallelVerifyFailed,
                 format!(
                     "Chunk {} changed during assembly: copied {}/{} bytes",
                     chunk.index,
@@ -1022,7 +1024,7 @@ async fn download_file_parallel(
     if assembled_size != total_size {
         cleanup_parallel_artifacts(temp_path, &state_path, &chunks)?;
         return Err(download_error(
-            "download_parallel_verify_failed",
+            ErrorCode::DownloadParallelVerifyFailed,
             format!("Assembled file has size {}/{}", assembled_size, total_size),
         ));
     }
@@ -1069,9 +1071,9 @@ async fn download_file_parallel(
 /// 并发失败后只有协议不兼容或最终对账失败适合改走单流；
 /// 普通网络中断保留分片，让用户重试时从已有进度继续。
 fn should_fallback_to_single_stream(err_msg: &str) -> bool {
-    err_msg.starts_with("sayit_error:download_range_invalid:")
-        || err_msg.starts_with("sayit_error:download_source_changed:")
-        || err_msg.starts_with("sayit_error:download_parallel_verify_failed:")
+    error_protocol::has_code(err_msg, ErrorCode::DownloadRangeInvalid)
+        || error_protocol::has_code(err_msg, ErrorCode::DownloadSourceChanged)
+        || error_protocol::has_code(err_msg, ErrorCode::DownloadParallelVerifyFailed)
         || is_checksum_error(err_msg)
 }
 
@@ -1141,13 +1143,13 @@ async fn send_full_response(
 ) -> Result<reqwest::Response, String> {
     let response = full_request(client, url).send().await.map_err(|error| {
         download_error(
-            "download_network",
+            ErrorCode::DownloadNetwork,
             format!("Full download request failed: {}", error),
         )
     })?;
     if response.status().as_u16() != 200 {
         return Err(download_error(
-            "download_network",
+            ErrorCode::DownloadNetwork,
             format!("Full download failed with HTTP {}", response.status()),
         ));
     }
@@ -1227,7 +1229,7 @@ async fn download_file_single_stream(
             .await
             .map_err(|error| {
                 download_error(
-                    "download_network",
+                    ErrorCode::DownloadNetwork,
                     format!("Resume request failed: {}", error),
                 )
             })?;
@@ -1269,7 +1271,7 @@ async fn download_file_single_stream(
                 if let Some(remote_total) = remote_total {
                     if total_size > 0 && remote_total != total_size {
                         return Err(download_error(
-                            "download_source_mismatch",
+                            ErrorCode::DownloadSourceMismatch,
                             format!(
                                 "Catalog size is {}, but the server reports {} bytes",
                                 total_size, remote_total
@@ -1317,7 +1319,7 @@ async fn download_file_single_stream(
             }
             status => {
                 return Err(download_error(
-                    "download_network",
+                    ErrorCode::DownloadNetwork,
                     format!("Resume request failed with HTTP {}", status),
                 ));
             }
@@ -1340,7 +1342,7 @@ async fn download_file_single_stream(
     let content_len = response.content_length().unwrap_or(0);
     if !is_resume && total_size > 0 && content_len > 0 && content_len != total_size {
         return Err(download_error(
-            "download_source_mismatch",
+            ErrorCode::DownloadSourceMismatch,
             format!(
                 "Catalog size is {}, but the full response contains {} bytes",
                 total_size, content_len
@@ -1374,13 +1376,13 @@ async fn download_file_single_stream(
     while let Some(item) = stream.next().await {
         let bytes = item.map_err(|error| {
             download_error(
-                "download_network",
+                ErrorCode::DownloadNetwork,
                 format!("Download interrupted: {}", error),
             )
         })?;
         if final_total > 0 && downloaded + bytes.len() as u64 > final_total {
             return Err(download_error(
-                "download_source_mismatch",
+                ErrorCode::DownloadSourceMismatch,
                 format!("Server sent more than the expected {} bytes", final_total),
             ));
         }
@@ -1408,7 +1410,7 @@ async fn download_file_single_stream(
 
     if final_total > 0 && downloaded != final_total {
         let error = download_error(
-            "download_failed",
+            ErrorCode::DownloadFailed,
             format!(
                 "Single-stream download incomplete for {}: received {}/{} bytes",
                 file_name, downloaded, final_total

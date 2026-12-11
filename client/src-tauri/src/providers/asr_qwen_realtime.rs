@@ -12,6 +12,7 @@ use super::{
     diag,
     types::{AsrProviderConfig, AsrResult, TestResult},
 };
+use crate::error_protocol::ErrorCode;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
@@ -159,7 +160,7 @@ async fn open_socket(api_key: &str, workspace: &str) -> Result<WsStream, String>
             diag::fail_code(
                 "qwen/realtime",
                 "authorization_header",
-                "provider_bad_key",
+                ErrorCode::ProviderBadKey,
                 format!("Invalid Authorization header: {}", e),
             )
         })?,

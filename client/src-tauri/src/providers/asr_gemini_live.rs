@@ -2,6 +2,7 @@ use super::asr_gemini::{SCOPE, TEST_SCOPE, normalize_hotwords, resolve_language}
 use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, TestResult};
+use crate::error_protocol::ErrorCode;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
@@ -1007,8 +1008,9 @@ async fn stream_open_core(
 ) -> Result<(), String> {
     validate_live_sample_rate(sample_rate)
         .map_err(|message| diag::fail(SCOPE, "sample_rate", message))?;
-    validate_live_api_key(&config.api_key)
-        .map_err(|message| diag::fail_code(SCOPE, "credentials", "provider_bad_key", message))?;
+    validate_live_api_key(&config.api_key).map_err(|message| {
+        diag::fail_code(SCOPE, "credentials", ErrorCode::ProviderBadKey, message)
+    })?;
 
     let _lifecycle = LIVE_LIFECYCLE.lock().await;
     retire_live_session().await?;

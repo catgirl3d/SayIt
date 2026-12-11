@@ -6,6 +6,7 @@ use super::line_stream::LineStep;
 use super::prompt::{DEFAULT_SYSTEM_PROMPT, wrap_user_text};
 use super::reasoning::strip_thinking;
 use super::types::{AiProviderConfig, AiResult, RemoteModelInfo, TestResult, TextContext};
+use crate::error_protocol::ErrorCode;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -511,7 +512,7 @@ pub async fn polish(
         return Err(diag::fail_code(
             SCOPE,
             "empty_completion",
-            "empty_completion",
+            ErrorCode::EmptyCompletion,
             "AI returned no usable completion text".to_string(),
         ));
     }
@@ -633,7 +634,7 @@ pub async fn polish_stream(
         return Err(diag::fail_code(
             SCOPE,
             "empty_completion",
-            "empty_completion",
+            ErrorCode::EmptyCompletion,
             "AI returned no usable completion text".to_string(),
         ));
     }
@@ -720,7 +721,7 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
                     message: diag::fail_code(
                         "ai/openai-compat-test",
                         "truncated_reply",
-                        "truncated_completion",
+                        ErrorCode::TruncatedCompletion,
                         "Connection works, but the model was cut off by the output token limit before finishing its answer".to_string(),
                     ),
                     elapsed_ms,
@@ -733,7 +734,7 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
                     message: diag::fail_code(
                         "ai/openai-compat-test",
                         "empty_reply",
-                        "empty_completion",
+                        ErrorCode::EmptyCompletion,
                         "Connection works, but the model returned no visible answer".to_string(),
                     ),
                     elapsed_ms,
@@ -827,7 +828,7 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
             diag::fail_code(
                 SCOPE,
                 "list_http_status",
-                "provider_model_list_unavailable",
+                ErrorCode::ProviderModelListUnavailable,
                 message,
             )
         } else {

@@ -28,6 +28,7 @@
 use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{Sink, SinkExt, StreamExt};
 use std::sync::Arc;
@@ -249,7 +250,7 @@ async fn start_task(
         return Err(diag::fail_code(
             SCOPE,
             "credentials",
-            "provider_bad_key",
+            ErrorCode::ProviderBadKey,
             super::connection::missing_key_message("Qwen ASR"),
         ));
     }
@@ -268,7 +269,7 @@ async fn start_task(
             diag::fail_code(
                 SCOPE,
                 "authorization_header",
-                "provider_bad_key",
+                ErrorCode::ProviderBadKey,
                 format!("Invalid Authorization header: {}", e),
             )
         })?,

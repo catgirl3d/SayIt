@@ -6,7 +6,7 @@ use super::{
     asr_elevenlabs, asr_gemini, asr_gemini_live, asr_groq, asr_mimo, asr_openai_compat,
     asr_openrouter, asr_qwen, asr_qwen_audio_stream, asr_qwen_omni, asr_qwen_realtime, asr_soniox,
 };
-use crate::error_protocol;
+use crate::error_protocol::{self, ErrorCode};
 use tauri::Emitter;
 
 /// Providers that speak the OpenAI chat/completions protocol and reuse the shared implementation.
@@ -28,7 +28,7 @@ fn is_openai_compat_provider(provider: &str) -> bool {
 
 fn deepgram_flux_batch_error() -> String {
     error_protocol::encode(
-        "connect_failed",
+        ErrorCode::ConnectFailed,
         "Deepgram Flux is streaming-only and cannot transcribe completed audio",
     )
 }
@@ -109,7 +109,7 @@ pub async fn cloud_polish(
             }
         }
         other => Err(error_protocol::encode(
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!("Unknown AI provider: {}", other),
         )),
     }
@@ -124,7 +124,7 @@ pub async fn test_ai_connection(config: AiProviderConfig) -> Result<TestResult, 
         }
         "ollama" => Ok(ai_ollama::test_connection(&config).await),
         other => Err(error_protocol::encode(
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!("Unknown AI provider: {}", other),
         )),
     }
@@ -147,7 +147,7 @@ pub async fn list_remote_models(config: AiProviderConfig) -> Result<ModelListRes
             .map(models_without_metadata),
         other => {
             return Err(error_protocol::encode(
-                "connect_failed",
+                ErrorCode::ConnectFailed,
                 format!("Unknown AI provider: {}", other),
             ));
         }
@@ -179,7 +179,7 @@ pub async fn cloud_transcribe(
         }
         if request.asr_config.provider != "deepgram" {
             return Err(error_protocol::encode(
-                "connect_failed",
+                ErrorCode::ConnectFailed,
                 format!(
                     "ASR provider {} does not support leading context",
                     request.asr_config.provider
@@ -279,7 +279,7 @@ pub(crate) async fn dispatch_cloud_transcribe(
                 .await
         }
         other => Err(error_protocol::encode(
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!("ASR provider \"{}\" is not implemented", other),
         )),
     };
@@ -308,7 +308,7 @@ pub async fn test_asr_connection(config: AsrProviderConfig) -> Result<TestResult
         "deepgram" => Ok(asr_deepgram::test_connection(&config).await),
         "deepgram_flux" => Ok(asr_deepgram_flux::test_connection(&config).await),
         other => Err(error_protocol::encode(
-            "connect_failed",
+            ErrorCode::ConnectFailed,
             format!("ASR provider \"{}\" is not implemented", other),
         )),
     }
