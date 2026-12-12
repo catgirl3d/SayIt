@@ -16,6 +16,26 @@ const SCOPE: &str = "doubao/flash";
 // WAV 封装（火山引擎需要 WAV/MP3/OGG 格式）。公共实现在 wav.rs。
 use super::wav::pcm_to_wav;
 
+/// Builds the failure for a non-success `X-Api-Status-Code`. It takes the header values instead
+/// of the HTTP response so the status table can be tested without a server; the message text is
+/// unchanged and only the code comes from [`doubao_auth::status_error_code`]. The message carries
+/// a plain-language explanation of the status because it is shown to the user as the "reason"
+/// in history.
+fn api_status_failure(status_code: &str, api_message: &str, http_summary: &str) -> String {
+    let hint = doubao_auth::explain_status_code(status_code)
+        .map(|t| format!("（{}）", t))
+        .unwrap_or_default();
+    diag::fail_code(
+        SCOPE,
+        "api_status",
+        doubao_auth::status_error_code(status_code).unwrap_or(ErrorCode::ConnectFailed),
+        format!(
+            "Doubao ASR error {}{}: {} [{}]",
+            status_code, hint, api_message, http_summary
+        ),
+    )
+}
+
 /// 调用豆包极速版 ASR
 pub async fn transcribe(
     audio_pcm_b64: &str,
@@ -28,9 +48,10 @@ pub async fn transcribe(
     let pcm_data =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64).map_err(
             |e| {
-                diag::fail(
+                diag::fail_code(
                     SCOPE,
                     "decode_b64",
+                    ErrorCode::ConnectFailed,
                     format!("Failed to decode base64 audio: {}", e),
                 )
             },
@@ -165,34 +186,29 @@ pub async fn transcribe(
 
     let (body_text, data) = super::connection::read_json_body(resp, SCOPE, &http_summary).await?;
 
-    // 检查 API 状态码。
-    // 之前的写法是 `status_code != "20000000" && !status_code.is_empty()` —— 状态头缺失时
-    // 整个检查被跳过，一个没有 result 的响应就这样一路走到「文本为空」，对外表现成
-    // 「未检测到有效声音」。现在头缺失就记一条，后面靠 result 是否存在来判定成败。
+    // Check the API status code.
+    // The old form was `status_code != "20000000" && !status_code.is_empty()`: when the status
+    // header was missing, the whole check was skipped and a response with no result went all the
+    // way to "empty text", which the user saw as "no valid speech detected". Now a missing header
+    // gets its own log line, and the outcome is decided by whether result is present.
     if !status_code.is_empty() && status_code != "20000000" {
-        // 附上人话解释：这条消息会经历史记录的「原因」直接给用户看
-        let hint = doubao_auth::explain_status_code(&status_code)
-            .map(|t| format!("（{}）", t))
-            .unwrap_or_default();
-        return Err(diag::fail(
-            SCOPE,
-            "api_status",
-            format!(
-                "Doubao ASR error {}{}: {} [{}]",
-                status_code, hint, api_message, http_summary
-            ),
+        return Err(api_status_failure(
+            &status_code,
+            &api_message,
+            &http_summary,
         ));
     }
     if status_code.is_empty() {
         diag::log(SCOPE, "missing_status_header", &http_summary);
     }
 
-    // 提取识别文本。result 整个不存在 = 这不是一个正常的成功响应，
-    // 不能静默当成「没识别出内容」。
+    // Extract the recognized text. A missing result object means this is not a normal success
+    // response; it must not silently pass as "nothing was recognized".
     let Some(result) = data.get("result") else {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "no_result_field",
+            ErrorCode::ConnectFailed,
             format!(
                 "Doubao response contained no recognition result [{} status={}] {}",
                 http_summary,
@@ -336,5 +352,47 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             elapsed_ms,
             detail: String::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope(message: &str) -> (String, String) {
+        let (code, detail) = crate::error_protocol::decode(message)
+            .unwrap_or_else(|| panic!("not an envelope: {}", message));
+        (code.to_string(), detail.to_string())
+    }
+
+    /// A rejected resource used to be reported as a rate limit because its hint contains the
+    /// word "quota"; the status table now decides, and 45000030 is forbidden.
+    #[test]
+    fn forbidden_status_is_not_reported_as_a_rate_limit() {
+        let failure = api_status_failure(
+            "45000030",
+            "requested resource not granted",
+            "http=200 x-tt-logid=20261213401",
+        );
+        assert_eq!(envelope(&failure).0, "provider_forbidden", "{failure}");
+    }
+
+    /// An unsupported audio format is a request problem, not a rate limit.
+    #[test]
+    fn unsupported_audio_status_is_invalid_audio() {
+        let failure = api_status_failure("45000151", "unsupported audio format", "http=200");
+        assert_eq!(envelope(&failure).0, "provider_invalid_audio", "{failure}");
+    }
+
+    /// The server-busy code has no dedicated category, so it stays connect_failed, and its hint
+    /// text is unchanged.
+    #[test]
+    fn overloaded_status_stays_connect_failed_with_its_hint() {
+        let failure = api_status_failure("55000031", "server busy", "http=200");
+        assert_eq!(envelope(&failure).0, "connect_failed", "{failure}");
+        assert!(
+            failure.contains("Volcengine is overloaded; try again later"),
+            "{failure}"
+        );
     }
 }

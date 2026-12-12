@@ -47,9 +47,10 @@ async fn connect(
             builder = builder.header(name, value);
         }
         let request = builder.body(()).map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 scope,
                 "build_request",
+                ErrorCode::ConnectFailed,
                 format!("Failed to build request: {}", e),
             )
         })?;
@@ -101,12 +102,34 @@ fn final_connect_failure(scope: &str, attempts: &[tungstenite::Error]) -> String
             error,
             format!("WebSocket connection failed: {}", error),
         ),
-        None => diag::fail(
+        None => diag::fail_code(
             scope,
             "connect",
+            ErrorCode::ConnectFailed,
             String::from("WebSocket connection failed: Unknown error"),
         ),
     }
+}
+
+/// Builds the failure for an error frame. The stage and the prefix ("Server error" or
+/// "Recognition error") keep the previous message text; only the code changes, and it comes from
+/// [`doubao_auth::response_error_code`].
+fn server_error_failure(
+    stage: &str,
+    prefix: &str,
+    resp: &doubao_protocol::ServerResponse,
+) -> String {
+    diag::fail_code(
+        SCOPE,
+        stage,
+        doubao_auth::response_error_code(resp),
+        format!(
+            "{}: {}{}",
+            prefix,
+            resp.payload,
+            doubao_auth::explain_payload(&resp.payload)
+        ),
+    )
 }
 
 pub async fn transcribe(
@@ -118,9 +141,10 @@ pub async fn transcribe(
     let pcm_data =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64).map_err(
             |e| {
-                diag::fail(
+                diag::fail_code(
                     SCOPE,
                     "decode_b64",
+                    ErrorCode::ConnectFailed,
                     format!("Failed to decode base64 audio: {}", e),
                 )
             },
@@ -195,35 +219,34 @@ pub async fn transcribe(
     ws.send(tungstenite::Message::Binary(request_frame.into()))
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "send_request",
+                diag::websocket_code(&e),
                 format!("Failed to send request: {}", e),
             )
         })?;
 
-    // 等待服务端确认
+    // Wait for the server acknowledgement.
     if let Some(msg) = ws.next().await {
         let msg = msg.map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "recv_ack",
+                diag::websocket_code(&e),
                 format!("Failed to receive acknowledgement: {}", e),
             )
         })?;
         if let tungstenite::Message::Binary(data) = msg {
             let resp = doubao_protocol::parse_server_response(&data)
-                .map_err(|e| diag::fail(SCOPE, "parse_ack", e))?;
+                .map_err(|e| diag::fail_code(SCOPE, "parse_ack", ErrorCode::ConnectFailed, e))?;
             if resp.is_error {
-                // 这里的 payload 是服务端的错误说明（额度/资源/鉴权），不是识别文本
-                return Err(diag::fail(
-                    SCOPE,
+                // The payload here is the server's error description (quota/resource/auth), not
+                // recognized text.
+                return Err(server_error_failure(
                     "server_error_on_ack",
-                    format!(
-                        "Server error: {}{}",
-                        resp.payload,
-                        doubao_auth::explain_payload(&resp.payload)
-                    ),
+                    "Server error",
+                    &resp,
                 ));
             }
         }
@@ -234,7 +257,14 @@ pub async fn transcribe(
     let audio_frame = doubao_protocol::build_audio_request(&pcm_data, true);
     ws.send(tungstenite::Message::Binary(audio_frame.into()))
         .await
-        .map_err(|e| diag::fail(SCOPE, "send_audio", format!("Failed to send audio: {}", e)))?;
+        .map_err(|e| {
+            diag::fail_code(
+                SCOPE,
+                "send_audio",
+                diag::websocket_code(&e),
+                format!("Failed to send audio: {}", e),
+            )
+        })?;
 
     // 3. 接收结果（bigmodel_async 双向流式：每包输入对应一包返回，取最终结果）
     let mut final_text = String::new();
@@ -247,21 +277,24 @@ pub async fn transcribe(
     let mut last_payload_desc = String::from("(no result packet received)");
 
     while let Some(msg) = ws.next().await {
-        let msg =
-            msg.map_err(|e| diag::fail(SCOPE, "recv", format!("Failed to receive result: {}", e)))?;
+        let msg = msg.map_err(|e| {
+            diag::fail_code(
+                SCOPE,
+                "recv",
+                diag::websocket_code(&e),
+                format!("Failed to receive result: {}", e),
+            )
+        })?;
         match msg {
             tungstenite::Message::Binary(data) => {
-                let resp = doubao_protocol::parse_server_response(&data)
-                    .map_err(|e| diag::fail(SCOPE, "parse_result", e))?;
+                let resp = doubao_protocol::parse_server_response(&data).map_err(|e| {
+                    diag::fail_code(SCOPE, "parse_result", ErrorCode::ConnectFailed, e)
+                })?;
                 if resp.is_error {
-                    return Err(diag::fail(
-                        SCOPE,
+                    return Err(server_error_failure(
                         "server_error",
-                        format!(
-                            "Recognition error: {}{}",
-                            resp.payload,
-                            doubao_auth::explain_payload(&resp.payload)
-                        ),
+                        "Recognition error",
+                        &resp,
                     ));
                 }
 
@@ -291,11 +324,13 @@ pub async fn transcribe(
                     .unwrap_or_else(|| "No details".to_string());
                 if !saw_last {
                     let _ = ws.close(None).await;
-                    // 服务端主动断开且没给最终结果 —— 额度耗尽、资源未开通、超限都长这样。
-                    // 必须报错，不能假装识别成功却没内容。
-                    return Err(diag::fail(
+                    // The server closed the connection without a final result: an exhausted
+                    // quota, a resource that is not enabled, and an exceeded limit all look like
+                    // this. It must be an error, not a fake success with no text.
+                    return Err(diag::fail_code(
                         SCOPE,
                         "closed_before_result",
+                        ErrorCode::ConnectFailed,
                         format!(
                             "Doubao closed the connection before recognition completed ({})",
                             reason
@@ -314,11 +349,12 @@ pub async fn transcribe(
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
-    // 流结束了却始终没见到最后一包，同样是没跑完的调用
+    // The stream ended without ever seeing the last packet; this call did not complete either.
     if !saw_last {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "stream_ended_without_result",
+            ErrorCode::ConnectFailed,
             format!(
                 "Doubao connection ended without a final result (received_chars={} elapsed={}ms)",
                 final_text.chars().count(),
@@ -415,6 +451,61 @@ mod tests {
         assert_eq!(
             envelope_code(&final_connect_failure(SCOPE, &attempts)),
             "provider_unreachable"
+        );
+    }
+
+    /// Builds a raw error frame: 4 header bytes, the error code, the message size and the
+    /// message, in the layout `parse_server_response` reads.
+    fn error_frame(error_code: u32, message: &str) -> doubao_protocol::ServerResponse {
+        let mut frame = vec![0x11, 0xF0, 0x00, 0x00];
+        frame.extend_from_slice(&error_code.to_be_bytes());
+        frame.extend_from_slice(&(message.len() as u32).to_be_bytes());
+        frame.extend_from_slice(message.as_bytes());
+        doubao_protocol::parse_server_response(&frame).expect("error frame must parse")
+    }
+
+    /// An error frame's own code decides the category. The old text scan saw "quota" in the
+    /// hint and reported an unsupported format as a rate limit.
+    #[test]
+    fn server_error_frame_uses_its_status_code() {
+        let resp = error_frame(
+            45000151,
+            r#"{"code":45000151,"message":"unsupported audio format"}"#,
+        );
+        let failure = server_error_failure("server_error", "Recognition error", &resp);
+        assert_eq!(
+            envelope_code(&failure),
+            "provider_invalid_audio",
+            "{failure}"
+        );
+        let (_, detail) = crate::error_protocol::decode(&failure).expect("envelope");
+        assert!(detail.starts_with("Recognition error: "), "{failure}");
+    }
+
+    /// When the frame carries no usable code, the JSON code in the payload is the fallback.
+    #[test]
+    fn server_error_frame_falls_back_to_the_json_code() {
+        let resp = error_frame(0, r#"{"code":"45000001"}"#);
+        let failure = server_error_failure("server_error_on_ack", "Server error", &resp);
+        assert_eq!(envelope_code(&failure), "provider_bad_request", "{failure}");
+    }
+
+    /// Neither place has a known code: the failure stays connect_failed.
+    #[test]
+    fn unknown_server_error_code_stays_connect_failed() {
+        let resp = error_frame(987654321, r#"{"message":"boom"}"#);
+        let failure = server_error_failure("server_error", "Recognition error", &resp);
+        assert_eq!(envelope_code(&failure), "connect_failed", "{failure}");
+    }
+
+    /// The frame's field is the documented location of the code, so it wins over a different
+    /// code in the JSON payload.
+    #[test]
+    fn frame_error_code_wins_over_the_json_code() {
+        let resp = error_frame(45000151, r#"{"code":"45000001"}"#);
+        assert_eq!(
+            doubao_auth::response_error_code(&resp),
+            ErrorCode::ProviderInvalidAudio
         );
     }
 }

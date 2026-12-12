@@ -16,7 +16,9 @@
 // 这里刻意不保留历史上那个 `if app_id.is_empty() { app_id = api_key }` 的回退：
 // 它既发不出正确的新版请求头，还会把密钥当 uid 塞进请求体。
 
+use super::doubao_protocol;
 use super::types::AsrProviderConfig;
+use crate::error_protocol::ErrorCode;
 
 /// 豆包 Seed-ASR 2.0 流式资源 ID。小时版（包时）与并发版（按量）是两种计费方式，
 /// 同一个账号通常只开通其中之一，所以连接时要依次尝试。
@@ -133,24 +135,61 @@ pub fn explain_status_code(code: &str) -> Option<&'static str> {
     }
 }
 
-/// 从服务端返回的 JSON 里取出状态码并翻成人话，拼成可直接展示的后缀。
-/// 拿不到码就返回空串，调用方直接拼接即可。
+/// Maps a Volcengine status code to the failure category the UI acts on.
+///
+/// Sources: the streaming ASR error-code table (https://www.volcengine.com/docs/6561/1354869)
+/// and the flash error-code table (https://www.volcengine.com/docs/6561/1631584). `45000030` is
+/// the same live measurement that [`explain_status_code`] describes.
+///
+/// Deliberate omissions:
+/// - `45000081` (packet-wait timeout) is **not** a timeout: `provider_timeout` would say the
+///   provider was slow, while here our own sending stalled, and that code would stop the window
+///   retry in file transcription. It stays `connect_failed`, and the hint names the cause.
+/// - `55000031` and the `550xxxxx` family: there is no "provider overloaded" code, so
+///   `connect_failed` keeps the retry available.
+/// - Unknown `45xxxxxx` values get no category: like [`explain_status_code`], which gives them
+///   only a family hint, this table does not guess a specific meaning.
+pub(super) fn status_error_code(code: &str) -> Option<ErrorCode> {
+    match code.trim() {
+        "45000001" => Some(ErrorCode::ProviderBadRequest),
+        "45000002" => Some(ErrorCode::ProviderInvalidAudio),
+        "45000151" => Some(ErrorCode::ProviderInvalidAudio),
+        "45000030" => Some(ErrorCode::ProviderForbidden),
+        _ => None,
+    }
+}
+
+/// Reads the `code` field of a server payload as a string. Volcengine sends it as either a
+/// number or a string, and both forms are accepted.
+fn payload_code(payload: &str) -> Option<String> {
+    let json = serde_json::from_str::<serde_json::Value>(payload).ok()?;
+    json.get("code").map(|v| match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    })
+}
+
+/// Takes the status code from the server's JSON and turns it into plain language, as a suffix
+/// ready for display. Without a code it returns an empty string, so the caller can append the
+/// result directly.
 pub fn explain_payload(payload: &str) -> String {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return String::new();
-    };
-    // code 可能是数字也可能是字符串，两种都取
-    let code = json
-        .get("code")
-        .map(|v| match v {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
-    match explain_status_code(&code) {
+    match payload_code(payload)
+        .as_deref()
+        .and_then(explain_status_code)
+    {
         Some(text) => format!("（{}）", text),
         None => String::new(),
     }
+}
+
+/// Picks the failure category for a server response. The error code field of the frame comes
+/// first: the protocol documents it as the place for the error code. The JSON `code` in the
+/// payload, which [`explain_payload`] reads for the hint, is the fallback. A response with
+/// neither is a failed connection.
+pub(super) fn response_error_code(resp: &doubao_protocol::ServerResponse) -> ErrorCode {
+    status_error_code(&resp.error_code.to_string())
+        .or_else(|| status_error_code(&payload_code(&resp.payload).unwrap_or_default()))
+        .unwrap_or(ErrorCode::ConnectFailed)
 }
 
 /// 从 WebSocket 握手响应里取 X-Tt-Logid 并写日志。
@@ -294,6 +333,38 @@ mod tests {
         assert_eq!(explain_status_code("20000000"), None);
         assert_eq!(explain_status_code(""), None);
         assert_eq!(explain_status_code("abc"), None);
+    }
+
+    /// Only codes with a proven meaning get a category. Everything else returns `None` so each
+    /// call site keeps its own fallback (usually `connect_failed`) instead of inventing one.
+    #[test]
+    fn maps_the_documented_status_codes_and_nothing_else() {
+        assert_eq!(
+            status_error_code("45000001"),
+            Some(ErrorCode::ProviderBadRequest)
+        );
+        assert_eq!(
+            status_error_code("45000002"),
+            Some(ErrorCode::ProviderInvalidAudio)
+        );
+        assert_eq!(
+            status_error_code("45000151"),
+            Some(ErrorCode::ProviderInvalidAudio)
+        );
+        assert_eq!(
+            status_error_code("45000030"),
+            Some(ErrorCode::ProviderForbidden)
+        );
+        for code in [
+            "45000081", "55000031", "55000001", "45009999", "20000000", "20000003", "",
+        ] {
+            assert_eq!(status_error_code(code), None, "code={code}");
+        }
+        // Surrounding whitespace is ignored.
+        assert_eq!(
+            status_error_code(" 45000001 "),
+            Some(ErrorCode::ProviderBadRequest)
+        );
     }
 
     /// 返回体里的 code 可能是数字也可能是字符串，两种都要认。

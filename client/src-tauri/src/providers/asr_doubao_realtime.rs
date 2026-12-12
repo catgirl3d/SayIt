@@ -61,7 +61,7 @@ static READER: once_cell::sync::Lazy<Arc<Mutex<Option<JoinHandle<()>>>>> =
 struct SessionState {
     text: String,
     finished: bool,
-    error: Option<String>,
+    error: Option<(ErrorCode, String)>,
 }
 
 static STATE: once_cell::sync::Lazy<Arc<Mutex<SessionState>>> =
@@ -187,21 +187,17 @@ fn describe_ws_error(err: &tungstenite::Error) -> String {
     }
 }
 
-/// The HTTP status that rejected the handshake, when the failed attempt got one. The body and
-/// request ID may mention other numbers, so only the response status counts.
-fn handshake_http_status(err: &tungstenite::Error) -> Option<u16> {
-    match err {
-        tungstenite::Error::Http(resp) => Some(resp.status().as_u16()),
-        _ => None,
-    }
-}
-
-/// Builds the terminal connect failure. A handshake rejection keeps its real HTTP status as the
-/// classification source; every other transport error stays a generic connection failure.
-fn final_connect_error(scope: &str, http_status: Option<u16>, message: String) -> String {
-    match http_status {
-        Some(status) => diag::fail_http(scope, "connect", status, message),
-        None => diag::fail(scope, "connect", message),
+/// Builds the terminal connect failure. A failed handshake is classified from the last attempt's
+/// error through [`diag::fail_websocket`], so an HTTP rejection keeps its real status and a
+/// transport failure keeps its error kind. With no attempts at all, it is a failed connection.
+fn final_connect_error(
+    scope: &str,
+    last_error: Option<&tungstenite::Error>,
+    message: String,
+) -> String {
+    match last_error {
+        Some(error) => diag::fail_websocket(scope, "connect", error, message),
+        None => diag::fail_code(scope, "connect", ErrorCode::ConnectFailed, message),
     }
 }
 
@@ -251,11 +247,16 @@ pub async fn doubao_stream_open(
 
     let mut connected: Option<WsStream> = None;
     let mut chosen_url = WS_URL_NOSTREAM;
-    let mut last_err = String::from("Unknown error");
-    let mut last_http_status = None;
+    let mut last_error: Option<tungstenite::Error> = None;
     for (url, resource_id) in candidates {
-        let request = build_handshake_request(url, &auth, resource_id)
-            .map_err(|e| diag::fail("doubao/realtime", "build_request", e))?;
+        let request = build_handshake_request(url, &auth, resource_id).map_err(|e| {
+            diag::fail_code(
+                "doubao/realtime",
+                "build_request",
+                ErrorCode::ConnectFailed,
+                e,
+            )
+        })?;
         match tokio_tungstenite::connect_async(request).await {
             Ok((sock, response)) => {
                 doubao_auth::log_ws_logid(
@@ -273,21 +274,21 @@ pub async fn doubao_stream_open(
                 break;
             }
             Err(e) => {
-                last_err = describe_ws_error(&e);
-                last_http_status = handshake_http_status(&e);
+                let text = describe_ws_error(&e);
                 crate::logging::write_log_line(&format!(
                     "[RUST] [doubao_stream] connect FAILED realtime={} url={} resourceId={} err={}",
-                    realtime, url, resource_id, last_err
+                    realtime, url, resource_id, text
                 ));
+                last_error = Some(e);
             }
         }
     }
     let mut ws = connected.ok_or_else(|| {
-        final_connect_error(
-            "doubao/realtime",
-            last_http_status,
-            format!("WebSocket connection failed: {}", last_err),
-        )
+        let message = match &last_error {
+            Some(error) => format!("WebSocket connection failed: {}", describe_ws_error(error)),
+            None => String::from("WebSocket connection failed: Unknown error"),
+        };
+        final_connect_error("doubao/realtime", last_error.as_ref(), message)
     })?;
 
     // 发送 full client request
@@ -296,29 +297,33 @@ pub async fn doubao_stream_open(
     ws.send(tungstenite::Message::Binary(frame.into()))
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "doubao/realtime",
                 "send_request",
+                diag::websocket_code(&e),
                 format!("Failed to send request: {}", e),
             )
         })?;
 
-    // 等待服务端确认（第一包 server response）
+    // Wait for the server acknowledgement (the first server response packet).
     if let Some(msg) = ws.next().await {
         let msg = msg.map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "doubao/realtime",
                 "recv_ack",
+                diag::websocket_code(&e),
                 format!("Failed to receive acknowledgement: {}", e),
             )
         })?;
         if let tungstenite::Message::Binary(data) = msg {
-            let resp = doubao_protocol::parse_server_response(&data)
-                .map_err(|e| diag::fail("doubao/realtime", "parse_ack", e))?;
+            let resp = doubao_protocol::parse_server_response(&data).map_err(|e| {
+                diag::fail_code("doubao/realtime", "parse_ack", ErrorCode::ConnectFailed, e)
+            })?;
             if resp.is_error {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     "doubao/realtime",
                     "server_error_on_ack",
+                    doubao_auth::response_error_code(&resp),
                     format!("Server error: {}", resp.payload),
                 ));
             }
@@ -342,6 +347,22 @@ pub async fn doubao_stream_open(
     Ok(())
 }
 
+/// Decides what an error frame means for the reader. The "last packet has been received" race is
+/// benign: the server already ended the session (negative packet or VAD), so the accumulated text
+/// is completed normally instead of failing the whole recognition. Every other frame keeps its
+/// previous text and takes its code from [`doubao_auth::response_error_code`].
+fn reader_server_error(resp: &doubao_protocol::ServerResponse) -> Option<(ErrorCode, String)> {
+    if resp.payload.contains("last packet has been received")
+        || resp.payload.contains("last package has been received")
+    {
+        return None;
+    }
+    Some((
+        doubao_auth::response_error_code(resp),
+        format!("server error: {}", resp.payload),
+    ))
+}
+
 /// Background reader: keeps reading the server's replies and updates the accumulated text; in live display mode it
 /// emits interim results.
 ///
@@ -357,7 +378,7 @@ async fn run_reader(
     let mut frame_count = 0usize;
     let mut emit_count = 0usize;
     let mut ended_cleanly = false;
-    let mut abnormal: Option<String> = None;
+    let mut abnormal: Option<(ErrorCode, String)> = None;
     while let Some(msg) = stream.next().await {
         match msg {
             Ok(tungstenite::Message::Binary(data)) => {
@@ -368,18 +389,14 @@ async fn run_reader(
                 };
 
                 if resp.is_error {
-                    // 「last packet has been received already」属于良性收尾竞争：
-                    // 服务端已经因为收到过负包/VAD 自动收尾而结束，此时应当用已累计文本正常收尾，
-                    // 而不是把整条识别判为失败。
-                    if resp.payload.contains("last packet has been received")
-                        || resp.payload.contains("last package has been received")
-                    {
-                        crate::logging::write_log_line(
-                            "[RUST] [doubao_stream] benign end: last packet already received",
-                        );
-                        ended_cleanly = true;
-                    } else {
-                        abnormal = Some(format!("server error: {}", resp.payload));
+                    match reader_server_error(&resp) {
+                        Some(error) => abnormal = Some(error),
+                        None => {
+                            crate::logging::write_log_line(
+                                "[RUST] [doubao_stream] benign end: last packet already received",
+                            );
+                            ended_cleanly = true;
+                        }
                     }
                     break;
                 }
@@ -417,21 +434,30 @@ async fn run_reader(
                 let reason = frame
                     .map(|f| format!("code={} reason={}", u16::from(f.code), f.reason))
                     .unwrap_or_else(|| "no close frame".to_string());
-                abnormal = Some(format!(
-                    "server closed the connection before the final result ({})",
-                    reason
+                abnormal = Some((
+                    ErrorCode::ConnectFailed,
+                    format!(
+                        "server closed the connection before the final result ({})",
+                        reason
+                    ),
                 ));
                 break;
             }
             Err(e) => {
-                abnormal = Some(format!("connection dropped before the final result: {}", e));
+                abnormal = Some((
+                    diag::websocket_code(&e),
+                    format!("connection dropped before the final result: {}", e),
+                ));
                 break;
             }
             Ok(_) => {}
         }
     }
     if !ended_cleanly && abnormal.is_none() {
-        abnormal = Some("connection ended before the final result".to_string());
+        abnormal = Some((
+            ErrorCode::ConnectFailed,
+            "connection ended before the final result".to_string(),
+        ));
     }
     // This line is the only evidence of who dropped the connection and when: session_ms is the time from connect to
     // this moment. A large since_last_send_ms means we stopped sending ourselves; a small one means the server or the
@@ -443,8 +469,8 @@ async fn run_reader(
         emit_count,
         send_stats(),
         abnormal
-            .as_deref()
-            .map(|a| format!(" err={}", a))
+            .as_ref()
+            .map(|(_, text)| format!(" err={}", text))
             .unwrap_or_default()
     ));
     let mut s = state.lock().await;
@@ -471,9 +497,10 @@ async fn cleanup_session() {
 pub async fn doubao_stream_send(pcm_b64: String) -> Result<(), String> {
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "doubao/realtime",
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -492,9 +519,10 @@ pub async fn doubao_stream_send(pcm_b64: String) -> Result<(), String> {
     s.send(tungstenite::Message::Binary(frame.into()))
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "doubao/realtime",
                 "send_audio",
+                diag::websocket_code(&e),
                 format!("Failed to send audio: {}", e),
             )
         })?;
@@ -546,16 +574,17 @@ pub async fn doubao_stream_finish() -> Result<String, String> {
         {
             let st = STATE.lock().await;
             if st.finished {
-                let result = match st.error.clone() {
-                    Some(err) => Err(err),
+                let outcome = match st.error.clone() {
+                    Some(error) => Err(error),
                     None => Ok(st.text.clone()),
                 };
                 drop(st);
                 cleanup_session().await;
-                return result.map_err(|err| {
-                    diag::fail(
+                return outcome.map_err(|(code, err)| {
+                    diag::fail_code(
                         "doubao/realtime",
                         "recognition_error",
+                        code,
                         format!("Recognition error: {}", err),
                     )
                 });
@@ -568,9 +597,10 @@ pub async fn doubao_stream_finish() -> Result<String, String> {
     }
 
     cleanup_session().await;
-    Err(diag::fail(
+    Err(diag::fail_code(
         "doubao/realtime",
         "finish_timeout",
+        ErrorCode::ProviderTimeout,
         format!(
             "Timed out waiting for the final result after {}s",
             FINISH_TIMEOUT.as_secs()
@@ -600,7 +630,7 @@ mod tests {
     fn terminal_error(error: &tungstenite::Error) -> String {
         final_connect_error(
             "doubao/realtime",
-            handshake_http_status(error),
+            Some(error),
             format!("WebSocket connection failed: {}", describe_ws_error(error)),
         )
     }
@@ -614,7 +644,6 @@ mod tests {
                 http_error(403, r#"{"error":"requested resource not granted"}"#),
                 "provider_forbidden",
             ),
-            (tungstenite::Error::ConnectionClosed, "provider_unreachable"),
         ] {
             let failure = terminal_error(&error);
             assert_eq!(
@@ -623,6 +652,45 @@ mod tests {
                 "{failure}"
             );
         }
+    }
+
+    /// A failed handshake without an HTTP response is classified by its transport error kind:
+    /// `ConnectionClosed` is a failed connection. The old stage rule called it unreachable.
+    #[test]
+    fn connection_closed_without_http_response_is_connect_failed() {
+        let failure = terminal_error(&tungstenite::Error::ConnectionClosed);
+        assert_eq!(
+            crate::error_protocol::decode(&failure).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{failure}"
+        );
+    }
+
+    fn error_frame(error_code: u32, message: &str) -> doubao_protocol::ServerResponse {
+        let mut frame = vec![0x11, 0xF0, 0x00, 0x00];
+        frame.extend_from_slice(&error_code.to_be_bytes());
+        frame.extend_from_slice(&(message.len() as u32).to_be_bytes());
+        frame.extend_from_slice(message.as_bytes());
+        doubao_protocol::parse_server_response(&frame).expect("error frame must parse")
+    }
+
+    /// The benign "last packet has been received" race ends the session normally.
+    #[test]
+    fn benign_last_packet_error_is_not_an_abnormal_end() {
+        let resp = error_frame(45000081, "last packet has been received already");
+        assert_eq!(reader_server_error(&resp), None);
+    }
+
+    /// A real error frame keeps its previous text and takes the code from its status code.
+    #[test]
+    fn reader_server_error_keeps_the_text_and_uses_the_status_code() {
+        let resp = error_frame(45000001, r#"{"code":45000001,"message":"invalid request"}"#);
+        let (code, text) = reader_server_error(&resp).expect("must be abnormal");
+        assert_eq!(code, ErrorCode::ProviderBadRequest);
+        assert_eq!(
+            text,
+            r#"server error: {"code":45000001,"message":"invalid request"}"#
+        );
     }
 
     #[test]

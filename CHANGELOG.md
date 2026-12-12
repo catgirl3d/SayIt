@@ -59,6 +59,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
 - When SayIt re-downloads a model file automatically after a failed integrity check, the model card no longer shows a download error with Retry buttons while the new download starts.
 - When Qwen streaming recognition (Qwen3-ASR realtime, Qwen Audio streaming or Qwen-Omni realtime) reports an error during the session, such as an overdue account, a rate limit or exhausted quota, a model that is not found or not enabled, or a rejected setting, SayIt now names that cause instead of reporting a failed connection.
+- When Doubao recognition rejects the request parameters, rejects the audio as empty or in an unsupported format, or reports a resource the account has not enabled, SayIt now names that cause instead of reporting a rate limit or a failed connection, and file transcription stops on it instead of retrying.
 
 ## v0.4.1 — 2026-12-09
 
