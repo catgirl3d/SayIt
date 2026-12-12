@@ -392,8 +392,8 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
     let body = build_body(config, &[], wav_b64);
     let start = Instant::now();
-    // Set only when the request itself fails, so the final match can use the transport code
-    // instead of letting the text classifier guess.
+    // Set when sending the request or reading its body fails, so the final match can use the
+    // transport code instead of letting the text classifier guess.
     let mut transport_code = None;
     let result = async {
         let client = super::http_client::shared_no_redirect().map_err(|error| {
@@ -412,10 +412,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         if !status.is_success() {
             return Err(status_error_message(status));
         }
-        let body = response
-            .text()
-            .await
-            .map_err(|error| format!("Failed to read response: {}", error))?;
+        let body = response.text().await.map_err(|error| {
+            transport_code = Some(diag::reqwest_code(&error));
+            format!("Failed to read response: {}", error)
+        })?;
         let data: serde_json::Value = serde_json::from_str(&body)
             .map_err(|error| format!("Gemini returned malformed transcription JSON: {}", error))?;
         parse_response(&data)?;

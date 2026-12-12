@@ -841,9 +841,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
     }
 
     let body_text = resp.text().await.map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "list_read_body",
+            diag::reqwest_code(&e),
             format!("Failed to read response: {}", e),
         )
     })?;

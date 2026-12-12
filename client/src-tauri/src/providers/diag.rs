@@ -52,10 +52,21 @@ pub fn log(scope: &str, stage: &str, detail: &str) {
 /// Classifies a reqwest transport failure by the error kind, never by its text, so a failed
 /// request keeps the UI's "unreachable" and "timed out" guidance instead of falling back to
 /// `connect_failed`.
+///
+/// The connect phase is checked first: a connect timeout means the host was never reached, so
+/// the failure stays `provider_unreachable` and a retry may help, instead of becoming a
+/// non-retryable `provider_timeout`. A timeout after the connection exists (the request budget
+/// or a body read) is `provider_timeout`. A request-phase failure is a network-path problem: it
+/// covers an interrupted send on an established connection, an interrupted upload of the
+/// request body, and a response whose start is not HTTP (for example a proxy speaking another
+/// protocol). Everything else — builder, response body, decode and redirect errors — is
+/// `connect_failed`.
 pub fn reqwest_code(error: &reqwest::Error) -> ErrorCode {
-    if error.is_timeout() {
+    if error.is_connect() {
+        ErrorCode::ProviderUnreachable
+    } else if error.is_timeout() {
         ErrorCode::ProviderTimeout
-    } else if error.is_connect() {
+    } else if error.is_request() {
         ErrorCode::ProviderUnreachable
     } else {
         ErrorCode::ConnectFailed
@@ -372,14 +383,16 @@ mod tests {
     async fn reqwest_failures_are_classified_by_kind() {
         use super::super::http_client::test_support;
 
+        // Generous margins: the server delay stays an order of magnitude above the client
+        // timeout, so a loaded CI machine cannot turn the timeout case into a fast response.
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(100))
+            .timeout(std::time::Duration::from_millis(200))
             .no_proxy()
             .build()
             .unwrap();
 
         let (endpoint, server) = test_support::spawn_delayed_response_server(
-            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(2),
             200,
             "{}".to_string(),
         );
@@ -387,15 +400,58 @@ mod tests {
         server.join().unwrap();
         assert_eq!(reqwest_code(&error), ErrorCode::ProviderTimeout);
 
+        // The headers arrive before this client's 1 s timeout; only the body arrives too late.
+        let body_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(1))
+            .no_proxy()
+            .build()
+            .unwrap();
         let (endpoint, server) = test_support::spawn_response_server_with_delayed_body(
-            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(3),
             200,
             "{}".to_string(),
         );
-        let response = client.get(&endpoint).send().await.unwrap();
+        let response = body_client.get(&endpoint).send().await.unwrap();
         let error = response.text().await.unwrap_err();
         server.join().unwrap();
         assert_eq!(reqwest_code(&error), ErrorCode::ProviderTimeout);
+
+        // The long timeout gives the cases below, which must not fail by timeout (a closed
+        // connection and an invalid header), room on a slow CI machine; it is not reused for
+        // the deliberately delayed cases.
+        let patient_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        // The server accepts the connection and closes it without answering: the connect phase
+        // succeeded, so the failure happens while sending the request.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let close_server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(stream);
+        });
+        let error = patient_client
+            .get(format!("http://{}/response", address))
+            .send()
+            .await
+            .unwrap_err();
+        close_server.join().unwrap();
+        assert!(error.is_request(), "unexpected error: {}", error);
+        assert!(!error.is_connect(), "unexpected error: {}", error);
+        assert_eq!(reqwest_code(&error), ErrorCode::ProviderUnreachable);
+
+        // An invalid header value fails while building the request, before any connection.
+        let error = patient_client
+            .get("http://127.0.0.1:1/")
+            .header("x-test", "bad\nvalue")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_builder(), "unexpected error: {}", error);
+        assert_eq!(reqwest_code(&error), ErrorCode::ConnectFailed);
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -453,6 +509,10 @@ mod tests {
         );
         assert_eq!(
             classify_failure("connect", "Deepgram WebSocket connection timed out"),
+            ErrorCode::ProviderTimeout
+        );
+        assert_eq!(
+            classify_failure("http_send", "request timed out"),
             ErrorCode::ProviderTimeout
         );
         assert_eq!(

@@ -671,7 +671,7 @@ mod tests {
     #[tokio::test]
     async fn local_request_timeout_is_reported_as_a_provider_timeout() {
         let (url, server) = super::super::http_client::test_support::spawn_delayed_response_server(
-            Duration::from_millis(500),
+            Duration::from_secs(2),
             200,
             r#"{"text":"late"}"#.to_string(),
         );
@@ -681,7 +681,7 @@ mod tests {
             16000,
             &config("fixture-api-key", serde_json::json!({})),
             &[],
-            Duration::from_millis(100),
+            Duration::from_millis(200),
         )
         .await
         .unwrap_err();
