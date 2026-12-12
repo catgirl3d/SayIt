@@ -37,10 +37,10 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 ### Fixed
 #### Computer subtitles
-- When live recognition fails during computer subtitles, the subtitles window now shows a clear, translated explanation, such as an unreachable provider or a timeout, instead of the provider's raw technical message.
+- When live recognition for computer subtitles fails during the session, or fails to start with a specific provider error, the subtitles window now shows a clear, translated explanation, such as a rejected API key, an unreachable provider or a timeout, instead of the provider's raw technical message or a generic "not ready" message.
 
 #### Desktop Client
-- The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, and a long log keeps its most recent events.
+- The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, a long log keeps its most recent events, and events from the recording hotkey, connections, updates, WebDAV sync, local recognition and history are no longer left out.
 
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
@@ -49,6 +49,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 
 #### Speech Recognition and Models
+- When a speech recognition or AI provider rejects a request as invalid (HTTP 422), SayIt now says so and points to the model, language and other settings instead of reporting a connection failure, and file transcription no longer sends that fragment two more times.
 - An out-of-credit response (HTTP 402) from a cloud speech recognition or AI provider is now reported as insufficient balance instead of a connection failure, and file transcription no longer sends such a fragment two more times. A provider's own request timeout (HTTP 408) is now reported as a timeout, and an ElevenLabs "not found" response as a missing model, instead of a connection failure.
 - Gemini Live now reports a rejected API key, a denied permission or a missing model as such, instead of an unreachable service or a connection failure.
 - Request timeouts from cloud speech recognition and AI providers are now reported as timeouts instead of an unreachable service, and file transcription no longer sends a timed-out fragment two more times.

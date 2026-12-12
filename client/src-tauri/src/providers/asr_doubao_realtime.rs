@@ -482,9 +482,10 @@ pub async fn doubao_stream_send(pcm_b64: String) -> Result<(), String> {
 
     let mut sink = SINK.lock().await;
     let s = sink.as_mut().ok_or_else(|| {
-        diag::fail(
+        diag::reject(
             "doubao/realtime",
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         )
     })?;
@@ -501,7 +502,7 @@ pub async fn doubao_stream_send(pcm_b64: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 发送最后一包并等待最终识别结果
+/// Sends the last packet and waits for the final recognition result.
 ///
 /// Failures (a server error, the connection dropping early, or a timeout) always return Err, **never partial text**:
 /// the frontend still holds the complete recording and re-recognizes it through a one-shot upload. Previously a timeout
@@ -510,9 +511,10 @@ pub async fn doubao_stream_send(pcm_b64: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn doubao_stream_finish() -> Result<String, String> {
     if !ACTIVE.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::reject(
             "doubao/realtime",
             "finish_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         ));
     }

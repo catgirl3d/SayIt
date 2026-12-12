@@ -34,9 +34,10 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Error codes the file engine must not retry: conditions a retry cannot fix
 /// (rejected credentials, missing permissions, an unavailable model, an empty
-/// balance) and `provider_timeout`, where one attempt already consumed the
-/// window's whole request budget (up to five minutes), so two more attempts
-/// would stall the job for many minutes before it reports the failure.
+/// balance, a request the provider rejected as invalid) and `provider_timeout`,
+/// where one attempt already consumed the window's whole request budget (up to
+/// five minutes), so two more attempts would stall the job for many minutes
+/// before it reports the failure.
 /// Every other message — including ones without a `sayit_error` code — keeps
 /// the historical retry behavior; fast failures such as an unreachable host
 /// stay cheap to retry.
@@ -46,6 +47,7 @@ const CLOUD_NON_RETRYABLE_ERROR_CODES: &[ErrorCode] = &[
     ErrorCode::ProviderNoModel,
     ErrorCode::ProviderInsufficientBalance,
     ErrorCode::ProviderInvalidAudio,
+    ErrorCode::ProviderBadRequest,
     ErrorCode::ProviderTimeout,
 ];
 
@@ -716,6 +718,35 @@ mod tests {
             result,
             Err(CloudWindowRunError::Failed { detail, position_samples })
                 if detail.starts_with("sayit_error:provider_bad_key:")
+                    && position_samples == Some(0)
+        ));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn cloud_window_runner_does_not_retry_a_rejected_request() {
+        let cancel = CancelToken::new();
+        let mut attempts = 0;
+
+        let result = run_cloud_windowed_recognition(
+            vec![Ok(speech_window(1))],
+            &cancel,
+            |_| {
+                attempts += 1;
+                Err(error_protocol::encode(
+                    ErrorCode::ProviderBadRequest,
+                    "HTTP 422: request validation failed",
+                ))
+            },
+            |_| panic!("a rejected request must not be sent again"),
+            |_, _, _| Ok(()),
+            |_, _| panic!("no fragments are skipped in this test"),
+        );
+
+        assert!(matches!(
+            result,
+            Err(CloudWindowRunError::Failed { detail, position_samples })
+                if detail.starts_with("sayit_error:provider_bad_request:")
                     && position_samples == Some(0)
         ));
         assert_eq!(attempts, 1);

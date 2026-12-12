@@ -200,9 +200,9 @@ async fn reserve_open(session_id: String) -> Result<OpeningSession, String> {
     let _lifecycle = FLUX_LIFECYCLE.lock().await;
     let mut slot = FLUX_SESSION.lock().await;
     if slot.is_some() {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
-            "session_owner_mismatch",
+            "session_already_open",
             ErrorCode::ConnectFailed,
             "A Deepgram Flux live session already exists; close it before opening another"
                 .to_string(),
@@ -319,7 +319,7 @@ async fn prepare_close(session_id: &str) -> Result<CloseAction, String> {
     match current {
         FluxSlot::Opening(opening) => {
             if !owner_matches(&opening.session_id, session_id) {
-                return Err(diag::fail_code(
+                return Err(diag::reject(
                     SCOPE,
                     "session_owner_mismatch",
                     ErrorCode::ConnectFailed,
@@ -335,7 +335,7 @@ async fn prepare_close(session_id: &str) -> Result<CloseAction, String> {
         }
         FluxSlot::Live(live) => {
             if !owner_matches(&live.session_id, session_id) {
-                return Err(diag::fail_code(
+                return Err(diag::reject(
                     SCOPE,
                     "session_owner_mismatch",
                     ErrorCode::ConnectFailed,
@@ -357,7 +357,7 @@ async fn prepare_close(session_id: &str) -> Result<CloseAction, String> {
         }
         FluxSlot::Closing(closing) => {
             if !owner_matches(&closing.session_id, session_id) {
-                return Err(diag::fail_code(
+                return Err(diag::reject(
                     SCOPE,
                     "session_owner_mismatch",
                     ErrorCode::ConnectFailed,
@@ -1052,7 +1052,7 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
     let _lifecycle = FLUX_LIFECYCLE.lock().await;
     let current = FLUX_SESSION.lock().await;
     let FluxSlot::Live(session) = current.as_ref().ok_or_else(|| {
-        diag::fail_code(
+        diag::reject(
             SCOPE,
             "send_without_session",
             ErrorCode::ConnectFailed,
@@ -1060,7 +1060,7 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
         )
     })?
     else {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
             "send_without_session",
             ErrorCode::ConnectFailed,
@@ -1068,7 +1068,7 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
         ));
     };
     if !owner_matches(&session.session_id, &session_id) {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
             "session_owner_mismatch",
             ErrorCode::ConnectFailed,
@@ -1082,7 +1082,7 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
     drop(current);
     drop(_lifecycle);
     if !control.active.load(Ordering::SeqCst) {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
             "send_without_session",
             ErrorCode::ConnectFailed,
@@ -1094,7 +1094,7 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
             *last_audio_at.lock().await = Instant::now();
             Ok(())
         }
-        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail_code(
+        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::reject(
             SCOPE,
             "send_without_session",
             ErrorCode::ConnectFailed,
@@ -1130,7 +1130,7 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
     let _lifecycle = FLUX_LIFECYCLE.lock().await;
     let current = FLUX_SESSION.lock().await;
     let FluxSlot::Live(session) = current.as_ref().ok_or_else(|| {
-        diag::fail_code(
+        diag::reject(
             SCOPE,
             "finalize_without_session",
             ErrorCode::ConnectFailed,
@@ -1138,7 +1138,7 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
         )
     })?
     else {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
             "finalize_without_session",
             ErrorCode::ConnectFailed,
@@ -1146,7 +1146,7 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
         ));
     };
     if !owner_matches(&session.session_id, &session_id) {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
             "session_owner_mismatch",
             ErrorCode::ConnectFailed,
@@ -1159,7 +1159,7 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
     drop(current);
     drop(_lifecycle);
     if !control.active.load(Ordering::SeqCst) {
-        return Err(diag::fail_code(
+        return Err(diag::reject(
             SCOPE,
             "finalize_without_session",
             ErrorCode::ConnectFailed,
@@ -1169,7 +1169,7 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
     let message = force_end_turn_message();
     match asr_deepgram_live::send_text(sink, message, Some(control.active.clone())).await {
         asr_deepgram_live::WriteOutcome::Sent => Ok(()),
-        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail_code(
+        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::reject(
             SCOPE,
             "finalize_without_session",
             ErrorCode::ConnectFailed,
@@ -1204,7 +1204,7 @@ pub async fn deepgram_flux_stream_close(session_id: String) -> Result<(), String
     require_session_id(&session_id)?;
     match prepare_close(&session_id).await? {
         CloseAction::NoSession => Ok(()),
-        CloseAction::Closing => Err(diag::fail_code(
+        CloseAction::Closing => Err(diag::reject(
             SCOPE,
             "close_in_progress",
             ErrorCode::ConnectFailed,

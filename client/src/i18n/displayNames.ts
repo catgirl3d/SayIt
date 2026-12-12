@@ -33,6 +33,7 @@ const HISTORY_FAILURE_KEYS: Record<HistoryFailReasonCode, TranslationKey> = {
   provider_bad_key: 'err.provider.badKey',
   provider_insufficient_balance: 'err.provider.insufficientBalance',
   provider_invalid_audio: 'err.provider.invalidAudio',
+  provider_bad_request: 'err.provider.badRequest',
   provider_forbidden: 'err.provider.forbidden',
   provider_rate_limit: 'err.provider.rateLimit',
   provider_no_model: 'err.provider.noModel',

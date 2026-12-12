@@ -269,6 +269,16 @@ describe('describeProviderError', () => {
     expect(result.action).toBe('none')
   })
 
+  it('maps a rejected request without offering a retry', () => {
+    const detail = 'ElevenLabs transcription request validation failed (http=422)'
+    const result = describeProviderError(`sayit_error:provider_bad_request:${detail}`)
+
+    expect(result.code).toBe('provider_bad_request')
+    expect(result.message).toContain('rejected the request as invalid')
+    expect(result.detail).toBe(detail)
+    expect(result.action).toBe('none')
+  })
+
   it('tells the user the dictionary was rejected when the no-hints retry fails too', () => {
     const detail = 'Deepgram retry without keyterms failed after an explicit keyterm limit rejection'
     const result = describeProviderError(`sayit_error:deepgram_keyterm_retry_failed:${detail}`)

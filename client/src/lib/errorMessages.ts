@@ -116,6 +116,11 @@ export function hasErrorCode(error: unknown, code: RawErrorCode): boolean {
   return errorProtocolParts(error)?.code === code
 }
 
+/** True when `error` carries a `sayit_error:` envelope with a recognized code; an unknown code does not count. */
+export function hasErrorEnvelope(error: unknown): boolean {
+  return decodeError(error).code !== null
+}
+
 /** Codes the `sayit_error:` envelope can carry: native codes plus server-tagged codes. */
 const ENVELOPE_ERROR_CODES: ReadonlySet<string> = new Set<EnvelopeErrorCode>([
   ...NATIVE_ERROR_CODES,
@@ -317,6 +322,14 @@ export function describeProviderError(error: unknown): FriendlyError {
     return {
       code: 'provider_invalid_audio',
       message: t('err.provider.invalidAudio'),
+      detail: text,
+      action: 'none',
+    }
+  }
+  if (stableCode === 'provider_bad_request') {
+    return {
+      code: 'provider_bad_request',
+      message: t('err.provider.badRequest'),
       detail: text,
       action: 'none',
     }

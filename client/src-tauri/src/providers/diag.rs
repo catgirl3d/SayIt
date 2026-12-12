@@ -40,13 +40,18 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// 记一条普通事件（请求已发出、命中了哪个资源等）。
-pub fn log(scope: &str, stage: &str, detail: &str) {
+/// Builds one plain line: `<TAG> <scope> <stage>[ <detail>]`.
+fn log_line(scope: &str, stage: &str, detail: &str) -> String {
     if detail.is_empty() {
-        write_log_line(&format!("{} {} {}", TAG, scope, stage));
+        format!("{} {} {}", TAG, scope, stage)
     } else {
-        write_log_line(&format!("{} {} {} {}", TAG, scope, stage, detail));
+        format!("{} {} {} {}", TAG, scope, stage, detail)
     }
+}
+
+/// Logs one ordinary event (a request was sent, a resource was hit, and so on).
+pub fn log(scope: &str, stage: &str, detail: &str) {
+    write_log_line(&log_line(scope, stage, detail));
 }
 
 /// Classifies a reqwest transport failure by the error kind, never by its text, so a failed
@@ -144,6 +149,35 @@ pub fn fail_code(scope: &str, stage: &str, code: ErrorCode, user_msg: String) ->
     error_protocol::encode(code, user_msg)
 }
 
+/// Detail of a rejection line: the code and the unchanged user message, without the `FAILED`
+/// marker, so the support bundle does not read the line as a provider failure.
+fn rejection_detail(code: ErrorCode, user_msg: &str) -> String {
+    format!(
+        "rejected code={} {}",
+        code.as_str(),
+        truncate(user_msg, 400)
+    )
+}
+
+/// The exact line [`reject`] writes. Split out so the diagnostics contract can be tested without
+/// capturing the log file.
+pub(crate) fn rejection_line(scope: &str, stage: &str, code: ErrorCode, user_msg: &str) -> String {
+    log_line(scope, stage, &rejection_detail(code, user_msg))
+}
+
+/// Logs a call the application made into a live session that it cannot serve, and returns the
+/// same envelope as [`fail_code`] with the same code and message. Such a call finds the session
+/// not open, busy, owned by another caller, still closing, already open, or used in a way it does
+/// not support (for example a cumulative finish on a subtitle stream).
+///
+/// This is not a provider failure: no request reached the provider, so the line deliberately
+/// carries no `FAILED` marker and the support bundle does not count it. A rejection that first
+/// reports a provider failure latched earlier is a real failure and keeps using [`fail_code`].
+pub fn reject(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
+    write_log_line(&rejection_line(scope, stage, code, &user_msg));
+    error_protocol::encode(code, user_msg)
+}
+
 /// Like [`fail`], for a failed WebSocket handshake or stream. A handshake rejection carries the
 /// real HTTP response, so it goes through [`fail_http`] and the status rules; every other
 /// tungstenite failure is classified by kind through [`websocket_code`].
@@ -186,7 +220,9 @@ fn classify_failure(stage: &str, message: &str) -> ErrorCode {
 /// The one HTTP-status-to-code table shared by every provider and by `fail_http`. `None` means
 /// the status has no fixed meaning on its own: `fail_http` then applies the text rules (but not
 /// the stage rule, because a response did arrive), while callers that go through `fail_code`
-/// choose their own fallback code.
+/// choose their own fallback code. 422 is the provider's own rejection of the request as invalid
+/// (a validation failure, such as a missing model or an unsupported language), so it is neither a
+/// connection failure nor worth retrying with the same request.
 pub fn code_for_status(status: u16) -> Option<ErrorCode> {
     match status {
         401 => Some(ErrorCode::ProviderBadKey),
@@ -194,6 +230,7 @@ pub fn code_for_status(status: u16) -> Option<ErrorCode> {
         403 => Some(ErrorCode::ProviderForbidden),
         404 => Some(ErrorCode::ProviderNoModel),
         408 => Some(ErrorCode::ProviderTimeout),
+        422 => Some(ErrorCode::ProviderBadRequest),
         429 => Some(ErrorCode::ProviderRateLimit),
         _ => None,
     }
@@ -387,6 +424,27 @@ pub fn http_summary(status: reqwest::StatusCode, headers: &reqwest::header::Head
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An internal rejection must return exactly the envelope of the failure path it replaced:
+    /// the frontend contract (code and message) does not change, only the log line does.
+    #[test]
+    fn reject_returns_the_same_envelope_as_fail_code() {
+        let message = "Session is not open".to_string();
+        assert_eq!(
+            reject(
+                "deepgram/asr",
+                "send_without_session",
+                ErrorCode::ConnectFailed,
+                message.clone()
+            ),
+            fail_code(
+                "deepgram/asr",
+                "send_without_session",
+                ErrorCode::ConnectFailed,
+                message
+            )
+        );
+    }
 
     /// Every failure path logs through `failure_line`, so the diagnostics parser can rely on
     /// the `FAILED code=<code>` token instead of scanning the message.
@@ -649,11 +707,12 @@ mod tests {
             (403, ErrorCode::ProviderForbidden),
             (404, ErrorCode::ProviderNoModel),
             (408, ErrorCode::ProviderTimeout),
+            (422, ErrorCode::ProviderBadRequest),
             (429, ErrorCode::ProviderRateLimit),
         ] {
             assert_eq!(code_for_status(status), Some(expected), "status={status}");
         }
-        for status in [400, 422, 500] {
+        for status in [400, 409, 500] {
             assert_eq!(code_for_status(status), None, "status={status}");
         }
     }
@@ -748,6 +807,25 @@ mod tests {
                 status,
                 message
             );
+        }
+    }
+
+    /// A 422 is the provider's validation rejection, and the shared status table decides on its
+    /// own: words in the response such as "model not found" or "timed out" cannot reclassify it.
+    #[test]
+    fn fail_http_maps_422_to_provider_bad_request_before_any_text_rule() {
+        for message in [
+            "API returned error 422 [http=422]: model not found",
+            "API returned error 422 [http=422]: request timed out",
+            "API returned error 422 [http=422]: request validation failed",
+        ] {
+            let failure = fail_http("test/http", "http_status", 422, message.to_string());
+            assert_eq!(
+                envelope_code(&failure),
+                "provider_bad_request",
+                "{message}: {failure}"
+            );
+            assert!(failure.contains(message), "{failure}");
         }
     }
 

@@ -817,7 +817,7 @@ async fn cleanup_realtime() {
     *st = RtState::default();
 }
 
-/// 发送音频数据
+/// Sends audio data.
 #[tauri::command]
 pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
     let event = serde_json::json!({
@@ -831,9 +831,10 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
     if RT_ACTIVE.load(Ordering::SeqCst) {
         let mut sink = RT_SINK.lock().await;
         let s = sink.as_mut().ok_or_else(|| {
-            diag::fail(
+            diag::reject(
                 "qwen/realtime",
                 "send_without_session",
+                ErrorCode::ConnectFailed,
                 "Session is not open".to_string(),
             )
         })?;
@@ -851,9 +852,10 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
 
     let mut session = SESSION.lock().await;
     let ws = session.as_mut().ok_or_else(|| {
-        diag::fail(
+        diag::reject(
             "qwen/realtime",
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         )
     })?;
@@ -870,7 +872,7 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 结束会话并等待最终结果
+/// Ends the session and waits for the final result.
 #[tauri::command]
 pub async fn qwen_stream_finish() -> Result<String, String> {
     let finish_event = serde_json::json!({
@@ -879,14 +881,15 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
     });
     let finish_payload = serde_json::to_string(&finish_event).unwrap();
 
-    // 实时模式：通过发送端发 finish，等待后台 reader 收尾
+    // Realtime mode: send finish through the sender and wait for the background reader to wrap up.
     if RT_ACTIVE.load(Ordering::SeqCst) {
         {
             let mut sink = RT_SINK.lock().await;
             let s = sink.as_mut().ok_or_else(|| {
-                diag::fail(
+                diag::reject(
                     "qwen/realtime",
                     "finish_without_session",
+                    ErrorCode::ConnectFailed,
                     "Session is not open".to_string(),
                 )
             })?;
@@ -933,12 +936,13 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
         return Ok(text);
     }
 
-    // 普通模式：整条会话同步收结果
+    // Normal mode: collect the result of the whole session synchronously.
     let mut session = SESSION.lock().await;
     let ws = session.as_mut().ok_or_else(|| {
-        diag::fail(
+        diag::reject(
             "qwen/realtime",
             "finish_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         )
     })?;

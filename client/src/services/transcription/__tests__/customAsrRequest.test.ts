@@ -316,9 +316,9 @@ describe('custom ASR native request dispatch', () => {
   it.each([
     ['generic 404', 'sayit_error:connect_failed:endpoint path or model unavailable; verify URL/model', 'connect_failed'],
     ['model not found', 'sayit_error:provider_no_model:model not found', 'provider_no_model'],
-    ['invalid audio', 'sayit_error:connect_failed:HTTP 422 invalid audio', 'connect_failed'],
+    ['rejected request (HTTP 422)', 'sayit_error:provider_bad_request:HTTP 422 invalid audio', 'provider_bad_request'],
     ['authentication failure', 'sayit_error:provider_bad_key:credentials rejected', 'provider_bad_key'],
-    ['balance failure (HTTP 402)', 'sayit_error:provider_rate_limit:HTTP 402 payment required', 'provider_rate_limit'],
+    ['balance failure (HTTP 402)', 'sayit_error:provider_insufficient_balance:HTTP 402 payment required', 'provider_insufficient_balance'],
     ['quota failure (HTTP 429)', 'sayit_error:provider_rate_limit:HTTP 429 quota exhausted', 'provider_rate_limit'],
     ['server failure', 'sayit_error:connect_failed:HTTP 503 service unavailable', 'connect_failed'],
     ['timeout', 'sayit_error:provider_timeout:request deadline elapsed', 'provider_timeout'],
