@@ -141,9 +141,10 @@ fn parse_response_status(
         return Err(http_status_error(status));
     }
     serde_json::from_str(body).map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_json",
+            ErrorCode::ConnectFailed,
             format!(
                 "Failed to parse OpenRouter transcription response: {}",
                 error
@@ -217,9 +218,10 @@ async fn transcribe_to_endpoint(
 
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", error),
             )
         })?;
@@ -251,9 +253,10 @@ async fn transcribe_to_endpoint(
     );
 
     let client = super::http_client::shared_no_redirect().map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "client",
+            ErrorCode::ConnectFailed,
             format!(
                 "Could not initialize the no-redirect HTTP client: {}",
                 error
@@ -262,9 +265,10 @@ async fn transcribe_to_endpoint(
     })?;
     let request =
         build_request_to(endpoint, &config.api_key, &body, request_timeout).map_err(|_| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "build_request",
+                ErrorCode::ConnectFailed,
                 "Could not construct OpenRouter request; check API key formatting".to_string(),
             )
         })?;
@@ -292,8 +296,9 @@ async fn transcribe_to_endpoint(
         )
     })?;
     let data = parse_response_status(status, &response_body)?;
-    let text =
-        parse_response(&data).map_err(|message| diag::fail(SCOPE, "parse_response", message))?;
+    let text = parse_response(&data).map_err(|message| {
+        diag::fail_code(SCOPE, "parse_response", ErrorCode::ConnectFailed, message)
+    })?;
     if text.is_empty() {
         diag::empty_result(
             SCOPE,
@@ -334,9 +339,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     if build_request(&config.api_key, &body).is_err() {
         return TestResult {
             ok: false,
-            message: diag::fail(
+            message: diag::fail_code(
                 "openrouter/asr-test",
                 "build_request",
+                ErrorCode::ConnectFailed,
                 "Could not construct OpenRouter request; check API key formatting".to_string(),
             ),
             elapsed_ms: 0,

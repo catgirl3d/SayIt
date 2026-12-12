@@ -145,8 +145,9 @@ fn status_error(scope: &str, status: reqwest::StatusCode) -> String {
 
 /// Picks the final probe failure. An explicitly recorded transport failure keeps its code; a
 /// rejected HTTP response goes through `fail_http` with the real status, like the transcription
-/// path, so 402 and 408 are not left to the text classifier; everything else falls back to the
-/// text and stage rules.
+/// path, so 402 and 408 are not left to the text classifier; everything else (client setup,
+/// request construction, or a reply that is not valid JSON or has no usable transcript) is
+/// `connect_failed`.
 fn probe_failure(
     message: String,
     transport_code: Option<ErrorCode>,
@@ -155,7 +156,7 @@ fn probe_failure(
     match (transport_code, http_status) {
         (Some(code), _) => diag::fail_code(TEST_SCOPE, "probe", code, message),
         (None, Some(status)) => diag::fail_http(TEST_SCOPE, "probe", status, message),
-        (None, None) => diag::fail(TEST_SCOPE, "probe", message),
+        (None, None) => diag::fail_code(TEST_SCOPE, "probe", ErrorCode::ConnectFailed, message),
     }
 }
 
@@ -287,9 +288,10 @@ async fn transcribe_batch(
 
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", error),
             )
         })?;
@@ -320,9 +322,10 @@ async fn transcribe_batch(
 
     let body = build_body(config, hotwords, wav_b64);
     let client = super::http_client::shared_no_redirect().map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "client",
+            ErrorCode::ConnectFailed,
             format!(
                 "Could not initialize the no-redirect HTTP client: {}",
                 error
@@ -336,9 +339,10 @@ async fn transcribe_batch(
         request_timeout.unwrap_or(REQUEST_TIMEOUT),
     )
     .map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "build_request",
+            ErrorCode::ConnectFailed,
             format!("Could not construct Gemini request: {}", error),
         )
     })?;
@@ -367,14 +371,16 @@ async fn transcribe_batch(
         )
     })?;
     let data: serde_json::Value = serde_json::from_str(&response_body).map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_json",
+            ErrorCode::ConnectFailed,
             format!("Gemini returned malformed transcription JSON: {}", error),
         )
     })?;
-    let text =
-        parse_response(&data).map_err(|message| diag::fail(SCOPE, "parse_response", message))?;
+    let text = parse_response(&data).map_err(|message| {
+        diag::fail_code(SCOPE, "parse_response", ErrorCode::ConnectFailed, message)
+    })?;
     if text.is_empty() {
         diag::empty_result(
             SCOPE,

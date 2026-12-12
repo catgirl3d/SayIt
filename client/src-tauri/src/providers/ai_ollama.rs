@@ -97,9 +97,10 @@ pub async fn polish(
         )
     })?;
     let data: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_json",
+            ErrorCode::ConnectFailed,
             format!(
                 "Failed to parse Ollama response: {} response excerpt: {}",
                 e,
@@ -241,9 +242,10 @@ pub async fn polish_stream(
             )
         })?;
         let data: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "parse_json",
+                ErrorCode::ConnectFailed,
                 format!(
                     "Failed to parse Ollama response: {} response excerpt: {}",
                     e,
@@ -431,9 +433,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<String>, Strin
         )
     })?;
     let data: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "list_parse_json",
+            ErrorCode::ConnectFailed,
             format!(
                 "Failed to parse Ollama response: {} response excerpt: {}",
                 e,

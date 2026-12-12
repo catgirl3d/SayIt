@@ -319,9 +319,10 @@ enum ChatSendError {
 /// cleanup share the same transport and HTTP failure messages.
 fn chat_send_failure(error: ChatSendError) -> String {
     match error {
-        ChatSendError::Send(e) => diag::fail(
+        ChatSendError::Send(e) => diag::fail_code(
             SCOPE,
             "http_send",
+            diag::reqwest_code(&e),
             format!("HTTP request failed: {}", describe_reqwest_error(&e)),
         ),
         ChatSendError::Http {
@@ -771,9 +772,10 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
             let elapsed_ms = start.elapsed().as_millis() as u64;
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_code(
                     "ai/openai-compat-test",
                     "http_send",
+                    diag::reqwest_code(&e),
                     format!("Connection failed: {}", describe_reqwest_error(&e)),
                 ),
                 elapsed_ms,
@@ -849,9 +851,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
         )
     })?;
     let data: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "list_parse_json",
+            ErrorCode::ConnectFailed,
             format!(
                 "Failed to parse response: {} response excerpt: {}",
                 e,

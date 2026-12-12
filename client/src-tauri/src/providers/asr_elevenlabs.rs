@@ -144,28 +144,27 @@ async fn request_transcription(
     scope: &str,
 ) -> Result<(String, String), String> {
     let client = request_client().map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             scope,
             "client",
+            ErrorCode::ConnectFailed,
             format!(
                 "Could not initialize the no-redirect HTTP client: {}",
                 error
             ),
         )
     })?;
-    let request = build_request_to(&client, endpoint, api_key, form, request_timeout)
-        .map_err(|error| diag::fail(scope, "build_request", error))?;
+    let request =
+        build_request_to(&client, endpoint, api_key, form, request_timeout).map_err(|error| {
+            diag::fail_code(scope, "build_request", ErrorCode::ConnectFailed, error)
+        })?;
     let response = client.execute(request).await.map_err(|error| {
-        if error.is_timeout() {
-            diag::fail_code(
-                scope,
-                "http_send",
-                ErrorCode::ProviderTimeout,
-                format!("Request failed: timed out ({})", error),
-            )
+        let message = if error.is_timeout() {
+            format!("Request failed: timed out ({})", error)
         } else {
-            diag::fail(scope, "http_send", format!("Request failed: {}", error))
-        }
+            format!("Request failed: {}", error)
+        };
+        diag::fail_code(scope, "http_send", diag::reqwest_code(&error), message)
     })?;
     let status = response.status();
     let headers = response.headers().clone();
@@ -174,23 +173,15 @@ async fn request_transcription(
         return Err(http_status_error(scope, status, &summary));
     }
     let body = response.text().await.map_err(|error| {
-        if error.is_timeout() {
-            diag::fail_code(
-                scope,
-                "read_body",
-                ErrorCode::ProviderTimeout,
-                format!(
-                    "Failed to read response: timed out ({}) ({})",
-                    error, summary
-                ),
+        let message = if error.is_timeout() {
+            format!(
+                "Failed to read response: timed out ({}) ({})",
+                error, summary
             )
         } else {
-            diag::fail(
-                scope,
-                "read_body",
-                format!("Failed to read response: {} ({})", error, summary),
-            )
-        }
+            format!("Failed to read response: {} ({})", error, summary)
+        };
+        diag::fail_code(scope, "read_body", diag::reqwest_code(&error), message)
     })?;
     let text = parse_response_body(&body, scope, &summary)?;
     Ok((text, body))
@@ -220,9 +211,10 @@ async fn transcribe_to_endpoint(
 
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", error),
             )
         })?;
@@ -273,7 +265,7 @@ async fn transcribe_to_endpoint(
     );
 
     let form = build_form(wav, &model, language.as_deref())
-        .map_err(|error| diag::fail(SCOPE, "build_form", error))?;
+        .map_err(|error| diag::fail_code(SCOPE, "build_form", ErrorCode::ConnectFailed, error))?;
     let start = Instant::now();
     let (text, body) = request_transcription(
         endpoint,
@@ -336,7 +328,12 @@ async fn test_connection_to_endpoint(endpoint: &str, config: &AsrProviderConfig)
         Err(message) => {
             return TestResult {
                 ok: false,
-                message: diag::fail(TEST_SCOPE, "build_form", message),
+                message: diag::fail_code(
+                    TEST_SCOPE,
+                    "build_form",
+                    ErrorCode::ConnectFailed,
+                    message,
+                ),
                 elapsed_ms: 0,
                 detail: format!("Model: {}", model),
             };
@@ -875,6 +872,36 @@ mod tests {
 
         assert!(error.starts_with("sayit_error:provider_bad_key:"));
         assert!(error.contains("ElevenLabs transcription is missing the API Key"));
+    }
+
+    /// A refused connection fails while sending the request, and its code comes from the
+    /// reqwest error kind instead of the message text: the URL below, which reqwest repeats in
+    /// the message, contains 401 and "timeout", which the text rules would read as a rejected
+    /// key or a timeout.
+    #[tokio::test]
+    async fn a_refused_connection_is_a_provider_unreachable_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let error = transcribe_to_endpoint(
+            &format!("http://{}/401/timeout", address),
+            &audio_b64(16_000),
+            16_000,
+            &config("fixture-api-key", serde_json::json!({})),
+            &[],
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("provider_unreachable"),
+            "{error}"
+        );
+        assert!(error.contains("Request failed"), "{error}");
+        assert!(error.contains("/401/"), "{error}");
     }
 
     #[tokio::test]

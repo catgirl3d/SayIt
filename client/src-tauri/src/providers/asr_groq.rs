@@ -265,9 +265,10 @@ fn build_form(
         .file_name("audio.wav")
         .mime_str("audio/wav")
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 scope,
                 "build_form",
+                ErrorCode::ConnectFailed,
                 format!("Failed to build the audio part: {}", e),
             )
         })?;
@@ -401,7 +402,7 @@ fn parse_transcription_response(
                 diag::http_summary(status, headers)
             )
         };
-        diag::fail(scope, "parse_json", message)
+        diag::fail_code(scope, "parse_json", ErrorCode::ConnectFailed, message)
     })?;
     if scope == OPENAI_SCOPE {
         return data
@@ -409,9 +410,10 @@ fn parse_transcription_response(
             .and_then(serde_json::Value::as_str)
             .map(|text| text.trim().to_string())
             .ok_or_else(|| {
-                diag::fail(
+                diag::fail_code(
                     scope,
                     "parse_response",
+                    ErrorCode::ConnectFailed,
                     "OpenAI returned an invalid transcription response: missing string text field"
                         .to_string(),
                 )
@@ -473,9 +475,10 @@ pub async fn transcribe(
 
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 scope,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -564,9 +567,10 @@ pub async fn transcribe(
     );
 
     let client = request_client(is_openai).map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             scope,
             "client",
+            ErrorCode::ConnectFailed,
             format!("Could not initialize the provider HTTP client: {}", error),
         )
     })?;
@@ -699,9 +703,10 @@ async fn test_openai_connection(config: &AsrProviderConfig) -> TestResult {
         Err(error) => {
             return TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_code(
                     scope,
                     "client",
+                    ErrorCode::ConnectFailed,
                     format!("Could not initialize the provider HTTP client: {}", error),
                 ),
                 elapsed_ms: 0,

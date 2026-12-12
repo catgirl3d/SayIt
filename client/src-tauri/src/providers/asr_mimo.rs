@@ -5,6 +5,7 @@
 
 use super::diag;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use crate::error_protocol::ErrorCode;
 use std::time::Instant;
 
 const API_URL: &str = "https://api.xiaomimimo.com/v1/chat/completions";
@@ -80,9 +81,10 @@ pub async fn transcribe(
 
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;

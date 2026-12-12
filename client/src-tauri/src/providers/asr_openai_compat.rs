@@ -21,7 +21,7 @@ struct Settings {
 }
 
 fn config_error(message: impl Into<String>) -> String {
-    diag::fail(SCOPE, "config", message.into())
+    diag::fail_code(SCOPE, "config", ErrorCode::ConnectFailed, message.into())
 }
 
 fn read_extra<'a>(config: &'a AsrProviderConfig, key: &str) -> Option<&'a str> {
@@ -93,9 +93,10 @@ fn resolve_settings(config: &AsrProviderConfig) -> Result<Settings, String> {
 fn audio_wav(audio_pcm_b64: &str, sample_rate: u32) -> Result<(bool, Vec<u8>), String> {
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode audio: {}", error),
             )
         })?;
@@ -146,9 +147,10 @@ fn build_request(
     request_timeout: std::time::Duration,
 ) -> Result<reqwest::Request, String> {
     let client = super::http_client::shared_no_redirect().map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "client",
+            ErrorCode::ConnectFailed,
             "Could not initialize the no-redirect HTTP client".to_string(),
         )
     })?;
@@ -165,9 +167,10 @@ fn build_request(
                 .file_name("audio.wav")
                 .mime_str("audio/wav")
                 .map_err(|_| {
-                    diag::fail(
+                    diag::fail_code(
                         SCOPE,
                         "build_request",
+                        ErrorCode::ConnectFailed,
                         "Could not construct audio upload".to_string(),
                     )
                 })?;
@@ -197,9 +200,10 @@ fn build_request(
         }
     }
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "build_request",
+            ErrorCode::ConnectFailed,
             "Could not construct OpenAI-compatible ASR request".to_string(),
         )
     })
@@ -282,45 +286,40 @@ async fn transcribe_with_settings(
     let request_timeout = request_timeout.unwrap_or(TIMEOUT);
     let request = build_request(config, &settings, wav, hotwords, request_timeout)?;
     let client = super::http_client::shared_no_redirect().map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "client",
+            ErrorCode::ConnectFailed,
             "Could not initialize the no-redirect HTTP client".to_string(),
         )
     })?;
     let start = Instant::now();
     let response = client.execute(request).await.map_err(|error| {
         let detail = "OpenAI-compatible ASR request failed; endpoint details omitted".to_string();
-        if error.is_timeout() {
-            diag::fail_code(SCOPE, "http_send", ErrorCode::ProviderTimeout, detail)
-        } else {
-            diag::fail(SCOPE, "http_send", detail)
-        }
+        diag::fail_code(SCOPE, "http_send", diag::reqwest_code(&error), detail)
     })?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let status = response.status();
     let body = response.text().await.map_err(|error| {
         let detail = "Could not read OpenAI-compatible ASR response".to_string();
-        if error.is_timeout() {
-            diag::fail_code(SCOPE, "read_body", ErrorCode::ProviderTimeout, detail)
-        } else {
-            diag::fail(SCOPE, "read_body", detail)
-        }
+        diag::fail_code(SCOPE, "read_body", diag::reqwest_code(&error), detail)
     })?;
     if !status.is_success() {
         return Err(response_error(status, &body));
     }
     let data = serde_json::from_str::<serde_json::Value>(&body).map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_json",
+            ErrorCode::ConnectFailed,
             "OpenAI-compatible ASR returned malformed JSON".to_string(),
         )
     })?;
     let text = extract_transcript(settings.protocol, &data).ok_or_else(|| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_response",
+            ErrorCode::ConnectFailed,
             "OpenAI-compatible ASR response did not contain a transcript".to_string(),
         )
     })?;
