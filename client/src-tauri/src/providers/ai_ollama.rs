@@ -318,7 +318,38 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
 
     match result {
         Ok(resp) if resp.status().is_success() => {
-            let data: serde_json::Value = resp.json().await.unwrap_or_default();
+            let body_text = match resp.text().await {
+                Ok(body_text) => body_text,
+                Err(e) => {
+                    return TestResult {
+                        ok: false,
+                        message: diag::fail_code(
+                            "ai/ollama-test",
+                            "read_body",
+                            diag::reqwest_code(&e),
+                            format!("Failed to read response: {}", e),
+                        ),
+                        elapsed_ms,
+                        detail: format!("Model: {}\nRequest URL: {}", model, url),
+                    };
+                }
+            };
+            let data: serde_json::Value = match serde_json::from_str(&body_text) {
+                Ok(data) => data,
+                Err(_) => {
+                    return TestResult {
+                        ok: false,
+                        message: diag::fail_code(
+                            "ai/ollama-test",
+                            "parse_json",
+                            ErrorCode::ConnectFailed,
+                            "Ollama returned a reply that is not valid JSON".to_string(),
+                        ),
+                        elapsed_ms,
+                        detail: format!("Model: {}\nRequest URL: {}", model, url),
+                    };
+                }
+            };
             let reply = data
                 .get("response")
                 .and_then(|v| v.as_str())
@@ -771,6 +802,32 @@ mod tests {
             .unwrap_err();
 
         assert_safe_completion_error(&error);
+    }
+
+    /// A successful status with a body that is not JSON is a failed connection test, not a
+    /// successful one with an empty reply.
+    #[tokio::test]
+    async fn connection_test_rejects_a_reply_that_is_not_json() {
+        let (api_url, server) = super::super::http_client::test_support::spawn_response_server(
+            200,
+            "not json".to_string(),
+        );
+
+        let result = test_connection(&polish_config(&api_url)).await;
+        server.join().expect("loopback server completed");
+
+        assert!(!result.ok);
+        assert_eq!(
+            crate::error_protocol::decode(&result.message).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{}",
+            result.message
+        );
+        assert!(
+            result.message.contains("not valid JSON"),
+            "{}",
+            result.message
+        );
     }
 
     #[test]
