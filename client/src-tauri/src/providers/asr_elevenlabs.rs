@@ -876,7 +876,7 @@ mod tests {
 
     /// A refused connection fails while sending the request, and its code comes from the
     /// reqwest error kind instead of the message text: the URL below, which reqwest repeats in
-    /// the message, contains 401 and "timeout", which the text rules would read as a rejected
+    /// the message, contains 401 and "timeout", so a code read from the text would be a rejected
     /// key or a timeout.
     #[tokio::test]
     async fn a_refused_connection_is_a_provider_unreachable_failure() {
