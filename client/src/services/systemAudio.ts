@@ -842,7 +842,7 @@ export class SystemAudioSession {
           onResult: (result) => this.receiveLiveResult(generation, result),
           onError: (error) => {
             if (generation !== this.generation || (this.liveSessionId !== null && error.sessionId !== this.liveSessionId)) return
-            this.fail(error.message || t('systemAudio.notReady'))
+            this.fail(error.message ? describeProviderError(error.message).message : t('systemAudio.notReady'), error.message || undefined)
           },
           onWarning: (warning) => {
             if (generation !== this.generation || (this.liveSessionId !== null && warning.sessionId !== this.liveSessionId)) return
@@ -999,7 +999,7 @@ export class SystemAudioSession {
     try {
       live.sendAudio(audio.buffer as ArrayBuffer)
     } catch (error) {
-      this.fail(String(error))
+      this.fail(describeProviderError(error).message, String(error))
       return
     }
     if (generation !== this.generation || live !== this.liveSession) return
@@ -1174,7 +1174,7 @@ export class SystemAudioSession {
     if (!request) return
     this.armLiveSettleFallback(generation, request)
     void live.finalize().catch((error: unknown) => {
-      if (generation === this.generation && live === this.liveSession) this.fail(String(error))
+      if (generation === this.generation && live === this.liveSession) this.fail(describeProviderError(error).message, String(error))
     })
   }
 

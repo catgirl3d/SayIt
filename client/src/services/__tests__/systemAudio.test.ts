@@ -4373,7 +4373,7 @@ describe('system audio subtitle session', () => {
       await settle()
       expect(session.getSnapshot()).toMatchObject({
         state: action === 'pause' ? 'paused' : 'error',
-        error: action === 'pause' ? '' : 'Recognition failed',
+        error: action === 'pause' ? '' : describeProviderError('Recognition failed').message,
       })
       expect(leased).toBe(true)
     })
@@ -4564,7 +4564,7 @@ describe('system audio subtitle session', () => {
       await settle()
 
       expect(session.getSnapshot().state).toBe('error')
-      expect(session.getSnapshot().error).toContain('Finalize failed')
+      expect(session.getSnapshot().error).toBe(describeProviderError('Finalize failed').message)
       expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
       expect(harness.provider.closeLive).toHaveBeenCalled()
     })
@@ -4577,11 +4577,59 @@ describe('system audio subtitle session', () => {
       await settle()
 
       expect(session.getSnapshot().state).toBe('error')
-      expect(session.getSnapshot().error).toContain('PCM send failed')
+      expect(session.getSnapshot().error).toBe(describeProviderError('PCM send failed').message)
       expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
       expect(harness.provider.start).not.toHaveBeenCalled()
       expect(harness.provider.closeLive).toHaveBeenCalled()
       expect(leased).toBe(true)
+    })
+
+    it('explains a live session error event instead of showing the raw envelope', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      const sessionId = harness.sessions[0]!.sessionId
+      const raw = 'sayit_error:provider_unreachable:Deepgram Flux WebSocket reader failed'
+      harness.callbacks[0]?.onError({ sessionId, message: raw, asrEngine: 'deepgram', asrModel: 'flux' })
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toBe(describeProviderError(raw).message)
+      expect(session.getSnapshot().error).not.toContain('sayit_error')
+    })
+
+    it('explains a failed live audio send instead of showing the raw envelope', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      const raw = 'sayit_error:provider_unreachable:Deepgram Flux WebSocket reader failed'
+      harness.sessions[0]!.sendAudio = vi.fn(() => { throw new Error(raw) })
+      frames(1, 0.9)
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toBe(describeProviderError(raw).message)
+      expect(session.getSnapshot().error).not.toContain('sayit_error')
+    })
+
+    it('explains a failed live finalize instead of showing the raw envelope', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      const raw = 'sayit_error:provider_unreachable:Deepgram Flux WebSocket reader failed'
+      harness.sessions[0]!.finalize = vi.fn(async () => { throw new Error(raw) })
+      const captureId = (native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1] as { sessionId: number }).sessionId
+      const frame = captureFrame(captureId, 0.9)
+      deliverFrame(frame)
+      emitLiveIdle({
+        sessionId: captureId,
+        frameSequence: frame.frameSequence,
+        lastFrameCaptureEndUnixUs: frame.captureEndUnixUs,
+        lastAudioCaptureEndUnixUs: frame.captureEndUnixUs,
+        confirmedThroughUnixUs: frame.captureEndUnixUs + 512_000,
+      })
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toBe(describeProviderError(raw).message)
+      expect(session.getSnapshot().error).not.toContain('sayit_error')
     })
 
     it('preserves the live ASR hint warning through display and a provider interruption', async () => {
