@@ -47,6 +47,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
+- Testing an Ollama or OpenAI-compatible AI connection no longer reports success or an empty answer when the server replies with something that is not valid JSON, such as a proxy's web page. The test now fails instead.
 
 #### Speech Recognition and Models
 - When a speech recognition or AI provider rejects a request as invalid (HTTP 422), SayIt now says so and points to the model, language and other settings instead of reporting a connection failure, and file transcription no longer sends that fragment two more times.

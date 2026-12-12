@@ -79,9 +79,10 @@ fn validate_resource_id(id: &str) -> Result<String, String> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
     {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "parse_id",
+            ErrorCode::ConnectFailed,
             "Soniox returned an invalid resource identifier".to_string(),
         ));
     }
@@ -92,9 +93,10 @@ fn parse_resource_id(data: &Value) -> Result<String, String> {
     data.get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "parse_id",
+                ErrorCode::ConnectFailed,
                 "Soniox response is missing a resource id".to_string(),
             )
         })
@@ -106,9 +108,10 @@ fn parse_transcript(data: &Value) -> Result<String, String> {
         .and_then(Value::as_str)
         .map(|text| text.trim().to_string())
         .ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "parse_transcript",
+                ErrorCode::ConnectFailed,
                 "Soniox returned a transcript without a text field".to_string(),
             )
         })
@@ -201,9 +204,10 @@ async fn read_json(scope: &str, response: reqwest::Response, stage: &str) -> Res
         )
     })?;
     serde_json::from_str(&body).map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             scope,
             stage,
+            ErrorCode::ConnectFailed,
             format!("Soniox returned malformed JSON: {}", error),
         )
     })
@@ -227,9 +231,10 @@ fn parse_job_state(data: &Value) -> Result<JobState, String> {
         .map(str::trim)
         .filter(|status| !status.is_empty())
         .ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "parse_status",
+                ErrorCode::ConnectFailed,
                 "Soniox transcription response is missing a status".to_string(),
             )
         })?;
@@ -252,9 +257,10 @@ fn parse_job_state(data: &Value) -> Result<JobState, String> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
         }),
-        other => Err(diag::fail(
+        other => Err(diag::fail_code(
             SCOPE,
             "parse_status",
+            ErrorCode::ConnectFailed,
             format!(
                 "Soniox returned an unexpected transcription status: {}",
                 diag::truncate(other, 80)
@@ -375,16 +381,12 @@ impl PollRetry {
 }
 
 fn request_failure(stage: &str, context: &str, error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        diag::fail_code(
-            SCOPE,
-            stage,
-            ErrorCode::ProviderTimeout,
-            format!("{} timed out: {}", context, error),
-        )
+    let message = if error.is_timeout() {
+        format!("{} timed out: {}", context, error)
     } else {
-        diag::fail(SCOPE, stage, format!("{}: {}", context, error))
-    }
+        format!("{}: {}", context, error)
+    };
+    diag::fail_code(SCOPE, stage, diag::reqwest_code(&error), message)
 }
 
 async fn upload_file(
@@ -398,9 +400,10 @@ async fn upload_file(
         .file_name("audio.wav")
         .mime_str("audio/wav")
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "build_form",
+                ErrorCode::ConnectFailed,
                 format!("Failed to build the audio part: {}", error),
             )
         })?;
@@ -817,9 +820,10 @@ async fn transcribe_with_base(
 
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", error),
             )
         })?;
@@ -848,9 +852,10 @@ async fn transcribe_with_base(
     );
 
     let client = super::http_client::shared_no_redirect().map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "client",
+            ErrorCode::ConnectFailed,
             format!("Could not initialize the provider HTTP client: {}", error),
         )
     })?;
@@ -958,9 +963,10 @@ async fn test_connection_with_base(base: &str, config: &AsrProviderConfig) -> Te
 
 async fn probe_models(base: &str, config: &AsrProviderConfig) -> Result<(), String> {
     let client = super::http_client::shared_no_redirect().map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             TEST_SCOPE,
             "client",
+            ErrorCode::ConnectFailed,
             format!("Could not initialize the provider HTTP client: {}", error),
         )
     })?;
@@ -979,9 +985,10 @@ async fn probe_models(base: &str, config: &AsrProviderConfig) -> Result<(), Stri
         .get("models")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 TEST_SCOPE,
                 "parse_models",
+                ErrorCode::ConnectFailed,
                 "Soniox returned an invalid model list".to_string(),
             )
         })?;
@@ -1115,6 +1122,18 @@ mod tests {
         let unknown = parse_job_state(&json!({ "status": "mystery" })).unwrap_err();
         assert!(unknown.contains("unexpected transcription status"));
         assert!(unknown.contains("mystery"));
+    }
+
+    /// An unknown status is a malformed response, not a classification hint: the provider
+    /// status value below contains 401, "timed out" and "model not found", and the failure
+    /// stays a failed connection.
+    #[test]
+    fn unknown_job_status_with_misleading_text_is_connect_failed() {
+        let error =
+            parse_job_state(&json!({ "status": "401 timed out model not found" })).unwrap_err();
+
+        assert!(error.starts_with("sayit_error:connect_failed:"), "{error}");
+        assert!(error.contains("unexpected transcription status"), "{error}");
     }
 
     #[test]

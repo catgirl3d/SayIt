@@ -319,9 +319,10 @@ enum ChatSendError {
 /// cleanup share the same transport and HTTP failure messages.
 fn chat_send_failure(error: ChatSendError) -> String {
     match error {
-        ChatSendError::Send(e) => diag::fail(
+        ChatSendError::Send(e) => diag::fail_code(
             SCOPE,
             "http_send",
+            diag::reqwest_code(&e),
             format!("HTTP request failed: {}", describe_reqwest_error(&e)),
         ),
         ChatSendError::Http {
@@ -692,10 +693,43 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
     .await
     {
         Ok(sent) => {
+            let body_text = match sent.response.text().await {
+                Ok(body_text) => body_text,
+                Err(e) => {
+                    let elapsed_ms = start.elapsed().as_millis() as u64;
+                    return TestResult {
+                        ok: false,
+                        message: diag::fail_code(
+                            "ai/openai-compat-test",
+                            "read_body",
+                            diag::reqwest_code(&e),
+                            format!("Failed to read response: {}", e),
+                        ),
+                        elapsed_ms,
+                        detail: format!("Model: {}\nRequest URL: {}", config.model, url),
+                    };
+                }
+            };
             // The elapsed time must include reading the body: a slow completion is still
             // connection latency, and the header-only measure understated it.
-            let data: serde_json::Value = sent.response.json().await.unwrap_or_default();
             let elapsed_ms = start.elapsed().as_millis() as u64;
+            let data: serde_json::Value = match serde_json::from_str(&body_text) {
+                Ok(data) => data,
+                Err(_) => {
+                    return TestResult {
+                        ok: false,
+                        message: diag::fail_code(
+                            "ai/openai-compat-test",
+                            "parse_json",
+                            ErrorCode::ConnectFailed,
+                            "OpenAI-compatible AI returned a reply that is not valid JSON"
+                                .to_string(),
+                        ),
+                        elapsed_ms,
+                        detail: format!("Model: {}\nRequest URL: {}", config.model, url),
+                    };
+                }
+            };
             let choice = data.get("choices").and_then(|c| c.get(0));
             let raw_reply = choice
                 .and_then(|c| c.get("message"))
@@ -771,9 +805,10 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
             let elapsed_ms = start.elapsed().as_millis() as u64;
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_code(
                     "ai/openai-compat-test",
                     "http_send",
+                    diag::reqwest_code(&e),
                     format!("Connection failed: {}", describe_reqwest_error(&e)),
                 ),
                 elapsed_ms,
@@ -849,9 +884,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
         )
     })?;
     let data: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "list_parse_json",
+            ErrorCode::ConnectFailed,
             format!(
                 "Failed to parse response: {} response excerpt: {}",
                 e,
@@ -1634,6 +1670,32 @@ mod tests {
             result.message
         );
         server.join().expect("loopback server completed");
+    }
+
+    /// A successful status with a body that is not JSON is a failed connection test, not an
+    /// empty completion.
+    #[tokio::test]
+    async fn connection_test_rejects_a_reply_that_is_not_json() {
+        let (api_url, server) = super::super::http_client::test_support::spawn_response_server(
+            200,
+            "not json".to_string(),
+        );
+
+        let result = test_connection(&polish_config(&api_url)).await;
+        server.join().expect("loopback server completed");
+
+        assert!(!result.ok);
+        assert_eq!(
+            crate::error_protocol::decode(&result.message).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{}",
+            result.message
+        );
+        assert!(
+            result.message.contains("not valid JSON"),
+            "{}",
+            result.message
+        );
     }
 
     /// A reported length stop is a probe failure even when the body contains text, and a

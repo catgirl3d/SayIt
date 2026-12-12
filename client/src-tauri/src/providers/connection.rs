@@ -72,9 +72,10 @@ pub async fn read_json_body(
         )
     })?;
     let data = serde_json::from_str(&body_text).map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             scope,
             "parse_json",
+            ErrorCode::ConnectFailed,
             format!(
                 "Failed to parse response: {} [{}] response excerpt: {}",
                 e,
@@ -160,5 +161,28 @@ mod tests {
         assert!(error.starts_with("sayit_error:"));
         assert!(error.contains("response excerpt"));
         assert!(error.contains("not-json-marker"));
+    }
+
+    /// A successful status with an unreadable body must not be reclassified by numbers or
+    /// words in the body excerpt: the page below contains 401, "timed out" and "model not
+    /// found", and the parse failure is still a failed connection.
+    #[tokio::test]
+    async fn read_json_body_reports_a_malformed_success_as_connect_failed() {
+        let (endpoint, server) = super::super::http_client::test_support::spawn_response_server(
+            200,
+            "<html>401 timed out model not found</html>".to_string(),
+        );
+        let resp = super::super::http_client::shared()
+            .get(&endpoint)
+            .send()
+            .await
+            .unwrap();
+
+        let error = read_json_body(resp, "fixture/scope", "http=200")
+            .await
+            .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.starts_with("sayit_error:connect_failed:"), "{error}");
     }
 }
