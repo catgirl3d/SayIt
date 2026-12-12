@@ -143,6 +143,22 @@ fn status_error(scope: &str, status: reqwest::StatusCode) -> String {
     )
 }
 
+/// Picks the final probe failure. An explicitly recorded transport failure keeps its code; a
+/// rejected HTTP response goes through `fail_http` with the real status, like the transcription
+/// path, so 402 and 408 are not left to the text classifier; everything else falls back to the
+/// text and stage rules.
+fn probe_failure(
+    message: String,
+    transport_code: Option<ErrorCode>,
+    http_status: Option<u16>,
+) -> String {
+    match (transport_code, http_status) {
+        (Some(code), _) => diag::fail_code(TEST_SCOPE, "probe", code, message),
+        (None, Some(status)) => diag::fail_http(TEST_SCOPE, "probe", status, message),
+        (None, None) => diag::fail(TEST_SCOPE, "probe", message),
+    }
+}
+
 fn endpoint(model: &str) -> String {
     let mut url = reqwest::Url::parse(API_BASE).expect("Gemini API base URL must be valid");
     url.path_segments_mut()
@@ -395,6 +411,9 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     // Set when sending the request or reading its body fails, so the final match can use the
     // transport code instead of letting the text classifier guess.
     let mut transport_code = None;
+    // Set when the provider rejects the probe with a non-success status, so the final match can
+    // classify by that status instead of scanning the message.
+    let mut http_status = None;
     let result = async {
         let client = super::http_client::shared_no_redirect().map_err(|error| {
             format!(
@@ -410,6 +429,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         })?;
         let status = response.status();
         if !status.is_success() {
+            http_status = Some(status.as_u16());
             return Err(status_error_message(status));
         }
         let body = response.text().await.map_err(|error| {
@@ -427,10 +447,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         Ok(()) => super::connection::success_result(elapsed_ms, format!("Model: {}", model)),
         Err(message) => TestResult {
             ok: false,
-            message: match transport_code {
-                Some(code) => diag::fail_code(TEST_SCOPE, "probe", code, message),
-                None => diag::fail(TEST_SCOPE, "probe", message),
-            },
+            message: probe_failure(message, transport_code, http_status),
             elapsed_ms,
             detail: format!("Model: {}", model),
         },
@@ -711,6 +728,42 @@ mod tests {
         assert!(error.contains("401"));
         assert!(!error.contains(marker));
         assert!(!error.contains("response-header-marker"));
+    }
+
+    /// The probe used to turn a rejected status into text and let the text rules guess, so a
+    /// 402 or a 408 became connect_failed. The real status must decide, and the message text
+    /// stays the same.
+    #[test]
+    fn probe_failure_classifies_a_rejected_status_by_the_real_status() {
+        for (status, expected) in [
+            (401, "provider_bad_key"),
+            (402, "provider_insufficient_balance"),
+            (408, "provider_timeout"),
+            (500, "connect_failed"),
+        ] {
+            let status_code = reqwest::StatusCode::from_u16(status).unwrap();
+            let message = status_error_message(status_code);
+            let failure = probe_failure(message.clone(), None, Some(status));
+            assert_eq!(
+                crate::error_protocol::decode(&failure),
+                Some((expected, message.as_str())),
+                "status={status} failure={failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_failure_keeps_an_explicit_transport_code_over_the_status() {
+        let failure = probe_failure(
+            "Connection failed: timed out".to_string(),
+            Some(ErrorCode::ProviderTimeout),
+            Some(500),
+        );
+        assert_eq!(
+            crate::error_protocol::decode(&failure).map(|(code, _)| code),
+            Some("provider_timeout"),
+            "{failure}"
+        );
     }
 
     fn live_config(api_key: &str, extra: serde_json::Value) -> AsrProviderConfig {
