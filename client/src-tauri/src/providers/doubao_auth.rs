@@ -16,6 +16,7 @@
 // 这里刻意不保留历史上那个 `if app_id.is_empty() { app_id = api_key }` 的回退：
 // 它既发不出正确的新版请求头，还会把密钥当 uid 塞进请求体。
 
+use super::doubao_protocol;
 use super::types::AsrProviderConfig;
 use crate::error_protocol::ErrorCode;
 
@@ -158,24 +159,37 @@ pub(super) fn status_error_code(code: &str) -> Option<ErrorCode> {
     }
 }
 
-/// 从服务端返回的 JSON 里取出状态码并翻成人话，拼成可直接展示的后缀。
-/// 拿不到码就返回空串，调用方直接拼接即可。
+/// Reads the `code` field of a server payload as a string. Volcengine sends it as either a
+/// number or a string, and both forms are accepted.
+fn payload_code(payload: &str) -> Option<String> {
+    let json = serde_json::from_str::<serde_json::Value>(payload).ok()?;
+    json.get("code").map(|v| match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    })
+}
+
+/// Takes the status code from the server's JSON and turns it into plain language, as a suffix
+/// ready for display. Without a code it returns an empty string, so the caller can append the
+/// result directly.
 pub fn explain_payload(payload: &str) -> String {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return String::new();
-    };
-    // code 可能是数字也可能是字符串，两种都取
-    let code = json
-        .get("code")
-        .map(|v| match v {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
-    match explain_status_code(&code) {
+    match payload_code(payload)
+        .as_deref()
+        .and_then(explain_status_code)
+    {
         Some(text) => format!("（{}）", text),
         None => String::new(),
     }
+}
+
+/// Picks the failure category for a server response. The error code field of the frame comes
+/// first: the protocol documents it as the place for the error code. The JSON `code` in the
+/// payload, which [`explain_payload`] reads for the hint, is the fallback. A response with
+/// neither is a failed connection.
+pub(super) fn response_error_code(resp: &doubao_protocol::ServerResponse) -> ErrorCode {
+    status_error_code(&resp.error_code.to_string())
+        .or_else(|| status_error_code(&payload_code(&resp.payload).unwrap_or_default()))
+        .unwrap_or(ErrorCode::ConnectFailed)
 }
 
 /// 从 WebSocket 握手响应里取 X-Tt-Logid 并写日志。

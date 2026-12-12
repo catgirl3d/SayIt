@@ -76,7 +76,6 @@ pub struct ServerResponse {
     pub is_last: bool,
     pub payload: String,
     pub is_error: bool,
-    #[allow(dead_code)]
     pub error_code: u32,
 }
 
