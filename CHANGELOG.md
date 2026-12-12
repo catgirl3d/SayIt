@@ -40,7 +40,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - When live recognition fails during computer subtitles, the subtitles window now shows a clear, translated explanation, such as an unreachable provider or a timeout, instead of the provider's raw technical message.
 
 #### Desktop Client
-- The support bundle no longer reports every recording as a provider timeout. It now lists each failed cloud recognition or AI provider request as a provider failure, with its error code and whether it came from speech recognition or AI.
+- The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, and a long log keeps its most recent events.
 
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.

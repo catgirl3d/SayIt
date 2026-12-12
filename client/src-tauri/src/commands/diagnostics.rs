@@ -282,6 +282,21 @@ const MAX_LINES: usize = 10_000;
 const MAX_EVENTS: usize = 500;
 const MAX_ARCHIVE_BYTES: usize = 512 * 1024;
 
+/// Counts what the report shows apart: `errorCount` covers only the frontend log events the
+/// user could have seen at error severity, while a provider failure line is a diagnostic
+/// duplicate of the same failure and gets its own `providerFailureCount`.
+fn public_event_counts(events: &[PublicEvent]) -> (usize, usize) {
+    let errors = events
+        .iter()
+        .filter(|event| event.severity == "error" && event.event_kind == "log_event")
+        .count();
+    let provider_failures = events
+        .iter()
+        .filter(|event| event.event_kind == "provider_failure")
+        .count();
+    (errors, provider_failures)
+}
+
 fn normalize_enum(value: &str, allowed: &[&'static str]) -> &'static str {
     allowed
         .iter()
@@ -418,10 +433,13 @@ fn envelope_error_code(message: &str) -> Option<&'static str> {
 }
 
 /// Text after the `FAILED` marker of a Rust provider failure line. The marker must follow the
-/// `<scope> <stage>` pair, so a provider message that merely mentions `FAILED` is not a
-/// failure line.
+/// `<scope> <stage>` pair and be a whole token, so a detail that begins with `FAILED_...`
+/// (for example `FAILED_PRECONDITION`) or `FAILED:` is not a failure line.
 fn provider_failure_tail(message: &str) -> Option<&str> {
     let (head, tail) = message.split_once(" FAILED")?;
+    if !(tail.is_empty() || tail.starts_with(' ')) {
+        return None;
+    }
     (head.split_whitespace().count() == 2).then_some(tail)
 }
 
@@ -450,8 +468,18 @@ fn public_events_from_bytes(
     now: chrono::DateTime<chrono::Local>,
 ) -> Vec<PublicEvent> {
     let cutoff = occurrence_cutoff(occurrence);
+    // A line terminator is not an extra empty line: without this, a file of exactly MAX_LINES
+    // lines ending in '\n' splits into MAX_LINES + 1 chunks and the drain below drops the
+    // oldest real line instead of the empty tail.
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    // The tail of the file is the most recent part, so when the bundle keeps fewer lines than
+    // the file holds, the newest lines are the ones that survive.
+    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    if lines.len() > MAX_LINES {
+        lines.drain(..lines.len() - MAX_LINES);
+    }
     let mut events = Vec::new();
-    for raw_line in bytes.split(|byte| *byte == b'\n').take(MAX_LINES) {
+    for raw_line in lines {
         if raw_line.len() > MAX_LINE_BYTES {
             continue;
         }
@@ -464,9 +492,6 @@ fn public_events_from_bytes(
         if cutoff.is_some_and(|cutoff| !parsed.timestamps.any_at_or_after(cutoff)) {
             continue;
         }
-        if events.len() >= MAX_EVENTS {
-            break;
-        }
         let timestamp = parsed.timestamps.closest_to(now);
         let age_minutes = now.signed_duration_since(timestamp).num_minutes().max(0) as u64;
         events.push(PublicEvent {
@@ -476,6 +501,11 @@ fn public_events_from_bytes(
             event_kind: parsed.event_kind,
             error_code: parsed.error_code,
         });
+    }
+    // Lines are chronological, so the newest events sit at the end; drop the oldest overflow.
+    if events.len() > MAX_EVENTS {
+        let excess = events.len() - MAX_EVENTS;
+        events.drain(..excess);
     }
     events
 }
@@ -539,8 +569,30 @@ fn parse_public_line(line: &str) -> Option<PublicLine> {
     })
 }
 
+/// Combines per-file event lists into the newest `MAX_EVENTS` events in chronological order.
+///
+/// `per_file` arrives newest file first and every inner list is chronological. Truncating the
+/// concatenation would keep the oldest lines of the boundary file, because that concatenation
+/// is ordered newest file first; instead each file contributes its newest events, and the
+/// result is reversed to put the oldest kept file first.
+fn newest_public_events(per_file: Vec<Vec<PublicEvent>>) -> Vec<PublicEvent> {
+    let mut kept: Vec<Vec<PublicEvent>> = Vec::new();
+    let mut remaining = MAX_EVENTS;
+    for mut events in per_file {
+        if remaining == 0 {
+            break;
+        }
+        let start = events.len().saturating_sub(remaining);
+        remaining -= events.len() - start;
+        events.drain(..start);
+        kept.push(events);
+    }
+    kept.into_iter().rev().flatten().collect()
+}
+
 fn read_public_events(occurrence: &str) -> (Vec<PublicEvent>, usize) {
-    let mut events = Vec::new();
+    let mut per_file: Vec<Vec<PublicEvent>> = Vec::new();
+    let mut collected = 0;
     let mut files_scanned = 0;
     let now = chrono::Local::now();
     for filename in ["sayit.log", "sayit.1.log", "sayit.2.log", "sayit.3.log"] {
@@ -566,13 +618,14 @@ fn read_public_events(occurrence: &str) -> (Vec<PublicEvent>, usize) {
             .take(MAX_LOG_BYTES as u64)
             .read_to_end(&mut bytes)
             .ok();
-        events.extend(public_events_from_bytes(&bytes, occurrence, now));
-        if events.len() >= MAX_EVENTS {
-            events.truncate(MAX_EVENTS);
+        let events = public_events_from_bytes(&bytes, occurrence, now);
+        collected += events.len();
+        per_file.push(events);
+        if collected >= MAX_EVENTS {
             break;
         }
     }
-    (events, files_scanned)
+    (newest_public_events(per_file), files_scanned)
 }
 
 fn write_json_entry<W: Write + Seek>(
@@ -593,16 +646,13 @@ fn create_public_bundle_at(req: &PublicBundleRequest, zip_path: &Path) -> Result
     let occurrence = normalize_occurrence(&req.issue_occurrence);
     let environment = normalize_environment(&req.environment);
     let (events, files_scanned) = read_public_events(occurrence);
-    let errors = events
-        .iter()
-        .filter(|event| event.severity == "error")
-        .count();
+    let (errors, provider_failures) = public_event_counts(&events);
     let warnings = events
         .iter()
         .filter(|event| event.severity == "warning")
         .count();
     let manifest = serde_json::json!({ "formatVersion": 1, "appVersion": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS });
-    let summary = serde_json::json!({ "occurrenceCategory": occurrence, "filesScanned": files_scanned, "eventCount": events.len(), "errorCount": errors, "warningCount": warnings });
+    let summary = serde_json::json!({ "occurrenceCategory": occurrence, "filesScanned": files_scanned, "eventCount": events.len(), "errorCount": errors, "providerFailureCount": provider_failures, "warningCount": warnings });
     let file = std::fs::File::create(zip_path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipWriter::new(file);
     let options =
@@ -940,6 +990,37 @@ mod tests {
         assert!(value.get("errorCode").is_none());
     }
 
+    /// Only a whole `FAILED` token marks a provider failure: a detail that starts with
+    /// `FAILED_SOMETHING` (a server close reason such as FAILED_PRECONDITION) or with
+    /// `FAILED:` is ordinary text, not a second failure.
+    #[test]
+    fn provider_failed_marker_must_be_a_whole_token() {
+        let now = chrono::Local::now();
+        let ts = now.format("%Y-%m-%d %H:%M:%S");
+        for detail in [
+            "closed_before_finished FAILED_PRECONDITION: x",
+            "FAILED_PRECONDITION: x",
+            "FAILED: quota",
+        ] {
+            let line = format!("[{ts}] [RUST] [provider] deepgram/asr recv {detail}");
+            assert!(
+                public_events_from_bytes(line.as_bytes(), "older", now).is_empty(),
+                "{line}"
+            );
+        }
+
+        for detail in ["FAILED code=provider_bad_key x", "FAILED"] {
+            let line = format!("[{ts}] [RUST] [provider] deepgram/asr recv {detail}");
+            let events = public_events_from_bytes(line.as_bytes(), "older", now);
+            assert_eq!(events.len(), 1, "{line}");
+            assert_eq!(events[0].event_kind, "provider_failure", "{line}");
+        }
+        assert_eq!(
+            provider_failure_code("deepgram/asr recv FAILED code=provider_bad_key x"),
+            Some("provider_bad_key")
+        );
+    }
+
     #[test]
     fn provider_failure_category_comes_from_the_scope() {
         let now = chrono::Local::now();
@@ -1041,6 +1122,97 @@ mod tests {
             public_events_from_bytes(input.as_bytes(), "older", now).len(),
             MAX_EVENTS
         );
+    }
+
+    /// When the window holds more events than the bundle keeps, the newest events survive in
+    /// chronological order instead of the oldest ones.
+    #[test]
+    fn public_events_keep_the_newest_when_the_window_overflows() {
+        let now = chrono::Local::now();
+        let total = MAX_EVENTS + 5;
+        let mut input = String::new();
+        for index in 0..total {
+            let timestamp = now - chrono::Duration::minutes((total - 1 - index) as i64);
+            input.push_str(&format!(
+                "[{}] [INFO] [system] event {}\n",
+                timestamp.format("%Y-%m-%d %H:%M:%S"),
+                index
+            ));
+        }
+        let events = public_events_from_bytes(input.as_bytes(), "older", now);
+        assert_eq!(events.len(), MAX_EVENTS);
+        assert_eq!(events.first().unwrap().age_minutes, 499);
+        assert_eq!(events.last().unwrap().age_minutes, 0);
+    }
+
+    /// Across rotated files the limit keeps the newest events of each file, so the boundary
+    /// file contributes the events directly before the rotation, not its oldest lines, and the
+    /// combined timeline stays chronological.
+    #[test]
+    fn newest_public_events_keeps_the_newest_across_file_boundaries() {
+        fn event(age_minutes: u64) -> PublicEvent {
+            PublicEvent {
+                age_minutes,
+                severity: "info",
+                category: "system",
+                event_kind: "log_event",
+                error_code: None,
+            }
+        }
+
+        // Old file: 1000 events in event order, index 0 is the oldest. Newest file: 100 events.
+        let older: Vec<PublicEvent> = (0..1000u64).map(|index| event(10_000 - index)).collect();
+        let newest: Vec<PublicEvent> = (0..100u64).map(|index| event(500 - index)).collect();
+
+        let events = newest_public_events(vec![newest, older]);
+
+        assert_eq!(events.len(), MAX_EVENTS);
+        // The newest 400 events of the old file (index 600..999) plus the whole newest file.
+        assert_eq!(events.first().unwrap().age_minutes, 10_000 - 600);
+        assert_eq!(events.last().unwrap().age_minutes, 500 - 99);
+        assert!(
+            events
+                .windows(2)
+                .all(|pair| pair[0].age_minutes >= pair[1].age_minutes),
+            "the combined timeline must be chronological"
+        );
+    }
+
+    /// A file of exactly MAX_LINES lines that ends with a newline must keep its first line: the
+    /// trailing terminator is not an extra empty line, so the oldest-line drain must not run.
+    #[test]
+    fn public_events_do_not_lose_the_first_line_at_the_line_limit() {
+        let now = chrono::Local::now();
+        let mut input = format!(
+            "[{}] [INFO] [system] first\n",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        for _ in 1..MAX_LINES {
+            input.push_str("not a log line\n");
+        }
+        let events = public_events_from_bytes(input.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+    }
+
+    /// The Rust failure line duplicates the error the user already saw on the frontend, so the
+    /// user-visible error count excludes it and the provider count carries it instead.
+    #[test]
+    fn summary_counts_provider_failures_apart_from_user_visible_errors() {
+        let now = chrono::Local::now();
+        let timestamp = now.format("%Y-%m-%d %H:%M:%S");
+        let lines = [
+            format!(
+                "[{timestamp}] [RUST] [provider] deepgram/asr http_send FAILED code=provider_unreachable Deepgram batch request failed"
+            ),
+            format!(
+                "[{timestamp}] [ERROR] [cloud_api] Processing failed {{\"error\":\"sayit_error:provider_unreachable:Deepgram batch request failed\"}}"
+            ),
+            format!(
+                "[{timestamp}] [ERROR] [backend] sayit_error:provider_unreachable:Deepgram batch request failed"
+            ),
+        ];
+        let events = public_events_from_bytes(lines.join("\n").as_bytes(), "older", now);
+        assert_eq!(public_event_counts(&events), (2, 1));
     }
 
     #[test]
