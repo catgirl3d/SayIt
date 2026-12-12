@@ -17,6 +17,7 @@
 // 它既发不出正确的新版请求头，还会把密钥当 uid 塞进请求体。
 
 use super::types::AsrProviderConfig;
+use crate::error_protocol::ErrorCode;
 
 /// 豆包 Seed-ASR 2.0 流式资源 ID。小时版（包时）与并发版（按量）是两种计费方式，
 /// 同一个账号通常只开通其中之一，所以连接时要依次尝试。
@@ -130,6 +131,30 @@ pub fn explain_status_code(code: &str) -> Option<&'static str> {
                 None
             }
         }
+    }
+}
+
+/// Maps a Volcengine status code to the failure category the UI acts on.
+///
+/// Sources: the streaming ASR error-code table (https://www.volcengine.com/docs/6561/1354869)
+/// and the flash error-code table (https://www.volcengine.com/docs/6561/1631584). `45000030` is
+/// the same live measurement that [`explain_status_code`] describes.
+///
+/// Deliberate omissions:
+/// - `45000081` (packet-wait timeout) is **not** a timeout: `provider_timeout` would say the
+///   provider was slow, while here our own sending stalled, and that code would stop the window
+///   retry in file transcription. It stays `connect_failed`, and the hint names the cause.
+/// - `55000031` and the `550xxxxx` family: there is no "provider overloaded" code, so
+///   `connect_failed` keeps the retry available.
+/// - Unknown `45xxxxxx` values get no category: like [`explain_status_code`], which gives them
+///   only a family hint, this table does not guess a specific meaning.
+pub(super) fn status_error_code(code: &str) -> Option<ErrorCode> {
+    match code.trim() {
+        "45000001" => Some(ErrorCode::ProviderBadRequest),
+        "45000002" => Some(ErrorCode::ProviderInvalidAudio),
+        "45000151" => Some(ErrorCode::ProviderInvalidAudio),
+        "45000030" => Some(ErrorCode::ProviderForbidden),
+        _ => None,
     }
 }
 
@@ -294,6 +319,38 @@ mod tests {
         assert_eq!(explain_status_code("20000000"), None);
         assert_eq!(explain_status_code(""), None);
         assert_eq!(explain_status_code("abc"), None);
+    }
+
+    /// Only codes with a proven meaning get a category. Everything else returns `None` so each
+    /// call site keeps its own fallback (usually `connect_failed`) instead of inventing one.
+    #[test]
+    fn maps_the_documented_status_codes_and_nothing_else() {
+        assert_eq!(
+            status_error_code("45000001"),
+            Some(ErrorCode::ProviderBadRequest)
+        );
+        assert_eq!(
+            status_error_code("45000002"),
+            Some(ErrorCode::ProviderInvalidAudio)
+        );
+        assert_eq!(
+            status_error_code("45000151"),
+            Some(ErrorCode::ProviderInvalidAudio)
+        );
+        assert_eq!(
+            status_error_code("45000030"),
+            Some(ErrorCode::ProviderForbidden)
+        );
+        for code in [
+            "45000081", "55000031", "55000001", "45009999", "20000000", "20000003", "",
+        ] {
+            assert_eq!(status_error_code(code), None, "code={code}");
+        }
+        // Surrounding whitespace is ignored.
+        assert_eq!(
+            status_error_code(" 45000001 "),
+            Some(ErrorCode::ProviderBadRequest)
+        );
     }
 
     /// 返回体里的 code 可能是数字也可能是字符串，两种都要认。
