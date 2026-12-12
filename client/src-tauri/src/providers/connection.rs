@@ -64,9 +64,10 @@ pub async fn read_json_body(
     http_summary: &str,
 ) -> Result<(String, serde_json::Value), String> {
     let body_text = resp.text().await.map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             scope,
             "read_body",
+            diag::reqwest_code(&e),
             format!("Failed to read response: {}", e),
         )
     })?;

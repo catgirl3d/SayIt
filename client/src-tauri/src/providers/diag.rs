@@ -311,6 +311,56 @@ mod tests {
         }
     }
 
+    /// The transport rule must key off the reqwest error kind, because reqwest's Display for a
+    /// timeout carries no "timed out" text and the stage rule would otherwise report an
+    /// unreachable provider.
+    #[tokio::test]
+    async fn reqwest_failures_are_classified_by_kind() {
+        use super::super::http_client::test_support;
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(100))
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        let (endpoint, server) = test_support::spawn_delayed_response_server(
+            std::time::Duration::from_millis(500),
+            200,
+            "{}".to_string(),
+        );
+        let error = client.get(&endpoint).send().await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(reqwest_code(&error), ErrorCode::ProviderTimeout);
+
+        let (endpoint, server) = test_support::spawn_response_server_with_delayed_body(
+            std::time::Duration::from_millis(500),
+            200,
+            "{}".to_string(),
+        );
+        let response = client.get(&endpoint).send().await.unwrap();
+        let error = response.text().await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(reqwest_code(&error), ErrorCode::ProviderTimeout);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        // A refused loopback connection is immediate; the short timeout client is not reused here
+        // so a slow accept can never turn this case into a timeout.
+        let unreachable_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let error = unreachable_client
+            .get(format!("http://{}/response", address))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(reqwest_code(&error), ErrorCode::ProviderUnreachable);
+    }
+
     #[test]
     fn classifies_provider_failures_before_the_detail_is_translated() {
         assert_eq!(
@@ -322,7 +372,7 @@ mod tests {
             ErrorCode::ProviderRateLimit
         );
         assert_eq!(
-            classify_failure("http_send", "request timed out"),
+            classify_failure("connect", "Deepgram WebSocket connection timed out"),
             ErrorCode::ProviderTimeout
         );
         assert_eq!(

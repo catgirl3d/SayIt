@@ -327,10 +327,14 @@ async fn transcribe_batch(
         )
     })?;
     let start = Instant::now();
-    let response = client
-        .execute(request)
-        .await
-        .map_err(|error| diag::fail(SCOPE, "http_send", format!("Request failed: {}", error)))?;
+    let response = client.execute(request).await.map_err(|error| {
+        diag::fail_code(
+            SCOPE,
+            "http_send",
+            diag::reqwest_code(&error),
+            format!("Request failed: {}", error),
+        )
+    })?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let status = response.status();
     let http_summary = format!("http={}", status.as_u16());
@@ -339,9 +343,10 @@ async fn transcribe_batch(
     }
 
     let response_body = response.text().await.map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "read_body",
+            diag::reqwest_code(&error),
             format!("Failed to read response: {}", error),
         )
     })?;

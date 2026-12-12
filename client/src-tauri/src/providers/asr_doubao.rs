@@ -109,7 +109,14 @@ pub async fn transcribe(
         .timeout(request_timeout.unwrap_or(std::time::Duration::from_secs(60)))
         .send()
         .await
-        .map_err(|e| diag::fail(SCOPE, "http_send", format!("HTTP request failed: {}", e)))?;
+        .map_err(|e| {
+            diag::fail_code(
+                SCOPE,
+                "http_send",
+                diag::reqwest_code(&e),
+                format!("HTTP request failed: {}", e),
+            )
+        })?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let http_summary = diag::http_summary(resp.status(), resp.headers());
@@ -320,9 +327,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         }
         Err(e) => TestResult {
             ok: false,
-            message: diag::fail(
+            message: diag::fail_code(
                 "doubao/flash-test",
                 "http_send",
+                diag::reqwest_code(&e),
                 format!("Connection failed: {}", e),
             ),
             elapsed_ms,
