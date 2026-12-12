@@ -36,6 +36,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Dictionary terms now reach Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe through OpenRouter. Qwen Audio 3.1 ASR Flash transcribes without dictionary terms.
 
 ### Fixed
+#### Desktop Client
+- The support bundle no longer reports every recording as a provider timeout, and it now includes the error codes of failed cloud recognition and AI provider requests.
+
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
 - AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
