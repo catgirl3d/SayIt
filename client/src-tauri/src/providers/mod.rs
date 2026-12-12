@@ -23,6 +23,7 @@ pub mod asr_qwen_realtime;
 pub mod asr_soniox;
 pub mod capabilities;
 pub mod connection;
+pub mod dashscope;
 pub mod diag;
 pub mod doubao_auth;
 pub mod doubao_protocol;

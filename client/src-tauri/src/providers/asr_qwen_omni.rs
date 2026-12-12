@@ -2,6 +2,7 @@
 // Manual mode: send audio → commit → create_response → receive text.
 // Acts as both ASR and AI; the output modality is text only.
 
+use super::dashscope::{close_frame_reason, is_rate_limited};
 use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
@@ -108,25 +109,6 @@ fn pacing_due(sent_bytes: u64, next_bytes: u64, pacing: Pacing) -> Option<Durati
 /// same rule: one speed for the whole recording, chosen from its length.
 pub(super) fn upload_due(sent_bytes: u64, next_bytes: u64, audio_sec: f64) -> Option<Duration> {
     pacing_due(sent_bytes, next_bytes, pacing_for(audio_sec))
-}
-
-/// Whether the server's message is the specific upload-speed rejection.
-///
-/// `1007` alone is the generic WebSocket "invalid frame payload data" code, so
-/// it is not enough: a malformed frame must not be uploaded again for nothing.
-/// We require either the server's exact wording or a 1007 whose reason mentions
-/// traffic, a rate limit, or an exceeded rate. A bare "limit" is not enough:
-/// payload-size failures also use that word.
-fn is_rate_limited(error: &str) -> bool {
-    let lower = error.to_lowercase();
-    if lower.contains("input traffic exceeds") {
-        return true;
-    }
-    lower.contains("code=1007")
-        && (lower.contains("traffic")
-            || lower.contains("rate limit")
-            || lower.contains("rate-limit")
-            || lower.contains("rate exceeded"))
 }
 
 /// Whether a WebSocket write/read failed because the connection itself went
@@ -403,13 +385,6 @@ fn apply_event(event: &serde_json::Value, transcript: &mut OmniTranscript) -> Ev
         _ => {}
     }
     EventStep::Continue
-}
-
-/// The close code and reason of a WebSocket close frame. Also used by the Qwen realtime one-shot path.
-pub(super) fn close_frame_reason(frame: Option<tungstenite::protocol::CloseFrame<'_>>) -> String {
-    frame
-        .map(|f| format!("code={} reason={}", f.code, diag::truncate(&f.reason, 200)))
-        .unwrap_or_else(|| "No details".to_string())
 }
 
 /// Whether this end condition is the upload-speed rejection. A matching close
