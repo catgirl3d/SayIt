@@ -612,14 +612,13 @@ mod tests {
             ""
         );
         assert!(parse_response(&serde_json::json!({})).is_err());
-        assert!(
-            parse_response_status(
-                reqwest::StatusCode::UNAUTHORIZED,
-                r#"{"error":{"message":"invalid key"}}"#,
-            )
-            .unwrap_err()
-            .contains("401")
-        );
+        let unauthorized = parse_response_status(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"invalid key"}}"#,
+        )
+        .unwrap_err();
+        assert!(unauthorized.contains("401"));
+        assert!(unauthorized.starts_with("sayit_error:provider_bad_key:"));
         assert!(parse_response_status(reqwest::StatusCode::OK, "not json",).is_err());
     }
 
@@ -632,6 +631,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("401"));
+        assert!(error.starts_with("sayit_error:provider_bad_key:"));
         assert!(!error.contains(marker));
         assert!(!error.contains("response-header-marker"));
     }

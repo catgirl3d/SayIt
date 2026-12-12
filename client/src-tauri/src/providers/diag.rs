@@ -184,7 +184,9 @@ fn classify_failure(stage: &str, message: &str) -> ErrorCode {
 }
 
 /// The one HTTP-status-to-code table shared by every provider and by `fail_http`. `None` means
-/// the status has no fixed meaning on its own, so the text rules and the stage rule decide.
+/// the status has no fixed meaning on its own: `fail_http` then applies the text rules (but not
+/// the stage rule, because a response did arrive), while callers that go through `fail_code`
+/// choose their own fallback code.
 pub fn code_for_status(status: u16) -> Option<ErrorCode> {
     match status {
         401 => Some(ErrorCode::ProviderBadKey),

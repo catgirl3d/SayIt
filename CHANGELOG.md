@@ -49,11 +49,11 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 
 #### Speech Recognition and Models
-- An out-of-credit response (HTTP 402) from Deepgram or Groq is now reported as insufficient balance, and file transcription no longer sends the fragment two more times. A provider's own request timeout (HTTP 408) is now reported as a timeout, and an ElevenLabs "not found" response as a missing model, instead of a connection failure.
+- An out-of-credit response (HTTP 402) from a cloud speech recognition or AI provider is now reported as insufficient balance instead of a connection failure, and file transcription no longer sends such a fragment two more times. A provider's own request timeout (HTTP 408) is now reported as a timeout, and an ElevenLabs "not found" response as a missing model, instead of a connection failure.
 - Gemini Live now reports a rejected API key, a denied permission or a missing model as such, instead of an unreachable service or a connection failure.
 - Request timeouts from cloud speech recognition and AI providers are now reported as timeouts instead of an unreachable service, and file transcription no longer sends a timed-out fragment two more times.
-- When a live speech recognition service refuses the connection with a server error, SayIt now reports a failed connection instead of suggesting a network or proxy problem.
-- Errors from cloud speech recognition and AI providers are no longer shown as a rejected key, a missing model, a timeout, or a rate limit just because the provider's request ID or reply contains a number such as 401, 404, or 429, or a word such as "quota", "unauthorized", or "timeout". SayIt now goes by the HTTP status the provider actually returned and the error type it has already identified, not by the wording of the reply.
+- When a live speech recognition service rejects the connection with an HTTP error that does not name a specific cause, such as a server error, SayIt now reports a failed connection instead of suggesting a network or proxy problem.
+- Errors from cloud speech recognition and AI providers are no longer shown as a rejected key, a missing model, a timeout, or a rate limit just because the provider's request ID or reply contains a number such as 401, 404, or 429, or a word such as "quota", "unauthorized", or "timeout". SayIt now goes by the HTTP status the provider actually returned and the error type it has already identified, and reads the wording of the reply only when the status alone does not settle the cause.
 - Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
 - When SayIt re-downloads a model file automatically after a failed integrity check, the model card no longer shows a download error with Retry buttons while the new download starts.
 
