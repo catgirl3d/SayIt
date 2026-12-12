@@ -1071,19 +1071,25 @@ async fn open_realtime_session(
         let on_error: Arc<dyn Fn(asr_deepgram_live::KeepAliveError) + Send + Sync> =
             Arc::new(move |failure| {
                 keepalive_active.store(false, Ordering::SeqCst);
-                let message = match failure {
-                    asr_deepgram_live::KeepAliveError::Write(error) => {
-                        format!("Deepgram KeepAlive write failed: {}", error)
-                    }
-                    asr_deepgram_live::KeepAliveError::TimedOut => {
-                        "Deepgram KeepAlive write timed out".to_string()
-                    }
+                let failure = match failure {
+                    asr_deepgram_live::KeepAliveError::Write(error) => diag::fail_code(
+                        SCOPE,
+                        "keepalive",
+                        diag::websocket_code(&error),
+                        format!("Deepgram KeepAlive write failed: {}", error),
+                    ),
+                    asr_deepgram_live::KeepAliveError::TimedOut => diag::fail_code(
+                        SCOPE,
+                        "keepalive_timeout",
+                        ErrorCode::ProviderTimeout,
+                        "Deepgram KeepAlive write timed out".to_string(),
+                    ),
                 };
                 keepalive_emitter(
                     asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                     serde_json::json!({
                         "sessionId": keepalive_session_id,
-                        "message": message,
+                        "message": failure,
                     }),
                 );
             });
@@ -1134,11 +1140,17 @@ async fn run_realtime_reader(
                 drop(s);
                 if active.load(Ordering::SeqCst) {
                     if let Some(session_id) = &session_id {
+                        let failure = diag::fail_code(
+                            SCOPE,
+                            "closed_unexpectedly",
+                            ErrorCode::ConnectFailed,
+                            "Deepgram closed the live stream unexpectedly".to_string(),
+                        );
                         emitter(
                             DEEPGRAM_LIVE_ERROR_EVENT,
                             serde_json::json!({
                                 "sessionId": session_id,
-                                "message": "Deepgram closed the live stream unexpectedly",
+                                "message": failure,
                             }),
                         );
                         terminal_error_emitted = true;
@@ -1147,17 +1159,24 @@ async fn run_realtime_reader(
                 break;
             }
             Err(error) => {
+                let code = diag::websocket_code(&error);
                 let mut s = state.lock().await;
-                s.transport_error = Some((diag::websocket_code(&error), error.to_string()));
+                s.transport_error = Some((code, error.to_string()));
                 s.finished = true;
                 drop(s);
                 if active.load(Ordering::SeqCst) {
                     if let Some(session_id) = &session_id {
+                        let failure = diag::fail_code(
+                            SCOPE,
+                            "reader",
+                            code,
+                            format!("Deepgram WebSocket reader failed: {}", error),
+                        );
                         emitter(
                             DEEPGRAM_LIVE_ERROR_EVENT,
                             serde_json::json!({
                                 "sessionId": session_id,
-                                "message": format!("Deepgram WebSocket reader failed: {}", error),
+                                "message": failure,
                             }),
                         );
                         terminal_error_emitted = true;
@@ -1189,11 +1208,17 @@ async fn run_realtime_reader(
                 }
                 ServerEvent::Metadata => {
                     if active.load(Ordering::SeqCst) {
+                        let failure = diag::fail_code(
+                            SCOPE,
+                            "ended_unexpectedly",
+                            ErrorCode::ConnectFailed,
+                            "Deepgram ended the live stream unexpectedly".to_string(),
+                        );
                         emitter(
                             DEEPGRAM_LIVE_ERROR_EVENT,
                             serde_json::json!({
                                 "sessionId": session_id,
-                                "message": "Deepgram ended the live stream unexpectedly",
+                                "message": failure,
                             }),
                         );
                         terminal_error_emitted = true;
@@ -1201,11 +1226,22 @@ async fn run_realtime_reader(
                     break;
                 }
                 ServerEvent::Error(message) => {
-                    emitter(
-                        DEEPGRAM_LIVE_ERROR_EVENT,
-                        serde_json::json!({ "sessionId": session_id, "message": message }),
-                    );
-                    terminal_error_emitted = true;
+                    // A stopped session reports nothing, like the close branches above: after a
+                    // stop, or after another path already reported the session's failure, a late
+                    // server error is not a new failure.
+                    if active.load(Ordering::SeqCst) {
+                        let failure = diag::fail_code(
+                            SCOPE,
+                            "server_error",
+                            ErrorCode::ConnectFailed,
+                            message,
+                        );
+                        emitter(
+                            DEEPGRAM_LIVE_ERROR_EVENT,
+                            serde_json::json!({ "sessionId": session_id, "message": failure }),
+                        );
+                        terminal_error_emitted = true;
+                    }
                     break;
                 }
                 ServerEvent::Other => {}
@@ -1271,11 +1307,17 @@ async fn run_realtime_reader(
     ));
     if !terminal_error_emitted && active.load(Ordering::SeqCst) {
         if let Some(session_id) = &session_id {
+            let failure = diag::fail_code(
+                SCOPE,
+                "ended_unexpectedly",
+                ErrorCode::ConnectFailed,
+                "Deepgram ended the live stream unexpectedly".to_string(),
+            );
             emitter(
                 DEEPGRAM_LIVE_ERROR_EVENT,
                 serde_json::json!({
                     "sessionId": session_id,
-                    "message": "Deepgram ended the live stream unexpectedly",
+                    "message": failure,
                 }),
             );
         }
@@ -1426,39 +1468,41 @@ pub async fn deepgram_stream_send(
         }
         asr_deepgram_live::WriteOutcome::Failed(error) => {
             active.store(false, Ordering::SeqCst);
-            if let Some(session_id) = owner_id {
-                emitter(
-                    asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
-                    serde_json::json!({
-                        "sessionId": session_id,
-                        "message": format!("Deepgram audio write failed: {}", error),
-                    }),
-                );
-            }
-            return Err(diag::fail_code(
+            let failure = diag::fail_code(
                 SCOPE,
                 "send_audio",
                 diag::websocket_code(&error),
                 format!("Failed to send audio: {}", error),
-            ));
-        }
-        asr_deepgram_live::WriteOutcome::TimedOut => {
-            active.store(false, Ordering::SeqCst);
+            );
             if let Some(session_id) = owner_id {
                 emitter(
                     asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                     serde_json::json!({
                         "sessionId": session_id,
-                        "message": "Deepgram audio write timed out",
+                        "message": failure.clone(),
                     }),
                 );
             }
-            return Err(diag::fail_code(
+            return Err(failure);
+        }
+        asr_deepgram_live::WriteOutcome::TimedOut => {
+            active.store(false, Ordering::SeqCst);
+            let failure = diag::fail_code(
                 SCOPE,
                 "send_audio_timeout",
                 ErrorCode::ProviderTimeout,
                 "Deepgram audio write timed out; owner remains reserved".to_string(),
-            ));
+            );
+            if let Some(session_id) = owner_id {
+                emitter(
+                    asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
+                    serde_json::json!({
+                        "sessionId": session_id,
+                        "message": failure.clone(),
+                    }),
+                );
+            }
+            return Err(failure);
         }
     }
     Ok(())
@@ -1512,32 +1556,37 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
         )),
         asr_deepgram_live::WriteOutcome::Failed(error) => {
             active.store(false, Ordering::SeqCst);
-            emitter(
-                asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
-                serde_json::json!({
-                    "sessionId": session_id,
-                    "message": format!("Deepgram Finalize write failed: {}", error),
-                }),
-            );
-            Err(diag::fail_code(
+            let failure = diag::fail_code(
                 SCOPE,
                 "finalize",
                 diag::websocket_code(&error),
                 format!("Failed to send Deepgram Finalize: {}", error),
-            ))
+            );
+            emitter(
+                asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "message": failure.clone(),
+                }),
+            );
+            Err(failure)
         }
         asr_deepgram_live::WriteOutcome::TimedOut => {
             active.store(false, Ordering::SeqCst);
-            emitter(
-                asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
-                serde_json::json!({ "sessionId": session_id, "message": "Deepgram Finalize write timed out" }),
-            );
-            Err(diag::fail_code(
+            let failure = diag::fail_code(
                 SCOPE,
                 "finalize_timeout",
                 ErrorCode::ProviderTimeout,
                 "Deepgram Finalize write timed out; owner remains reserved".to_string(),
-            ))
+            );
+            emitter(
+                asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "message": failure.clone(),
+                }),
+            );
+            Err(failure)
         }
     }
 }
@@ -2144,7 +2193,10 @@ mod tests {
     async fn install_fixture_owner(
         base: &str,
         session_id: &str,
-    ) -> tokio::sync::oneshot::Receiver<()> {
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)>,
+    ) {
         let (ws, _) = connect_for_stream(
             base,
             "nova-3",
@@ -2160,7 +2212,7 @@ mod tests {
         let state = Arc::new(Mutex::new(RtState::default()));
         let active = Arc::new(AtomicBool::new(true));
         let last_audio_at = Arc::new(Mutex::new(Instant::now()));
-        let (tx, _) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
         let emitter: EventEmitter = Arc::new(move |event, payload| {
             let _ = tx.send((event.to_string(), payload));
         });
@@ -2187,7 +2239,7 @@ mod tests {
             keepalive: Some(keepalive),
             emitter,
         });
-        retirement_rx
+        (retirement_rx, rx)
     }
 
     #[tokio::test]
@@ -2348,7 +2400,7 @@ mod tests {
                 "deepgram-live-error".to_string(),
                 serde_json::json!({
                     "sessionId": "captured-owner",
-                    "message": "Invalid stream (BAD_REQUEST)",
+                    "message": "sayit_error:connect_failed:Invalid stream (BAD_REQUEST)",
                 })
             )
         );
@@ -2390,7 +2442,7 @@ mod tests {
                 "deepgram-live-error".to_string(),
                 serde_json::json!({
                     "sessionId": "closed-owner",
-                    "message": "Deepgram closed the live stream unexpectedly",
+                    "message": "sayit_error:connect_failed:Deepgram closed the live stream unexpectedly",
                 })
             )
         );
@@ -2434,11 +2486,98 @@ mod tests {
         }
     }
 
+    /// A subtitle reader that loses the socket without a close frame reports one coded
+    /// event, using the transport code instead of guessing from the error text.
+    #[tokio::test]
+    async fn live_reader_reports_a_dropped_socket_with_its_transport_code() {
+        let base = spawn_dropped_socket_fixture().await;
+        let (ws, _) = connect_for_stream(
+            &base,
+            "nova-3",
+            "en",
+            16000,
+            &test_config(serde_json::json!({})),
+            &[],
+        )
+        .await
+        .unwrap();
+        let (_, stream) = ws.split();
+        let state = Arc::new(Mutex::new(RtState::default()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+
+        run_realtime_reader(
+            stream,
+            state.clone(),
+            Some("dropped-owner".to_string()),
+            emitter,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .await;
+
+        let (event, payload) = rx.try_recv().unwrap();
+        assert_eq!(event, "deepgram-live-error");
+        assert_eq!(payload["sessionId"], "dropped-owner");
+        let message = payload["message"].as_str().unwrap();
+        assert_eq!(
+            crate::error_protocol::decode(message).map(|(code, _)| code),
+            Some("provider_unreachable"),
+            "{message}"
+        );
+        assert!(message.contains("Deepgram WebSocket reader failed"));
+        assert!(rx.try_recv().is_err());
+
+        let state = state.lock().await;
+        assert_eq!(
+            state.transport_error.as_ref().map(|(code, _)| *code),
+            Some(ErrorCode::ProviderUnreachable)
+        );
+    }
+
+    /// A normal stop marks the session inactive before the server's last messages arrive, so
+    /// the reader reports neither a late server error nor the close that follows it.
+    #[tokio::test]
+    async fn live_reader_does_not_report_a_normal_stop() {
+        let (base, server) = spawn_live_results_fixture(vec![
+            r#"{"type":"Error","err_code":"BAD_REQUEST","err_msg":"Invalid stream"}"#,
+        ])
+        .await;
+        let (ws, _) = connect_for_stream(
+            &base,
+            "nova-3",
+            "en",
+            16000,
+            &test_config(serde_json::json!({})),
+            &[],
+        )
+        .await
+        .unwrap();
+        let (_, stream) = ws.split();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+
+        run_realtime_reader(
+            stream,
+            Arc::new(Mutex::new(RtState::default())),
+            Some("stopped-owner".to_string()),
+            emitter,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        server.await.unwrap();
+
+        assert!(rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn live_commands_fence_stale_owner_and_order_audio_finalize_and_close() {
         let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
         let (base, server) = spawn_command_fixture().await;
-        let keepalive_retired = install_fixture_owner(&base, "current-owner").await;
+        let (keepalive_retired, _events) = install_fixture_owner(&base, "current-owner").await;
 
         let stale_audio = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [9u8]);
         assert!(
@@ -2497,6 +2636,62 @@ mod tests {
             ]
         );
         assert!(RT_SESSION.lock().await.is_none());
+    }
+
+    /// A failed subtitle audio write reports one coded failure: the event carries the
+    /// same envelope string that the command returns.
+    #[tokio::test]
+    async fn live_send_write_failure_emits_the_same_coded_error() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, server) = spawn_command_fixture().await;
+        let (keepalive_retired, mut events) =
+            install_fixture_owner(&base, "write-fail-owner").await;
+
+        // The fixture answers a close frame, and the session's reader would report that answer
+        // as an unexpected close before the write fails (and then mark the session inactive, so
+        // the write would be skipped). Retire the reader first so the only event is the write's.
+        let reader = RT_SESSION.lock().await.as_mut().unwrap().reader.take();
+        if let Some(reader) = reader {
+            reader.abort();
+            let _ = reader.await;
+        }
+        // Closing the shared sink first makes the next audio write fail deterministically
+        // instead of depending on how the peer tears the TCP connection down.
+        let sink = RT_SESSION.lock().await.as_ref().unwrap().sink.clone();
+        assert_eq!(
+            asr_deepgram_live::close_socket(sink).await,
+            asr_deepgram_live::CloseOutcome::Closed
+        );
+
+        let audio = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [1u8, 2]);
+        let error = deepgram_stream_send(audio, Some("write-fail-owner".to_string()))
+            .await
+            .unwrap_err();
+
+        let (event, payload) = events.recv().await.expect("a live error event");
+        assert_eq!(event, "deepgram-live-error");
+        assert_eq!(payload["sessionId"], "write-fail-owner");
+        assert_eq!(payload["message"], error);
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{error}"
+        );
+
+        let mut current = RT_SESSION.lock().await;
+        if let Some(session) = current.as_mut() {
+            session.active.store(false, Ordering::SeqCst);
+            if let Some(handle) = session.keepalive.take() {
+                handle.abort();
+            }
+            if let Some(handle) = session.reader.take() {
+                handle.abort();
+            }
+        }
+        *current = None;
+        drop(current);
+        let _ = keepalive_retired.await;
+        server.abort();
     }
 
     #[tokio::test]
