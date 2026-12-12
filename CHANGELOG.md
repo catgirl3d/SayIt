@@ -37,7 +37,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 ### Fixed
 #### Desktop Client
-- The support bundle no longer reports every recording as a provider timeout, and it now includes the error codes of failed cloud recognition and AI provider requests.
+- The support bundle no longer reports every recording as a provider timeout. It now lists each failed cloud recognition or AI provider request as a provider failure, with its error code and whether it came from speech recognition or AI.
 
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
