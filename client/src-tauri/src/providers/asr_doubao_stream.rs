@@ -29,7 +29,7 @@ async fn connect(
     ),
     String,
 > {
-    let mut last_err = String::from("Unknown error");
+    let mut failures: Vec<tungstenite::Error> = Vec::new();
     for resource_id in doubao_auth::SAUC_RESOURCE_CANDIDATES {
         let mut builder = tungstenite::http::Request::builder()
             .uri(WS_URL)
@@ -68,9 +68,11 @@ async fn connect(
                 return Ok((ws, resource_id));
             }
             Err(e) => {
-                last_err = e.to_string();
-                // 逐个资源都记：只开通了并发版的账号会在小时版这一轮失败一次再成功，
-                // 看到这条不代表最终失败，但它是判断「账号开的是哪种计费」的直接证据。
+                let text = e.to_string();
+                // Log every resource attempt: an account that has only the concurrent edition
+                // enabled fails once on the hourly-edition attempt and then succeeds. This line
+                // does not mean the connection finally failed, but it is direct evidence of
+                // which billing edition the account has.
                 diag::log(
                     scope,
                     "connect_attempt_failed",
@@ -78,17 +80,33 @@ async fn connect(
                         "resourceId={} auth={} err={}",
                         resource_id,
                         auth.mode_name(),
-                        diag::truncate(&last_err, 200)
+                        diag::truncate(&text, 200)
                     ),
                 );
+                failures.push(e);
             }
         }
     }
-    Err(diag::fail(
-        scope,
-        "connect",
-        format!("WebSocket connection failed: {}", last_err),
-    ))
+    Err(final_connect_failure(scope, &failures))
+}
+
+/// Builds the terminal connect failure from the last attempted resource. A 403 on the first
+/// resource is expected noise for accounts that only have one edition (see the attempt log),
+/// so the final error must describe the last attempt, not the first one.
+fn final_connect_failure(scope: &str, attempts: &[tungstenite::Error]) -> String {
+    match attempts.last() {
+        Some(error) => diag::fail_websocket(
+            scope,
+            "connect",
+            error,
+            format!("WebSocket connection failed: {}", error),
+        ),
+        None => diag::fail(
+            scope,
+            "connect",
+            String::from("WebSocket connection failed: Unknown error"),
+        ),
+    }
 }
 
 pub async fn transcribe(
@@ -356,5 +374,47 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
                 detail: String::new(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_error(status: u16) -> tungstenite::Error {
+        let response = tungstenite::http::Response::builder()
+            .status(status)
+            .body(Some(Vec::new()))
+            .unwrap();
+        tungstenite::Error::Http(response)
+    }
+
+    fn envelope_code(message: &str) -> &str {
+        crate::error_protocol::decode(message)
+            .unwrap_or_else(|| panic!("not an envelope: {}", message))
+            .0
+    }
+
+    #[test]
+    fn final_connect_failure_describes_the_last_attempt() {
+        let attempts = vec![http_error(403), http_error(403)];
+        assert_eq!(
+            envelope_code(&final_connect_failure(SCOPE, &attempts)),
+            "provider_forbidden"
+        );
+
+        // The first resource can be rejected with 403 for accounts that only have one edition;
+        // a later transport failure must not be reported as that first 403.
+        let attempts = vec![
+            http_error(403),
+            tungstenite::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "refused",
+            )),
+        ];
+        assert_eq!(
+            envelope_code(&final_connect_failure(SCOPE, &attempts)),
+            "provider_unreachable"
+        );
     }
 }

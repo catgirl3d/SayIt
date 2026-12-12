@@ -68,6 +68,16 @@ fn rotate_if_needed(file: &mut Option<std::fs::File>) {
     *file = open_log_file();
 }
 
+/// Collapses every embedded carriage return or newline to a space, so one call writes exactly
+/// one physical log line. A detail that carries log-shaped text cannot forge a second line.
+fn single_log_line(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.contains(['\r', '\n']) {
+        std::borrow::Cow::Owned(line.replace(['\r', '\n'], " "))
+    } else {
+        std::borrow::Cow::Borrowed(line)
+    }
+}
+
 pub(crate) fn write_log_line(line: &str) {
     // Use unwrap_or_else instead of unwrap(): a mutex poisoned by a panic must not permanently
     // disable logging. Otherwise one unexpected panic cascades into losing every later
@@ -81,8 +91,27 @@ pub(crate) fn write_log_line(line: &str) {
         *guard = open_log_file();
     }
     if let Some(ref mut f) = *guard {
+        let line = single_log_line(line);
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
         let _ = writeln!(f, "[{}] {}", ts, line);
         let _ = f.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_call_writes_exactly_one_physical_line() {
+        let forged = "detail\n[RUST] [provider] deepgram/asr recv FAILED code=provider_bad_key";
+        let line = single_log_line(forged);
+        assert_eq!(
+            line,
+            "detail [RUST] [provider] deepgram/asr recv FAILED code=provider_bad_key"
+        );
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(single_log_line("plain line"), "plain line");
+        assert_eq!(single_log_line("a\r\nb\nc\rd"), "a  b c d");
     }
 }

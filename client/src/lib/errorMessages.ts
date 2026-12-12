@@ -260,8 +260,8 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
 export function describeProviderError(error: unknown): FriendlyError {
   const { code: stableCode, text } = decodeError(error)
   // A recognized code is final: text and HTTP status only classify errors without one.
-  // A native connect_failed is final too: Rust has already classified the failure before
-  // falling back to it.
+  // A native connect_failed is final too: Rust either classified the failure or chose the
+  // generic code on purpose; the reasoning_effort refinement below is the only exception.
   const textFallback = stableCode === null
   const status = textFallback ? extractHttpStatus(text) : null
 

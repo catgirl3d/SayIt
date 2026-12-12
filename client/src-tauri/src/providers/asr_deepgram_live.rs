@@ -424,7 +424,7 @@ mod tests {
             (403, "provider_forbidden"),
             (404, "provider_no_model"),
             (429, "provider_rate_limit"),
-            (500, "provider_unreachable"),
+            (500, "connect_failed"),
         ] {
             let error = connect_failure_error(
                 "deepgram/flux",

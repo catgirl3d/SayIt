@@ -223,6 +223,12 @@ describe('describeProviderError', () => {
     expect(unrelated.message).toBe(en['err.connectFailed'])
   })
 
+  it('does not refine a known code from reasoning_effort text', () => {
+    expect(describeProviderError(
+      'sayit_error:provider_rate_limit:API returned 400 [http=400]: reasoning_effort must be one of low, medium, high',
+    ).code).toBe('provider_rate_limit')
+  })
+
   it('keeps the legacy quota and busy text classification when the envelope is absent', () => {
     expect(describeProviderError(
       'Free server quota is exhausted. Connect your own Deepgram key in Cloud API for higher limits.',

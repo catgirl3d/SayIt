@@ -193,9 +193,10 @@ async fn http_error(scope: &str, response: reqwest::Response) -> String {
 
 async fn read_json(scope: &str, response: reqwest::Response, stage: &str) -> Result<Value, String> {
     let body = response.text().await.map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             scope,
             "read_body",
+            diag::reqwest_code(&error),
             format!("Failed to read the Soniox response: {}", error),
         )
     })?;
