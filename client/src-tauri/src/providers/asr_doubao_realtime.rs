@@ -655,7 +655,7 @@ mod tests {
     }
 
     /// A failed handshake without an HTTP response is classified by its transport error kind:
-    /// `ConnectionClosed` is a failed connection. The old stage rule called it unreachable.
+    /// `ConnectionClosed` is a failed connection.
     #[test]
     fn connection_closed_without_http_response_is_connect_failed() {
         let failure = terminal_error(&tungstenite::Error::ConnectionClosed);

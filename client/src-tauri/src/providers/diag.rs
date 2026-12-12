@@ -114,36 +114,23 @@ fn failure_line(scope: &str, stage: &str, code: ErrorCode, user_msg: &str) -> St
     )
 }
 
-/// Log a failure and return the **unchanged user-visible message** so `?` / `map_err` can use
-/// it directly:
-///
-/// ```ignore
-/// .map_err(|e| diag::fail(SCOPE, "send_audio", format!("Failed to send audio: {}", e)))?
-/// ```
+/// Builds the failure for an HTTP error response with a known status. The status decides
+/// through [`code_for_status`]. The message also carries the provider's body and trace headers,
+/// and its words are read only to narrow a 403 or to classify a status outside the table; numbers
+/// in it are never read as a status.
+pub fn fail_http(scope: &str, stage: &str, status: u16, user_msg: String) -> String {
+    let code = classify_http_failure(status, &user_msg);
+    write_log_line(&failure_line(scope, stage, code, &user_msg));
+    error_protocol::encode(code, user_msg)
+}
+
+/// Logs a failure whose category is known at the call site and returns its envelope.
 ///
 /// Deliberately "log and return the same string", so a missed log entry becomes impossible:
 /// whenever this error is returned, it must have gone through the log. Otherwise logging would
 /// always be partial coverage — some early return would be missed, and the missed one would be
-/// exactly the branch that actually runs in production.
-///
-/// For an HTTP error response with a known status use [`fail_http`]; when the category is
-/// known at the call site use [`fail_code`].
-pub fn fail(scope: &str, stage: &str, user_msg: String) -> String {
-    let code = classify_failure(stage, &user_msg);
-    write_log_line(&failure_line(scope, stage, code, &user_msg));
-    error_protocol::encode(code, user_msg)
-}
-
-/// Like `fail`, for an HTTP error response whose status is known: the status rules use
-/// `status` instead of any three-digit number in the message, which also carries the
-/// provider's body and trace headers.
-pub fn fail_http(scope: &str, stage: &str, status: u16, user_msg: String) -> String {
-    let code = classify_failure_with_status(stage, &user_msg, Some(status));
-    write_log_line(&failure_line(scope, stage, code, &user_msg));
-    error_protocol::encode(code, user_msg)
-}
-
-/// Explicit variant for failures whose semantic category is known at the call site.
+/// exactly the branch that actually runs in production. The same holds for every `fail_*`
+/// helper.
 pub fn fail_code(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
     write_log_line(&failure_line(scope, stage, code, &user_msg));
     error_protocol::encode(code, user_msg)
@@ -178,8 +165,8 @@ pub fn reject(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> St
     error_protocol::encode(code, user_msg)
 }
 
-/// Like [`fail`], for a failed WebSocket handshake or stream. A handshake rejection carries the
-/// real HTTP response, so it goes through [`fail_http`] and the status rules; every other
+/// Builds a failure for a failed WebSocket handshake or stream. A handshake rejection carries
+/// the real HTTP response, so it goes through [`fail_http`] and the status rules; every other
 /// tungstenite failure is classified by kind through [`websocket_code`].
 pub fn fail_websocket(
     scope: &str,
@@ -195,34 +182,12 @@ pub fn fail_websocket(
     }
 }
 
-fn contains_http_status(message: &str, expected: &[u16]) -> bool {
-    message
-        .split(|ch: char| !ch.is_ascii_digit())
-        .filter_map(|part| {
-            (part.len() == 3)
-                .then(|| part.parse::<u16>().ok())
-                .flatten()
-        })
-        .any(|status| expected.contains(&status))
-}
-
-fn status_matches(status: Option<u16>, message: &str, expected: u16) -> bool {
-    match status {
-        Some(status) => status == expected,
-        None => contains_http_status(message, &[expected]),
-    }
-}
-
-fn classify_failure(stage: &str, message: &str) -> ErrorCode {
-    classify_failure_with_status(stage, message, None)
-}
-
 /// The one HTTP-status-to-code table shared by every provider and by `fail_http`. `None` means
-/// the status has no fixed meaning on its own: `fail_http` then applies the text rules (but not
-/// the stage rule, because a response did arrive), while callers that go through `fail_code`
-/// choose their own fallback code. 422 is the provider's own rejection of the request as invalid
-/// (a validation failure, such as a missing model or an unsupported language), so it is neither a
-/// connection failure nor worth retrying with the same request.
+/// the status has no fixed meaning on its own: `fail_http` then applies the text rules, while
+/// callers that go through `fail_code` choose their own fallback code. 422 is the provider's own
+/// rejection of the request as invalid (a validation failure, such as a missing model or an
+/// unsupported language), so it is neither a connection failure nor worth retrying with the same
+/// request.
 pub fn code_for_status(status: u16) -> Option<ErrorCode> {
     match status {
         401 => Some(ErrorCode::ProviderBadKey),
@@ -253,7 +218,7 @@ fn names_quota_or_rate_limit(lower: &str, message: &str) -> bool {
         || message.contains("余额")
 }
 
-fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>) -> ErrorCode {
+fn classify_http_failure(status: u16, message: &str) -> ErrorCode {
     let lower = message.to_ascii_lowercase();
     // A known status decides on its own, and the response body cannot reclassify it. 403 is the
     // one exception: its more common causes are "this request should never have reached here" —
@@ -263,8 +228,8 @@ fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>)
     // 403 {"error":{"message":"Forbidden"}} without even reading the auth header) must not be
     // reported as "the key was rejected". So a 403 body that clearly names the key or a quota
     // still narrows the category.
-    if let Some(code) = status.and_then(code_for_status) {
-        if status != Some(403) {
+    if let Some(code) = code_for_status(status) {
+        if status != 403 {
             return code;
         }
         if names_rejected_key(&lower, message) {
@@ -275,41 +240,18 @@ fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>)
         }
         return code;
     }
-    // A status outside the table, or no status at all: the text rules apply, and the stage rule
-    // below applies only when no response arrived. Only 401, 403, 404 and 429 are read from
-    // digits in the message; 402 and 408 never are, because a request ID or a body that happens
-    // to contain those numbers must not invent a category (#224).
-    if status_matches(status, message, 401) || names_rejected_key(&lower, message) {
+    // A status outside the table: the text rules decide.
+    if names_rejected_key(&lower, message) {
         return ErrorCode::ProviderBadKey;
     }
-    if status_matches(status, message, 429) || names_quota_or_rate_limit(&lower, message) {
+    if names_quota_or_rate_limit(&lower, message) {
         return ErrorCode::ProviderRateLimit;
     }
-    // Ordered after the rate-limit rule: 403 plus the word "quota" is more likely a quota
-    // problem than a permission problem.
-    if status_matches(status, message, 403) {
-        return ErrorCode::ProviderForbidden;
-    }
-    if status_matches(status, message, 404)
-        || lower.contains("model not found")
-        || lower.contains("model does not exist")
-    {
+    if lower.contains("model not found") || lower.contains("model does not exist") {
         return ErrorCode::ProviderNoModel;
     }
     if lower.contains("timeout") || lower.contains("timed out") || message.contains("超时") {
         return ErrorCode::ProviderTimeout;
-    }
-    // The stage rule only describes a failure that happened before any HTTP response existed:
-    // the request never left, or the connection dropped. A response that did arrive means the
-    // provider was reached, so a known status left unclassified by the table and the text rules
-    // is connect_failed instead of unreachable.
-    if status.is_none()
-        && matches!(
-            stage,
-            "http_send" | "connect" | "send_request" | "recv" | "recv_ack"
-        )
-    {
-        return ErrorCode::ProviderUnreachable;
     }
     ErrorCode::ConnectFailed
 }
@@ -466,8 +408,7 @@ mod tests {
     }
 
     /// The transport rule must key off the reqwest error kind, because reqwest's Display for a
-    /// timeout carries no "timed out" text and the stage rule would otherwise report an
-    /// unreachable provider.
+    /// timeout carries no "timed out" text, so a text rule would miss the timeout.
     #[tokio::test]
     async fn reqwest_failures_are_classified_by_kind() {
         use super::super::http_client::test_support;
@@ -611,53 +552,43 @@ mod tests {
         assert_eq!(envelope_code(&failure), "provider_unreachable", "{failure}");
     }
 
-    #[test]
-    fn classifies_provider_failures_before_the_detail_is_translated() {
-        assert_eq!(
-            classify_failure("http_status", "HTTP 401 Unauthorized"),
-            ErrorCode::ProviderBadKey
-        );
-        assert_eq!(
-            classify_failure("http_status", "HTTP 429 Too Many Requests"),
-            ErrorCode::ProviderRateLimit
-        );
-        assert_eq!(
-            classify_failure("connect", "Deepgram WebSocket connection timed out"),
-            ErrorCode::ProviderTimeout
-        );
-        assert_eq!(
-            classify_failure("http_send", "request timed out"),
-            ErrorCode::ProviderTimeout
-        );
-        assert_eq!(
-            classify_failure("connect", "socket closed"),
-            ErrorCode::ProviderUnreachable
-        );
-    }
-
-    /// 关键回归：403 不许再报成「密钥被拒绝」。
+    /// Key regression: a 403 must never again be reported as "the key was rejected".
     ///
-    /// 实测 Groq 在中国大陆 IP 上的响应就是这一行，且假密钥、真密钥、完全不带鉴权头
-    /// 三种情况返回的内容**完全相同** —— 说明请求在边缘节点就被拒了，密钥从未被验证。
-    /// 归成密钥问题会把用户引去反复重建密钥。
+    /// Measured Groq responses from a mainland China IP are exactly this line, and a fake key, a
+    /// real key, and no auth header at all return **identical** content — the request is
+    /// rejected at the network edge and the key is never checked. Reporting it as a key problem
+    /// sends the user into re-creating the key over and over.
     #[test]
     fn forbidden_is_not_reported_as_a_bad_key() {
         assert_eq!(
-            classify_failure(
+            envelope_code(&fail_http(
+                "test/http",
                 "http_status",
+                403,
                 r#"API error 403 Forbidden [http=403]: {"error":{"message":"Forbidden"}}"#
-            ),
-            ErrorCode::ProviderForbidden
+                    .to_string()
+            )),
+            "provider_forbidden"
         );
-        // 403 但服务端明确提了密钥无效，仍然算密钥问题
+        // A 403 whose body explicitly names an invalid key is still a key problem.
         assert_eq!(
-            classify_failure("http_status", "HTTP 403: Invalid API Key"),
-            ErrorCode::ProviderBadKey
+            envelope_code(&fail_http(
+                "test/http",
+                "http_status",
+                403,
+                "HTTP 403: Invalid API Key".to_string()
+            )),
+            "provider_bad_key"
         );
-        // 403 但说的是配额，归到限流而不是权限
+        // A 403 that talks about quota is a rate limit, not a permission problem.
         assert_eq!(
-            classify_failure("http_status", "HTTP 403: quota exceeded"),
-            ErrorCode::ProviderRateLimit
+            envelope_code(&fail_http(
+                "test/http",
+                "http_status",
+                403,
+                "HTTP 403: quota exceeded".to_string()
+            )),
+            "provider_rate_limit"
         );
     }
 
@@ -680,11 +611,6 @@ mod tests {
                 message.to_string()
             )),
             "connect_failed"
-        );
-        // The old heuristic reads the request ID, which documents the bug being fixed.
-        assert_eq!(
-            classify_failure("http_status", message),
-            ErrorCode::ProviderBadKey
         );
 
         let message = "API returned error 500 [http=500 x-request-id=a404b]: boom";
@@ -715,19 +641,6 @@ mod tests {
         for status in [400, 409, 500] {
             assert_eq!(code_for_status(status), None, "status={status}");
         }
-    }
-
-    #[test]
-    fn digits_in_text_never_infer_402_or_408() {
-        assert_eq!(
-            classify_failure("http_status", "HTTP 402 Payment Required"),
-            ErrorCode::ConnectFailed
-        );
-        // The number alone must not count; the word "timeout" would, so it stays out of this probe.
-        assert_eq!(
-            classify_failure("http_status", "HTTP 408"),
-            ErrorCode::ConnectFailed
-        );
     }
 
     #[test]
@@ -798,6 +711,21 @@ mod tests {
                 "API returned error 502 [http=502]: gateway",
                 "connect_failed",
             ),
+            (
+                500,
+                "API returned error 500 [http=500]: Invalid API Key",
+                "provider_bad_key",
+            ),
+            (
+                500,
+                "API returned error 500 [http=500]: quota exceeded",
+                "provider_rate_limit",
+            ),
+            (
+                400,
+                "API returned error 400 [http=400]: model does not exist",
+                "provider_no_model",
+            ),
         ] {
             let failure = fail_http("test/http", "http_status", status, message.to_string());
             assert_eq!(
@@ -829,10 +757,10 @@ mod tests {
         }
     }
 
-    /// A known status means the provider answered, so the transport-stage rule no longer
-    /// applies: a handshake 400 or 5xx is a failed connection, not an unreachable provider.
+    /// A known but unlisted status means the provider answered: a handshake 400 or 5xx is a
+    /// failed connection, not an unreachable provider.
     #[test]
-    fn fail_http_does_not_apply_the_stage_rule_when_a_status_arrived() {
+    fn fail_http_reports_an_unlisted_status_as_connect_failed_not_unreachable() {
         for status in [400, 500] {
             let failure = fail_http(
                 "test/ws",
