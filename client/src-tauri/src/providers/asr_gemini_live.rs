@@ -129,8 +129,8 @@ fn live_error_message(category: LiveErrorCategory) -> String {
     }
 }
 
-/// The explicit code for an in-band setup error; the stream and finish paths keep their own codes
-/// until they are migrated separately.
+/// The explicit code for an in-band server error. Every Gemini Live socket failure has an
+/// explicit code, so a key revoked mid-session is not reported as a connection failure.
 fn live_error_code(category: LiveErrorCategory) -> ErrorCode {
     match category {
         LiveErrorCategory::ApiKey => ErrorCode::ProviderBadKey,
@@ -140,6 +140,20 @@ fn live_error_code(category: LiveErrorCategory) -> ErrorCode {
         LiveErrorCategory::Request
         | LiveErrorCategory::Unavailable
         | LiveErrorCategory::Generic => ErrorCode::ConnectFailed,
+    }
+}
+
+/// The explicit code for a finish failure. Server errors keep their category, a dropped
+/// connection is unreachable, a timeout stays a timeout, and closes, malformed data and unmet
+/// protocol expectations are failed connections.
+fn live_finish_error_code(error: &LiveFinishError) -> ErrorCode {
+    match error {
+        LiveFinishError::Failure(LiveFailure::Server(category)) => live_error_code(*category),
+        LiveFinishError::Failure(LiveFailure::Transport(_)) => ErrorCode::ProviderUnreachable,
+        LiveFinishError::Failure(LiveFailure::Closed | LiveFailure::Malformed)
+        | LiveFinishError::UnconfirmedInterim
+        | LiveFinishError::NoTranscript => ErrorCode::ConnectFailed,
+        LiveFinishError::Timeout => ErrorCode::ProviderTimeout,
     }
 }
 
@@ -536,8 +550,8 @@ impl LiveState {
 
 fn record_live_end_signal_result(
     state: &mut LiveState,
-    result: Result<(), String>,
-) -> Result<(), String> {
+    result: Result<(), LiveCodedFailure>,
+) -> Result<(), LiveCodedFailure> {
     if result.is_ok() {
         state.mark_end_sent();
     }
@@ -546,8 +560,8 @@ fn record_live_end_signal_result(
 
 async fn apply_live_end_write_result(
     state: &Arc<Mutex<LiveState>>,
-    result: Result<(), String>,
-) -> Result<(), String> {
+    result: Result<(), LiveCodedFailure>,
+) -> Result<(), LiveCodedFailure> {
     let result = {
         let mut state = state.lock().await;
         record_live_end_signal_result(&mut state, result)
@@ -556,14 +570,17 @@ async fn apply_live_end_write_result(
         Ok(()) => Ok(()),
         Err(error) => {
             let mut state = state.lock().await;
-            Err(live_end_write_failure_message(&mut state, error))
+            Err(live_end_write_failure(&mut state, error))
         }
     }
 }
 
-fn live_end_write_failure_message(state: &mut LiveState, write_error: String) -> String {
+fn live_end_write_failure(
+    state: &mut LiveState,
+    write_error: LiveCodedFailure,
+) -> LiveCodedFailure {
     if let Some(failure) = &state.failure {
-        return live_finish_error_message(LiveFinishError::Failure(failure.clone()));
+        return LiveCodedFailure::from_finish(LiveFinishError::Failure(failure.clone()));
     }
     state.failure = Some(LiveFailure::Transport(LiveErrorCategory::Unavailable));
     write_error
@@ -679,7 +696,9 @@ static LIVE_SESSION: once_cell::sync::Lazy<Mutex<Option<LiveSession>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
 
 async fn connect_live_socket_at(base_url: &str, api_key: &str) -> Result<LiveWsStream, String> {
-    let request = build_live_request_at(base_url, api_key)?;
+    let request = build_live_request_at(base_url, api_key).map_err(|message| {
+        diag::fail_code(SCOPE, "build_request", ErrorCode::ConnectFailed, message)
+    })?;
     tokio_tungstenite::connect_async(request)
         .await
         .map(|(stream, _)| stream)
@@ -693,9 +712,10 @@ async fn connect_live_socket_at(base_url: &str, api_key: &str) -> Result<LiveWsS
                     live_error_message(classify_live_status(status)),
                 );
             }
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "connect",
+                diag::websocket_code(&error),
                 live_error_message(LiveErrorCategory::Unavailable),
             )
         })
@@ -724,9 +744,10 @@ async fn configure_live_socket(
 ) -> Result<(), String> {
     let setup_body = build_live_setup(config, hotwords);
     let setup = serde_json::to_string(&setup_body).map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "setup",
+            ErrorCode::ConnectFailed,
             "Could not encode the Gemini Live setup message".to_string(),
         )
     })?;
@@ -736,32 +757,36 @@ async fn configure_live_socket(
     )
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "setup",
+            ErrorCode::ProviderTimeout,
             "Timed out sending the Gemini Live setup message".to_string(),
         )
     })?
-    .map_err(|_| {
-        diag::fail(
+    .map_err(|error| {
+        diag::fail_code(
             SCOPE,
             "setup",
+            diag::websocket_code(&error),
             "Failed to send the Gemini Live setup message".to_string(),
         )
     })?;
 
     while let Some(message) = ws.next().await {
-        let message = message.map_err(|_| {
-            diag::fail(
+        let message = message.map_err(|error| {
+            diag::fail_code(
                 SCOPE,
                 "setup",
+                diag::websocket_code(&error),
                 "Gemini Live failed while waiting for setup confirmation".to_string(),
             )
         })?;
         let Some(raw) = message_text(message).map_err(|failure| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "setup",
+                ErrorCode::ConnectFailed,
                 match failure {
                     LiveFailure::Closed => {
                         "Gemini Live closed before setup confirmation".to_string()
@@ -789,37 +814,78 @@ async fn configure_live_socket(
                 ));
             }
             LiveMessage::Malformed => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "setup",
+                    ErrorCode::ConnectFailed,
                     "Gemini Live returned malformed setup data".to_string(),
                 ));
             }
             LiveMessage::Content { .. } | LiveMessage::Ignored => {}
         }
     }
-    Err(diag::fail(
+    Err(diag::fail_code(
         SCOPE,
         "setup",
+        ErrorCode::ConnectFailed,
         "Gemini Live closed before setup confirmation".to_string(),
     ))
+}
+
+/// A user-facing failure paired with an explicit code, so a path that already knows the category
+/// wraps it exactly once through `diag::fail_code` and the text classifier never re-decides.
+#[derive(Debug, PartialEq)]
+struct LiveCodedFailure {
+    code: ErrorCode,
+    message: String,
+}
+
+impl LiveCodedFailure {
+    fn new(code: ErrorCode, message: String) -> Self {
+        Self { code, message }
+    }
+
+    fn from_finish(error: LiveFinishError) -> Self {
+        Self::new(
+            live_finish_error_code(&error),
+            live_finish_error_message(error),
+        )
+    }
+
+    fn into_envelope(self, scope: &str, stage: &str) -> String {
+        diag::fail_code(scope, stage, self.code, self.message)
+    }
 }
 
 async fn send_live_payload(
     sink: &Arc<Mutex<LiveWsSink>>,
     payload: serde_json::Value,
     stage: &str,
-) -> Result<(), String> {
-    let payload = serde_json::to_string(&payload)
-        .map_err(|_| format!("Could not encode the Gemini Live {} message", stage))?;
+) -> Result<(), LiveCodedFailure> {
+    let payload = serde_json::to_string(&payload).map_err(|_| {
+        LiveCodedFailure::new(
+            ErrorCode::ConnectFailed,
+            format!("Could not encode the Gemini Live {} message", stage),
+        )
+    })?;
     tokio::time::timeout(LIVE_WRITE_TIMEOUT, async {
         let mut sink = sink.lock().await;
         sink.send(tungstenite::Message::Text(payload.into()))
             .await
-            .map_err(|_| format!("Failed to send the Gemini Live {} message", stage))
+            .map_err(|error| {
+                LiveCodedFailure::new(
+                    diag::websocket_code(&error),
+                    format!("Failed to send the Gemini Live {} message", stage),
+                )
+            })
     })
     .await
-    .map_err(|_| format!("Timed out sending the Gemini Live {} message", stage))??;
+    .map_err(|_| {
+        LiveCodedFailure::new(
+            ErrorCode::ProviderTimeout,
+            format!("Timed out sending the Gemini Live {} message", stage),
+        )
+    })??;
     Ok(())
 }
 
@@ -928,12 +994,59 @@ fn live_startup_failure(state: &LiveState, active: bool) -> Option<LiveFailure> 
         .or_else(|| (!active).then_some(LiveFailure::Closed))
 }
 
+/// The outcome of closing the socket during cleanup.
+enum LiveCloseOutcome<'a> {
+    Closed,
+    Failed(&'a tungstenite::Error),
+    TimedOut,
+}
+
+/// The outcome of retiring the reader task during cleanup.
+enum LiveReaderOutcome {
+    Stopped,
+    Cancelled,
+    Failed,
+    TimedOut,
+}
+
+/// The coded cleanup failure the close phase carries: a timeout keeps its timeout, a wire error
+/// keeps the WebSocket kind rule, and a completed close is not a failure.
+fn live_close_failure(outcome: LiveCloseOutcome<'_>) -> Option<LiveCodedFailure> {
+    match outcome {
+        LiveCloseOutcome::Closed => None,
+        LiveCloseOutcome::Failed(error) => Some(LiveCodedFailure::new(
+            diag::websocket_code(error),
+            "Failed to close the Gemini Live connection".to_string(),
+        )),
+        LiveCloseOutcome::TimedOut => Some(LiveCodedFailure::new(
+            ErrorCode::ProviderTimeout,
+            "Timed out closing the Gemini Live connection".to_string(),
+        )),
+    }
+}
+
+/// The coded cleanup failure the reader phase carries: stopping the reader is expected (abort
+/// cancels it), while a timeout stays a timeout and a crashed task is a failed connection.
+fn live_reader_retire_failure(outcome: LiveReaderOutcome) -> Option<LiveCodedFailure> {
+    match outcome {
+        LiveReaderOutcome::Stopped | LiveReaderOutcome::Cancelled => None,
+        LiveReaderOutcome::Failed => Some(LiveCodedFailure::new(
+            ErrorCode::ConnectFailed,
+            "Gemini Live reader failed during cleanup".to_string(),
+        )),
+        LiveReaderOutcome::TimedOut => Some(LiveCodedFailure::new(
+            ErrorCode::ProviderTimeout,
+            "Timed out retiring the Gemini Live reader".to_string(),
+        )),
+    }
+}
+
 async fn retire_live_parts(
     sink: Arc<Mutex<LiveWsSink>>,
     active: Arc<AtomicBool>,
     reader: &mut LiveReaderGuard,
     deadline: Option<Instant>,
-) -> Result<(), String> {
+) -> Result<(), LiveCodedFailure> {
     active.store(false, Ordering::SeqCst);
     let close_timeout = deadline
         .map(|deadline| std::cmp::min(remaining_live_time(deadline), LIVE_CLOSE_TIMEOUT))
@@ -943,30 +1056,34 @@ async fn retire_live_parts(
         sink.close().await
     })
     .await;
-    let close_error = match close_result {
-        Ok(Ok(())) => None,
-        Ok(Err(_)) => Some("Failed to close the Gemini Live connection".to_string()),
-        Err(_) => Some("Timed out closing the Gemini Live connection".to_string()),
+    let close_failure = match &close_result {
+        Ok(Ok(())) => live_close_failure(LiveCloseOutcome::Closed),
+        Ok(Err(error)) => live_close_failure(LiveCloseOutcome::Failed(error)),
+        Err(_) => live_close_failure(LiveCloseOutcome::TimedOut),
     };
 
-    let reader_error = if let Some(reader) = reader.take() {
+    let reader_failure = if let Some(reader) = reader.take() {
         reader.abort();
         let reader_timeout = deadline
             .map(|deadline| std::cmp::min(remaining_live_time(deadline), LIVE_TASK_RETIRE_TIMEOUT))
             .unwrap_or(LIVE_TASK_RETIRE_TIMEOUT);
-        match tokio::time::timeout(reader_timeout, reader).await {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) if error.is_cancelled() => None,
-            Ok(Err(_)) => Some("Gemini Live reader failed during cleanup".to_string()),
-            Err(_) => Some("Timed out retiring the Gemini Live reader".to_string()),
-        }
+        let outcome = match tokio::time::timeout(reader_timeout, reader).await {
+            Ok(Ok(())) => LiveReaderOutcome::Stopped,
+            Ok(Err(error)) if error.is_cancelled() => LiveReaderOutcome::Cancelled,
+            Ok(Err(_)) => LiveReaderOutcome::Failed,
+            Err(_) => LiveReaderOutcome::TimedOut,
+        };
+        live_reader_retire_failure(outcome)
     } else {
         None
     };
-    close_error.or(reader_error).map(Err).unwrap_or(Ok(()))
+    match close_failure.or(reader_failure) {
+        Some(failure) => Err(failure),
+        None => Ok(()),
+    }
 }
 
-async fn retire_live_session() -> Result<(), String> {
+async fn retire_live_session() -> Result<(), LiveCodedFailure> {
     let session = LIVE_SESSION.lock().await.take();
     let Some(session) = session else {
         return Ok(());
@@ -991,17 +1108,19 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         tokio::time::timeout(LIVE_CLOSE_TIMEOUT, ws.close(None))
             .await
             .map_err(|_| {
-                diag::fail(
+                diag::fail_code(
                     TEST_SCOPE,
                     "close",
+                    ErrorCode::ProviderTimeout,
                     "Timed out closing the Gemini Live connection".to_string(),
                 )
             })
             .and_then(|result| {
                 result.map_err(|_| {
-                    diag::fail(
+                    diag::fail_code(
                         TEST_SCOPE,
                         "close",
+                        ErrorCode::ConnectFailed,
                         "Failed to close the Gemini Live connection".to_string(),
                     )
                 })
@@ -1010,9 +1129,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     })
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             TEST_SCOPE,
             "probe",
+            ErrorCode::ProviderTimeout,
             "Timed out connecting to Gemini Live".to_string(),
         )
     })
@@ -1036,14 +1156,17 @@ async fn stream_open_core(
     sample_rate: u32,
     hotwords: Option<Vec<String>>,
 ) -> Result<(), String> {
-    validate_live_sample_rate(sample_rate)
-        .map_err(|message| diag::fail(SCOPE, "sample_rate", message))?;
+    validate_live_sample_rate(sample_rate).map_err(|message| {
+        diag::fail_code(SCOPE, "sample_rate", ErrorCode::ConnectFailed, message)
+    })?;
     validate_live_api_key(&config.api_key).map_err(|message| {
         diag::fail_code(SCOPE, "credentials", ErrorCode::ProviderBadKey, message)
     })?;
 
     let _lifecycle = LIVE_LIFECYCLE.lock().await;
-    retire_live_session().await?;
+    retire_live_session()
+        .await
+        .map_err(|failure| failure.into_envelope(SCOPE, "cleanup"))?;
 
     let hotwords = normalize_hotwords(hotwords.as_deref().unwrap_or(&[]));
     let mut ws = tokio::time::timeout(
@@ -1052,9 +1175,10 @@ async fn stream_open_core(
     )
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "connect_timeout",
+            ErrorCode::ProviderTimeout,
             "Timed out connecting to Gemini Live".to_string(),
         )
     })??;
@@ -1071,9 +1195,10 @@ async fn stream_open_core(
         }
         Err(_) => {
             let _ = tokio::time::timeout(LIVE_CLOSE_TIMEOUT, ws.close(None)).await;
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "setup_timeout",
+                ErrorCode::ProviderTimeout,
                 "Timed out waiting for Gemini Live setup confirmation".to_string(),
             ));
         }
@@ -1095,15 +1220,15 @@ async fn stream_open_core(
     ));
     let mut reader = LiveReaderGuard::new(reader);
     let startup_notification = notify.notified();
-    if let Err(error) =
+    if let Err(failure) =
         send_live_payload(&sink, live_activity_start_payload(), "activity start").await
     {
         active.store(false, Ordering::SeqCst);
         let cleanup = retire_live_parts(sink, active, &mut reader, None).await;
-        if let Err(cleanup_error) = cleanup {
-            log_live_cleanup_failure(&cleanup_error);
+        if let Err(error) = cleanup {
+            log_live_cleanup_failure(&error.message);
         }
-        return Err(diag::fail(SCOPE, "activity_start", error));
+        return Err(failure.into_envelope(SCOPE, "activity_start"));
     }
     let _ = tokio::time::timeout(LIVE_STARTUP_CHECK_TIMEOUT, startup_notification).await;
     let startup_failure = {
@@ -1113,14 +1238,13 @@ async fn stream_open_core(
     if let Some(failure) = startup_failure {
         active.store(false, Ordering::SeqCst);
         let cleanup = retire_live_parts(sink, active, &mut reader, None).await;
-        if let Err(cleanup_error) = cleanup {
-            log_live_cleanup_failure(&cleanup_error);
+        if let Err(error) = cleanup {
+            log_live_cleanup_failure(&error.message);
         }
-        return Err(diag::fail(
-            SCOPE,
-            "activity_start",
-            live_finish_error_message(LiveFinishError::Failure(failure)),
-        ));
+        return Err(
+            LiveCodedFailure::from_finish(LiveFinishError::Failure(failure))
+                .into_envelope(SCOPE, "activity_start"),
+        );
     }
     *LIVE_SESSION.lock().await = Some(LiveSession {
         sink,
@@ -1138,14 +1262,13 @@ async fn stream_open_core(
     };
     if let Some(failure) = registered_failure {
         let cleanup = retire_live_session().await;
-        if let Err(cleanup_error) = cleanup {
-            log_live_cleanup_failure(&cleanup_error);
+        if let Err(error) = cleanup {
+            log_live_cleanup_failure(&error.message);
         }
-        return Err(diag::fail(
-            SCOPE,
-            "activity_start",
-            live_finish_error_message(LiveFinishError::Failure(failure)),
-        ));
+        return Err(
+            LiveCodedFailure::from_finish(LiveFinishError::Failure(failure))
+                .into_envelope(SCOPE, "activity_start"),
+        );
     }
     diag::log(
         SCOPE,
@@ -1161,9 +1284,10 @@ async fn stream_open_core(
 
 async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
     if pcm_b64.len() > pcm_stream::MAX_LIVE_SEND_BASE64_BYTES {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "audio_chunk_too_large",
+            ErrorCode::ConnectFailed,
             format!(
                 "Gemini Live audio chunk exceeds {} PCM bytes",
                 pcm_stream::MAX_LIVE_SEND_PCM_BYTES
@@ -1174,16 +1298,18 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
     let pcm = base64::engine::general_purpose::STANDARD
         .decode(&pcm_b64)
         .map_err(|error| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode Gemini Live audio: {}", error),
             )
         })?;
     if pcm.len() > pcm_stream::MAX_LIVE_SEND_PCM_BYTES {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "audio_chunk_too_large",
+            ErrorCode::ConnectFailed,
             format!(
                 "Gemini Live audio chunk exceeds {} PCM bytes",
                 pcm_stream::MAX_LIVE_SEND_PCM_BYTES
@@ -1191,26 +1317,29 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
         ));
     }
     if pcm.len() % 2 != 0 {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "audio_alignment",
+            ErrorCode::ConnectFailed,
             "Gemini Live PCM audio must contain complete 16-bit samples".to_string(),
         ));
     }
 
     let _lifecycle = LIVE_LIFECYCLE.try_lock().map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "send_busy",
+            ErrorCode::ConnectFailed,
             "Another Gemini Live operation is still in progress".to_string(),
         )
     })?;
     let (sink, state, active, sent_pcm_bytes) = {
         let current = LIVE_SESSION.lock().await;
         let session = current.as_ref().ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "send_without_session",
+                ErrorCode::ConnectFailed,
                 "Gemini Live session is not open".to_string(),
             )
         })?;
@@ -1222,29 +1351,30 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
         )
     };
     if !active.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Gemini Live session is not open".to_string(),
         ));
     }
     if let Some(failure) = state.lock().await.failure.clone() {
-        return Err(diag::fail(
-            SCOPE,
-            "send_without_session",
-            live_finish_error_message(LiveFinishError::Failure(failure)),
-        ));
+        return Err(
+            LiveCodedFailure::from_finish(LiveFinishError::Failure(failure))
+                .into_envelope(SCOPE, "send_without_session"),
+        );
     }
-    validate_live_session_audio_length(sent_pcm_bytes, pcm.len())
-        .map_err(|message| diag::fail(SCOPE, "audio_length", message))?;
+    validate_live_session_audio_length(sent_pcm_bytes, pcm.len()).map_err(|message| {
+        diag::fail_code(SCOPE, "audio_length", ErrorCode::ConnectFailed, message)
+    })?;
     for payload in build_live_audio_messages(&pcm) {
-        if let Err(error) = send_live_payload(&sink, payload, "audio").await {
+        if let Err(failure) = send_live_payload(&sink, payload, "audio").await {
             active.store(false, Ordering::SeqCst);
             state
                 .lock()
                 .await
                 .mark_reader_failure(LiveFailure::Transport(LiveErrorCategory::Unavailable));
-            return Err(diag::fail(SCOPE, "send_audio", error));
+            return Err(failure.into_envelope(SCOPE, "send_audio"));
         }
     }
     if let Some(session) = LIVE_SESSION.lock().await.as_mut() {
@@ -1261,9 +1391,10 @@ async fn stream_finish_core(
     let (sink, state, notify, audio_bytes) = {
         let current = LIVE_SESSION.lock().await;
         let session = current.as_ref().ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "finish_without_session",
+                ErrorCode::ConnectFailed,
                 "Gemini Live session is not open".to_string(),
             )
         })?;
@@ -1283,7 +1414,9 @@ async fn stream_finish_core(
             .failure
             .clone()
             .expect("failure checked above");
-        Err(live_finish_error_message(LiveFinishError::Failure(failure)))
+        Err(LiveCodedFailure::from_finish(LiveFinishError::Failure(
+            failure,
+        )))
     } else {
         state.lock().await.mark_ending();
         let end_result =
@@ -1291,21 +1424,21 @@ async fn stream_finish_core(
         match apply_live_end_write_result(&state, end_result).await {
             Ok(()) => wait_for_live_finish(state, notify, audio_bytes, outer_deadline, policy)
                 .await
-                .map_err(live_finish_error_message),
+                .map_err(LiveCodedFailure::from_finish),
             Err(error) => Err(error),
         }
     };
     let cleanup = retire_live_session().await;
     if let Err(error) = &cleanup {
-        log_live_cleanup_failure(error);
+        log_live_cleanup_failure(&error.message);
     }
     match (result, cleanup) {
         (Ok(text), _) => Ok(text),
-        (Err(error), _) => Err(diag::fail(SCOPE, "finish", error)),
+        (Err(error), _) => Err(error.into_envelope(SCOPE, "finish")),
     }
 }
 
-async fn stream_close_core() -> Result<(), String> {
+async fn stream_close_core() -> Result<(), LiveCodedFailure> {
     let _lifecycle = LIVE_LIFECYCLE.lock().await;
     retire_live_session().await
 }
@@ -1338,7 +1471,7 @@ pub async fn gemini_stream_finish() -> Result<String, String> {
 pub async fn gemini_stream_close() -> Result<(), String> {
     stream_close_core()
         .await
-        .map_err(|error| diag::fail(SCOPE, "close", error))
+        .map_err(|failure| failure.into_envelope(SCOPE, "close"))
 }
 
 #[cfg(test)]
@@ -1478,6 +1611,60 @@ mod tests {
                 hard_cap: Duration::from_secs(2),
             }
         );
+    }
+
+    #[test]
+    fn live_finish_errors_have_explicit_codes() {
+        for (error, expected) in [
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::ApiKey)),
+                ErrorCode::ProviderBadKey,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::Permission)),
+                ErrorCode::ProviderForbidden,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::Model)),
+                ErrorCode::ProviderNoModel,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::Quota)),
+                ErrorCode::ProviderRateLimit,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::Request)),
+                ErrorCode::ConnectFailed,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::Unavailable)),
+                ErrorCode::ConnectFailed,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Server(LiveErrorCategory::Generic)),
+                ErrorCode::ConnectFailed,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Transport(LiveErrorCategory::Unavailable)),
+                ErrorCode::ProviderUnreachable,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Closed),
+                ErrorCode::ConnectFailed,
+            ),
+            (
+                LiveFinishError::Failure(LiveFailure::Malformed),
+                ErrorCode::ConnectFailed,
+            ),
+            (
+                LiveFinishError::UnconfirmedInterim,
+                ErrorCode::ConnectFailed,
+            ),
+            (LiveFinishError::NoTranscript, ErrorCode::ConnectFailed),
+            (LiveFinishError::Timeout, ErrorCode::ProviderTimeout),
+        ] {
+            assert_eq!(live_finish_error_code(&error), expected, "{error:?}");
+        }
     }
 
     #[tokio::test]
@@ -1666,6 +1853,58 @@ mod tests {
         assert!(LIVE_SESSION.lock().await.is_none());
         assert_eq!(stream_close_core().await, Ok(()));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_in_band_server_error_after_setup_keeps_its_code_on_activity_start() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (url, server) = spawn_mock_live_server(vec![MockAction::SendAfterStart {
+            delay: Duration::from_millis(0),
+            payload: serde_json::json!({
+                "error": {"code": 401, "message": "private-live-marker"}
+            }),
+        }])
+        .await;
+        let error = stream_open_core(
+            &url,
+            None,
+            live_config("mock-secret", serde_json::json!({})),
+            16_000,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("provider_bad_key"),
+            "{error}"
+        );
+        assert!(!error.contains("private-live-marker"));
+        assert!(LIVE_SESSION.lock().await.is_none());
+        assert_eq!(stream_close_core().await, Ok(()));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_in_band_server_error_after_setup_keeps_its_code_on_finish() {
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (result, _report) = run_mock_stream(
+            vec![MockAction::Send {
+                delay: Duration::from_millis(0),
+                payload: serde_json::json!({
+                    "error": {"code": 401, "message": "private-live-marker"}
+                }),
+            }],
+            3200,
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("provider_bad_key"),
+            "{error}"
+        );
+        assert!(!error.contains("private-live-marker"));
     }
 
     #[tokio::test]
@@ -2044,12 +2283,82 @@ mod tests {
             turn_complete: true,
             generation_complete: false,
         });
-        let result =
-            apply_live_end_write_result(&state, Err("wire write failed".to_string())).await;
+        let result = apply_live_end_write_result(
+            &state,
+            Err(LiveCodedFailure::new(
+                ErrorCode::ProviderUnreachable,
+                "wire write failed".to_string(),
+            )),
+        )
+        .await;
         assert!(result.is_err());
         let state = state.lock().await;
         assert!(!state.confirmed);
         assert!(state.failure.is_some());
+    }
+
+    /// Cleanup must keep the explicit codes: a close timeout is a provider timeout, a wire close
+    /// error keeps the WebSocket kind rule, and a reader that crashes is a failed connection.
+    #[test]
+    fn live_cleanup_outcomes_map_to_explicit_codes() {
+        assert_eq!(live_close_failure(LiveCloseOutcome::Closed), None);
+        assert_eq!(
+            live_close_failure(LiveCloseOutcome::TimedOut),
+            Some(LiveCodedFailure::new(
+                ErrorCode::ProviderTimeout,
+                "Timed out closing the Gemini Live connection".to_string(),
+            ))
+        );
+        let reset = tungstenite::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        ));
+        assert_eq!(
+            live_close_failure(LiveCloseOutcome::Failed(&reset)),
+            Some(LiveCodedFailure::new(
+                ErrorCode::ProviderUnreachable,
+                "Failed to close the Gemini Live connection".to_string(),
+            ))
+        );
+
+        assert_eq!(live_reader_retire_failure(LiveReaderOutcome::Stopped), None);
+        assert_eq!(
+            live_reader_retire_failure(LiveReaderOutcome::Cancelled),
+            None
+        );
+        assert_eq!(
+            live_reader_retire_failure(LiveReaderOutcome::TimedOut),
+            Some(LiveCodedFailure::new(
+                ErrorCode::ProviderTimeout,
+                "Timed out retiring the Gemini Live reader".to_string(),
+            ))
+        );
+        assert_eq!(
+            live_reader_retire_failure(LiveReaderOutcome::Failed),
+            Some(LiveCodedFailure::new(
+                ErrorCode::ConnectFailed,
+                "Gemini Live reader failed during cleanup".to_string(),
+            ))
+        );
+    }
+
+    /// A request that cannot be built must still leave through the coded envelope, so the UI
+    /// sees connect_failed instead of a bare message.
+    #[tokio::test]
+    async fn build_request_failure_is_wrapped_with_connect_failed() {
+        let error = connect_live_socket_at("not a url", "key")
+            .await
+            .err()
+            .expect("an invalid base URL must fail before connecting");
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Could not build the Gemini Live WebSocket URL"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
