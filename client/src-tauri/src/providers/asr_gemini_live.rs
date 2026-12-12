@@ -108,7 +108,8 @@ fn build_live_request(api_key: &str) -> Result<tungstenite::http::Request<()>, S
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LiveErrorCategory {
-    Credentials,
+    ApiKey,
+    Permission,
     Model,
     Quota,
     Request,
@@ -118,7 +119,8 @@ enum LiveErrorCategory {
 
 fn live_error_message(category: LiveErrorCategory) -> String {
     match category {
-        LiveErrorCategory::Credentials => "Gemini Live API key or permission error".to_string(),
+        LiveErrorCategory::ApiKey => "Gemini Live rejected the API key".to_string(),
+        LiveErrorCategory::Permission => "Gemini Live denied permission".to_string(),
         LiveErrorCategory::Model => "Gemini Live model error".to_string(),
         LiveErrorCategory::Quota => "Gemini Live quota exceeded".to_string(),
         LiveErrorCategory::Request => "Gemini Live request was rejected".to_string(),
@@ -127,9 +129,24 @@ fn live_error_message(category: LiveErrorCategory) -> String {
     }
 }
 
+/// The explicit code for an in-band setup error; the stream and finish paths keep their own codes
+/// until they are migrated separately.
+fn live_error_code(category: LiveErrorCategory) -> ErrorCode {
+    match category {
+        LiveErrorCategory::ApiKey => ErrorCode::ProviderBadKey,
+        LiveErrorCategory::Permission => ErrorCode::ProviderForbidden,
+        LiveErrorCategory::Model => ErrorCode::ProviderNoModel,
+        LiveErrorCategory::Quota => ErrorCode::ProviderRateLimit,
+        LiveErrorCategory::Request
+        | LiveErrorCategory::Unavailable
+        | LiveErrorCategory::Generic => ErrorCode::ConnectFailed,
+    }
+}
+
 fn classify_live_status(status: u16) -> LiveErrorCategory {
     match status {
-        401 | 403 => LiveErrorCategory::Credentials,
+        401 => LiveErrorCategory::ApiKey,
+        403 => LiveErrorCategory::Permission,
         404 => LiveErrorCategory::Model,
         429 => LiveErrorCategory::Quota,
         400..=499 => LiveErrorCategory::Request,
@@ -153,7 +170,8 @@ fn classify_live_server_error(error: &serde_json::Value) -> LiveErrorCategory {
         }
     }
     match status {
-        "UNAUTHENTICATED" | "PERMISSION_DENIED" => LiveErrorCategory::Credentials,
+        "UNAUTHENTICATED" => LiveErrorCategory::ApiKey,
+        "PERMISSION_DENIED" => LiveErrorCategory::Permission,
         "NOT_FOUND" => LiveErrorCategory::Model,
         "RESOURCE_EXHAUSTED" => LiveErrorCategory::Quota,
         "INVALID_ARGUMENT" | "FAILED_PRECONDITION" => LiveErrorCategory::Request,
@@ -666,13 +684,20 @@ async fn connect_live_socket_at(base_url: &str, api_key: &str) -> Result<LiveWsS
         .await
         .map(|(stream, _)| stream)
         .map_err(|error| {
-            let category = match &error {
-                tungstenite::Error::Http(response) => {
-                    classify_live_status(response.status().as_u16())
-                }
-                _ => LiveErrorCategory::Unavailable,
-            };
-            diag::fail(SCOPE, "connect", live_error_message(category))
+            if let tungstenite::Error::Http(response) = &error {
+                let status = response.status().as_u16();
+                return diag::fail_http(
+                    SCOPE,
+                    "connect",
+                    status,
+                    live_error_message(classify_live_status(status)),
+                );
+            }
+            diag::fail(
+                SCOPE,
+                "connect",
+                live_error_message(LiveErrorCategory::Unavailable),
+            )
         })
 }
 
@@ -756,7 +781,12 @@ async fn configure_live_socket(
         match parse_live_message(&raw) {
             LiveMessage::SetupComplete => return Ok(()),
             LiveMessage::Error(category) => {
-                return Err(diag::fail(SCOPE, "setup", live_error_message(category)));
+                return Err(diag::fail_code(
+                    SCOPE,
+                    "setup",
+                    live_error_code(category),
+                    live_error_message(category),
+                ));
             }
             LiveMessage::Malformed => {
                 return Err(diag::fail(
@@ -1824,13 +1854,13 @@ mod tests {
     #[tokio::test]
     async fn loopback_handshake_statuses_return_safe_fixed_categories() {
         let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
-        for (status, category) in [
-            (400, "request"),
-            (401, "API key or permission"),
-            (403, "API key or permission"),
-            (404, "model"),
-            (429, "quota"),
-            (500, "unavailable"),
+        for (status, code) in [
+            (400, "provider_unreachable"),
+            (401, "provider_bad_key"),
+            (403, "provider_forbidden"),
+            (404, "provider_no_model"),
+            (429, "provider_rate_limit"),
+            (500, "provider_unreachable"),
         ] {
             let (url, server) = spawn_http_error_server(status).await;
             let error = stream_open_core(
@@ -1842,10 +1872,9 @@ mod tests {
             )
             .await
             .unwrap_err();
-            assert!(
-                error
-                    .to_ascii_lowercase()
-                    .contains(&category.to_ascii_lowercase()),
+            assert_eq!(
+                crate::error_protocol::decode(&error).map(|(code, _)| code),
+                Some(code),
                 "status {status}: {error}"
             );
             assert!(!error.contains("mock-secret"));
@@ -1857,22 +1886,30 @@ mod tests {
     #[tokio::test]
     async fn loopback_setup_errors_map_structured_codes_without_raw_messages() {
         let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
-        for (payload, category) in [
+        for (payload, code) in [
             (
                 serde_json::json!({"error":{"code":401,"message":"private-key-marker"}}),
-                "API key or permission",
+                "provider_bad_key",
+            ),
+            (
+                serde_json::json!({"error":{"code":403,"message":"private-permission-marker"}}),
+                "provider_forbidden",
+            ),
+            (
+                serde_json::json!({"error":{"status":"PERMISSION_DENIED","message":"private-denied-marker"}}),
+                "provider_forbidden",
             ),
             (
                 serde_json::json!({"error":{"code":404,"message":"private-model-marker"}}),
-                "model",
+                "provider_no_model",
             ),
             (
                 serde_json::json!({"error":{"status":"RESOURCE_EXHAUSTED","message":"private-quota-marker"}}),
-                "quota",
+                "provider_rate_limit",
             ),
             (
                 serde_json::json!({"error":{"code":503,"message":"private-outage-marker"}}),
-                "unavailable",
+                "connect_failed",
             ),
         ] {
             let (url, server) = spawn_setup_error_server(payload).await;
@@ -1885,10 +1922,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            assert!(
-                error
-                    .to_ascii_lowercase()
-                    .contains(&category.to_ascii_lowercase())
+            assert_eq!(
+                crate::error_protocol::decode(&error).map(|(code, _)| code),
+                Some(code),
+                "{error}"
             );
             assert!(!error.contains("private-"));
             assert!(!error.contains("mock-secret"));
@@ -1957,7 +1994,11 @@ mod tests {
         );
         assert_eq!(
             parse_live_message(r#"{"error":{"status":"PERMISSION_DENIED","message":"secret"}}"#),
-            LiveMessage::Error(LiveErrorCategory::Credentials)
+            LiveMessage::Error(LiveErrorCategory::Permission)
+        );
+        assert_eq!(
+            parse_live_message(r#"{"error":{"status":"UNAUTHENTICATED","message":"secret"}}"#),
+            LiveMessage::Error(LiveErrorCategory::ApiKey)
         );
     }
 

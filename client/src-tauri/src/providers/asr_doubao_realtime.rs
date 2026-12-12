@@ -187,6 +187,24 @@ fn describe_ws_error(err: &tungstenite::Error) -> String {
     }
 }
 
+/// The HTTP status that rejected the handshake, when the failed attempt got one. The body and
+/// request ID may mention other numbers, so only the response status counts.
+fn handshake_http_status(err: &tungstenite::Error) -> Option<u16> {
+    match err {
+        tungstenite::Error::Http(resp) => Some(resp.status().as_u16()),
+        _ => None,
+    }
+}
+
+/// Builds the terminal connect failure. A handshake rejection keeps its real HTTP status as the
+/// classification source; every other transport error stays a generic connection failure.
+fn final_connect_error(scope: &str, http_status: Option<u16>, message: String) -> String {
+    match http_status {
+        Some(status) => diag::fail_http(scope, "connect", status, message),
+        None => diag::fail(scope, "connect", message),
+    }
+}
+
 /// 打开豆包流式 ASR 会话：建立 WebSocket 连接并发送 client request
 ///
 /// hotwords: the hotword list, passed straight to the server in the request.corpus.context field (streaming input mode allows up to 5000 words)
@@ -234,6 +252,7 @@ pub async fn doubao_stream_open(
     let mut connected: Option<WsStream> = None;
     let mut chosen_url = WS_URL_NOSTREAM;
     let mut last_err = String::from("Unknown error");
+    let mut last_http_status = None;
     for (url, resource_id) in candidates {
         let request = build_handshake_request(url, &auth, resource_id)
             .map_err(|e| diag::fail("doubao/realtime", "build_request", e))?;
@@ -255,6 +274,7 @@ pub async fn doubao_stream_open(
             }
             Err(e) => {
                 last_err = describe_ws_error(&e);
+                last_http_status = handshake_http_status(&e);
                 crate::logging::write_log_line(&format!(
                     "[RUST] [doubao_stream] connect FAILED realtime={} url={} resourceId={} err={}",
                     realtime, url, resource_id, last_err
@@ -263,9 +283,9 @@ pub async fn doubao_stream_open(
         }
     }
     let mut ws = connected.ok_or_else(|| {
-        diag::fail(
+        final_connect_error(
             "doubao/realtime",
-            "connect",
+            last_http_status,
             format!("WebSocket connection failed: {}", last_err),
         )
     })?;
@@ -561,4 +581,52 @@ pub async fn doubao_stream_finish() -> Result<String, String> {
 pub async fn doubao_stream_close() -> Result<(), String> {
     cleanup_session().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_error(status: u16, body: &str) -> tungstenite::Error {
+        let response = tungstenite::http::Response::builder()
+            .status(status)
+            .body(Some(body.as_bytes().to_vec()))
+            .unwrap();
+        tungstenite::Error::Http(response)
+    }
+
+    fn terminal_error(error: &tungstenite::Error) -> String {
+        final_connect_error(
+            "doubao/realtime",
+            handshake_http_status(error),
+            format!("WebSocket connection failed: {}", describe_ws_error(error)),
+        )
+    }
+
+    #[test]
+    fn handshake_rejection_uses_the_real_status_not_numbers_in_the_body() {
+        for (error, expected) in [
+            (http_error(401, "request-id=429"), "provider_bad_key"),
+            (http_error(429, "request-id=401"), "provider_rate_limit"),
+            (
+                http_error(403, r#"{"error":"requested resource not granted"}"#),
+                "provider_forbidden",
+            ),
+            (tungstenite::Error::ConnectionClosed, "provider_unreachable"),
+        ] {
+            let failure = terminal_error(&error);
+            assert_eq!(
+                crate::error_protocol::decode(&failure).map(|(code, _)| code),
+                Some(expected),
+                "{failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn handshake_rejection_keeps_the_status_and_body_in_the_text() {
+        let failure = terminal_error(&http_error(401, r#"{"request_id":"429"}"#));
+        assert!(failure.contains("HTTP 401"), "{failure}");
+        assert!(failure.contains(r#"{"request_id":"429"}"#), "{failure}");
+    }
 }
