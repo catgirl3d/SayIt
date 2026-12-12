@@ -387,6 +387,9 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
     let body = build_body(config, &[], wav_b64);
     let start = Instant::now();
+    // Set only when the request itself fails, so the final match can use the transport code
+    // instead of letting the text classifier guess.
+    let mut transport_code = None;
     let result = async {
         let client = super::http_client::shared_no_redirect().map_err(|error| {
             format!(
@@ -396,10 +399,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         })?;
         let request = build_request(&config.api_key, &model, &body, REQUEST_TIMEOUT)
             .map_err(|error| format!("Could not construct Gemini request: {}", error))?;
-        let response = client
-            .execute(request)
-            .await
-            .map_err(|error| format!("Connection failed: {}", error))?;
+        let response = client.execute(request).await.map_err(|error| {
+            transport_code = Some(diag::reqwest_code(&error));
+            format!("Connection failed: {}", error)
+        })?;
         let status = response.status();
         if !status.is_success() {
             return Err(status_error_message(status));
@@ -419,7 +422,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         Ok(()) => super::connection::success_result(elapsed_ms, format!("Model: {}", model)),
         Err(message) => TestResult {
             ok: false,
-            message: diag::fail(TEST_SCOPE, "probe", message),
+            message: match transport_code {
+                Some(code) => diag::fail_code(TEST_SCOPE, "probe", code, message),
+                None => diag::fail(TEST_SCOPE, "probe", message),
+            },
             elapsed_ms,
             detail: format!("Model: {}", model),
         },

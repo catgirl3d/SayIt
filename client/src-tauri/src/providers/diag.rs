@@ -48,6 +48,19 @@ pub fn log(scope: &str, stage: &str, detail: &str) {
     }
 }
 
+/// Classifies a reqwest transport failure by the error kind, never by its text, so a failed
+/// request keeps the UI's "unreachable" and "timed out" guidance instead of falling back to
+/// `connect_failed`.
+pub fn reqwest_code(error: &reqwest::Error) -> ErrorCode {
+    if error.is_timeout() {
+        ErrorCode::ProviderTimeout
+    } else if error.is_connect() {
+        ErrorCode::ProviderUnreachable
+    } else {
+        ErrorCode::ConnectFailed
+    }
+}
+
 /// Builds the one failure line format every path uses, so the diagnostics parser can read the
 /// code token instead of guessing from the message text.
 fn failure_line(scope: &str, stage: &str, code: ErrorCode, user_msg: &str) -> String {
