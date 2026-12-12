@@ -124,9 +124,10 @@ pub(crate) async fn connect_websocket(
     let result = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
         .await
         .map_err(|_| {
-            ConnectFailure::Failed(diag::fail(
+            ConnectFailure::Failed(diag::fail_code(
                 scope,
                 "connect",
+                ErrorCode::ProviderTimeout,
                 format!("{} WebSocket connection timed out", provider_label),
             ))
         })?;
@@ -141,9 +142,10 @@ pub(crate) async fn connect_websocket(
         }),
         Err(error) => {
             log_transport_error(scope, "connect_error", &error.to_string());
-            Err(ConnectFailure::Failed(diag::fail(
+            Err(ConnectFailure::Failed(diag::fail_code(
                 scope,
                 "connect",
+                diag::websocket_code(&error),
                 format!("{} WebSocket connection failed", provider_label),
             )))
         }
@@ -157,21 +159,10 @@ pub(crate) fn connect_failure_error(
 ) -> String {
     match failure {
         ConnectFailure::Failed(error) => error,
-        ConnectFailure::Http { status, .. } if status == 401 => diag::fail_code(
+        ConnectFailure::Http { status, .. } => diag::fail_http(
             scope,
             "connect",
-            ErrorCode::ProviderBadKey,
-            format!("{} WebSocket connection failed: HTTP 401", provider_label),
-        ),
-        ConnectFailure::Http { status, .. } if status == 403 => diag::fail_code(
-            scope,
-            "connect",
-            ErrorCode::ProviderForbidden,
-            format!("{} WebSocket connection failed: HTTP 403", provider_label),
-        ),
-        ConnectFailure::Http { status, .. } => diag::fail(
-            scope,
-            "connect",
+            status,
             format!(
                 "{} WebSocket connection failed: HTTP {}",
                 provider_label, status
@@ -313,7 +304,7 @@ pub(crate) async fn send_ping(
 
 #[derive(Debug)]
 pub(crate) enum KeepAliveError {
-    Write(String),
+    Write(tungstenite::Error),
     TimedOut,
 }
 
@@ -356,7 +347,7 @@ pub(crate) fn spawn_keepalive_task(
                 WriteOutcome::Sent => {}
                 WriteOutcome::Skipped => break,
                 WriteOutcome::Failed(error) => {
-                    on_error(KeepAliveError::Write(error.to_string()));
+                    on_error(KeepAliveError::Write(error));
                     break;
                 }
                 WriteOutcome::TimedOut => {
@@ -427,44 +418,28 @@ mod tests {
 
     #[test]
     fn http_status_mapping_uses_explicit_provider_codes() {
-        let unauthorized = connect_failure_error(
-            "deepgram/flux",
-            "Deepgram Flux",
-            ConnectFailure::Http {
-                status: 401,
-                body: Vec::new(),
-            },
-        );
-        assert_eq!(
-            crate::error_protocol::decode(&unauthorized).map(|(code, _)| code),
-            Some("provider_bad_key")
-        );
-
-        let forbidden = connect_failure_error(
-            "deepgram/flux",
-            "Deepgram Flux",
-            ConnectFailure::Http {
-                status: 403,
-                body: Vec::new(),
-            },
-        );
-        assert_eq!(
-            crate::error_protocol::decode(&forbidden).map(|(code, _)| code),
-            Some("provider_forbidden")
-        );
-
-        let other = connect_failure_error(
-            "deepgram/flux",
-            "Deepgram Flux",
-            ConnectFailure::Http {
-                status: 500,
-                body: Vec::new(),
-            },
-        );
-        assert_eq!(
-            crate::error_protocol::decode(&other).map(|(code, _)| code),
-            Some("provider_unreachable")
-        );
+        for (status, expected) in [
+            (401, "provider_bad_key"),
+            (402, "provider_insufficient_balance"),
+            (403, "provider_forbidden"),
+            (404, "provider_no_model"),
+            (429, "provider_rate_limit"),
+            (500, "provider_unreachable"),
+        ] {
+            let error = connect_failure_error(
+                "deepgram/flux",
+                "Deepgram Flux",
+                ConnectFailure::Http {
+                    status,
+                    body: Vec::new(),
+                },
+            );
+            assert_eq!(
+                crate::error_protocol::decode(&error).map(|(code, _)| code),
+                Some(expected),
+                "status={status} error={error}"
+            );
+        }
     }
 
     #[test]

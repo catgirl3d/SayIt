@@ -83,8 +83,14 @@ impl TurnInfo {
 pub(crate) enum ParsedEvent {
     Connected,
     Turn(TurnInfo),
-    Warning { code: String, description: String },
-    Error(String),
+    Warning {
+        code: String,
+        description: String,
+    },
+    Error {
+        code: Option<String>,
+        description: String,
+    },
     Other,
 }
 
@@ -175,11 +181,11 @@ pub(crate) fn parse_server_event(raw: &str) -> ParsedEvent {
                 .get("code")
                 .and_then(serde_json::Value::as_str)
                 .or_else(|| data.get("err_code").and_then(serde_json::Value::as_str))
-                .unwrap_or_default();
-            if code.is_empty() {
-                ParsedEvent::Error(description.to_string())
-            } else {
-                ParsedEvent::Error(format!("{} ({})", description, code))
+                .filter(|code| !code.is_empty())
+                .map(str::to_string);
+            ParsedEvent::Error {
+                code,
+                description: description.to_string(),
             }
         }
         _ => ParsedEvent::Other,
@@ -430,7 +436,17 @@ mod tests {
             parse_server_event(
                 r#"{"type":"Error","code":"BAD_MODEL","description":"model rejected"}"#
             ),
-            ParsedEvent::Error("model rejected (BAD_MODEL)".to_string())
+            ParsedEvent::Error {
+                code: Some("BAD_MODEL".to_string()),
+                description: "model rejected".to_string(),
+            }
+        );
+        assert_eq!(
+            parse_server_event(r#"{"type":"Error","err_msg":"boom"}"#),
+            ParsedEvent::Error {
+                code: None,
+                description: "boom".to_string(),
+            }
         );
         assert_eq!(
             parse_server_event(

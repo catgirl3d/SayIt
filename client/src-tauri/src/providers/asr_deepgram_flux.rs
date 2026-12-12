@@ -24,9 +24,10 @@ const FLUX_PROBE_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn validate_sample_rate(sample_rate: u32) -> Result<(), String> {
     if sample_rate != pcm_stream::SAMPLE_RATE {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "sample_rate",
+            ErrorCode::ConnectFailed,
             format!(
                 "Deepgram Flux live audio must use 16000 Hz PCM16 mono; received {} Hz",
                 sample_rate
@@ -38,9 +39,10 @@ fn validate_sample_rate(sample_rate: u32) -> Result<(), String> {
 
 fn require_session_id(session_id: &str) -> Result<(), String> {
     if session_id.trim().is_empty() {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "session_id",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux live commands require a tagged session id".to_string(),
         ));
     }
@@ -71,16 +73,25 @@ impl FluxControl {
         self.active.store(false, Ordering::SeqCst);
     }
 
-    fn report_error(&self, emitter: &EventEmitter, session_id: &str, message: &str) {
+    /// Emits the one terminal error event. The message is built lazily, after the suppression
+    /// checks, so a failure that is never reported writes no FAILED line to the diagnostics log
+    /// and cannot add a false provider failure to the support bundle (#238).
+    fn report_error(
+        &self,
+        emitter: &EventEmitter,
+        session_id: &str,
+        message: impl FnOnce() -> String,
+    ) {
         self.active.store(false, Ordering::SeqCst);
-        if self.shutdown_requested.load(Ordering::SeqCst)
-            || self.terminal_error_emitted.swap(true, Ordering::SeqCst)
-        {
+        if self.shutdown_requested.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.terminal_error_emitted.swap(true, Ordering::SeqCst) {
             return;
         }
         emitter(
             asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
-            serde_json::json!({ "sessionId": session_id, "message": message }),
+            serde_json::json!({ "sessionId": session_id, "message": message() }),
         );
     }
 }
@@ -189,9 +200,10 @@ async fn reserve_open(session_id: String) -> Result<OpeningSession, String> {
     let _lifecycle = FLUX_LIFECYCLE.lock().await;
     let mut slot = FLUX_SESSION.lock().await;
     if slot.is_some() {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "session_owner_mismatch",
+            ErrorCode::ConnectFailed,
             "A Deepgram Flux live session already exists; close it before opening another"
                 .to_string(),
         ));
@@ -307,9 +319,10 @@ async fn prepare_close(session_id: &str) -> Result<CloseAction, String> {
     match current {
         FluxSlot::Opening(opening) => {
             if !owner_matches(&opening.session_id, session_id) {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "session_owner_mismatch",
+                    ErrorCode::ConnectFailed,
                     "Deepgram Flux close does not own the opening session".to_string(),
                 ));
             }
@@ -322,9 +335,10 @@ async fn prepare_close(session_id: &str) -> Result<CloseAction, String> {
         }
         FluxSlot::Live(live) => {
             if !owner_matches(&live.session_id, session_id) {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "session_owner_mismatch",
+                    ErrorCode::ConnectFailed,
                     "Deepgram Flux close does not own the active session".to_string(),
                 ));
             }
@@ -343,9 +357,10 @@ async fn prepare_close(session_id: &str) -> Result<CloseAction, String> {
         }
         FluxSlot::Closing(closing) => {
             if !owner_matches(&closing.session_id, session_id) {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "session_owner_mismatch",
+                    ErrorCode::ConnectFailed,
                     "Deepgram Flux close does not own the closing session".to_string(),
                 ));
             }
@@ -384,6 +399,16 @@ async fn mark_cleanup_failed(generation: u64, release: FluxCleanupRelease, error
     }
 }
 
+/// Renders a server-reported error as "description (CODE)", or the description alone when the
+/// provider sent no code. Deepgram documents no Flux error codes, so the code stays in the text
+/// for diagnostics while the category is always connect_failed.
+fn server_error_text(code: Option<&str>, description: &str) -> String {
+    match code {
+        Some(code) if !code.is_empty() => format!("{} ({})", description, code),
+        _ => description.to_string(),
+    }
+}
+
 async fn wait_for_connected(
     ws: &mut WsStream,
     cancel: Option<&OpenCancellation>,
@@ -392,9 +417,10 @@ async fn wait_for_connected(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "handshake_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux did not send Connected before the handshake timeout".to_string(),
             ));
         }
@@ -408,42 +434,50 @@ async fn wait_for_connected(
             None => tokio::time::timeout(remaining, ws.next()).await,
         };
         let message = next.map_err(|_| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "handshake_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux did not send Connected before the handshake timeout".to_string(),
             )
         })?;
         let Some(message) = message else {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "handshake_eof",
+                ErrorCode::ConnectFailed,
                 "Deepgram Flux closed before sending Connected".to_string(),
             ));
         };
         match message {
             Ok(tungstenite::Message::Text(text)) => match parse_server_event(text.as_ref()) {
                 ParsedEvent::Connected => return Ok(()),
-                ParsedEvent::Error(message) => {
-                    return Err(diag::fail(
+                ParsedEvent::Error { code, description } => {
+                    return Err(diag::fail_code(
                         SCOPE,
                         "handshake_error",
-                        format!("Deepgram Flux handshake failed: {}", message),
+                        ErrorCode::ConnectFailed,
+                        format!(
+                            "Deepgram Flux handshake failed: {}",
+                            server_error_text(code.as_deref(), &description)
+                        ),
                     ));
                 }
                 ParsedEvent::Other | ParsedEvent::Turn(_) | ParsedEvent::Warning { .. } => {}
             },
             Ok(tungstenite::Message::Close(_)) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "handshake_close",
+                    ErrorCode::ConnectFailed,
                     "Deepgram Flux closed before sending Connected".to_string(),
                 ));
             }
             Err(error) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "handshake_recv",
+                    diag::websocket_code(&error),
                     format!("Deepgram Flux handshake read failed: {}", error),
                 ));
             }
@@ -484,7 +518,8 @@ async fn connect_and_wait_ready(
 }
 
 fn resolve_flux_language_hint(config: &AsrProviderConfig) -> Result<Option<&'static str>, String> {
-    resolve_language_hint(config).map_err(|error| diag::fail(SCOPE, "language", error))
+    resolve_language_hint(config)
+        .map_err(|error| diag::fail_code(SCOPE, "language", ErrorCode::ConnectFailed, error))
 }
 
 fn close_stream_message() -> String {
@@ -506,15 +541,20 @@ fn spawn_ping_task(
     let active = control.active.clone();
     let on_error: Arc<dyn Fn(asr_deepgram_live::KeepAliveError) + Send + Sync> =
         Arc::new(move |failure| {
-            let message = match failure {
-                asr_deepgram_live::KeepAliveError::Write(error) => {
-                    format!("Deepgram Flux WebSocket ping failed: {}", error)
-                }
-                asr_deepgram_live::KeepAliveError::TimedOut => {
-                    "Deepgram Flux WebSocket ping timed out".to_string()
-                }
-            };
-            control.report_error(&emitter, &session_id, &message);
+            control.report_error(&emitter, &session_id, || match failure {
+                asr_deepgram_live::KeepAliveError::Write(error) => diag::fail_code(
+                    SCOPE,
+                    "ping",
+                    diag::websocket_code(&error),
+                    format!("Deepgram Flux WebSocket ping failed: {}", error),
+                ),
+                asr_deepgram_live::KeepAliveError::TimedOut => diag::fail_code(
+                    SCOPE,
+                    "ping_timeout",
+                    ErrorCode::ProviderTimeout,
+                    "Deepgram Flux WebSocket ping timed out".to_string(),
+                ),
+            });
         });
     asr_deepgram_live::spawn_keepalive_task(
         sink,
@@ -570,8 +610,11 @@ async fn run_flux_reader(
                         );
                     }
                 }
-                ParsedEvent::Error(message) => {
-                    control.report_error(&emitter, &session_id, &message);
+                ParsedEvent::Error { code, description } => {
+                    let message = server_error_text(code.as_deref(), &description);
+                    control.report_error(&emitter, &session_id, || {
+                        diag::fail_code(SCOPE, "server_error", ErrorCode::ConnectFailed, message)
+                    });
                     break;
                 }
                 ParsedEvent::Connected | ParsedEvent::Other => {}
@@ -580,18 +623,28 @@ async fn run_flux_reader(
             Ok(tungstenite::Message::Ping(_)) | Ok(tungstenite::Message::Pong(_)) => {}
             Ok(tungstenite::Message::Binary(_)) => {}
             Err(error) => {
-                control.report_error(
-                    &emitter,
-                    &session_id,
-                    &format!("Deepgram Flux WebSocket reader failed: {}", error),
-                );
+                control.report_error(&emitter, &session_id, || {
+                    diag::fail_code(
+                        SCOPE,
+                        "reader",
+                        diag::websocket_code(&error),
+                        format!("Deepgram Flux WebSocket reader failed: {}", error),
+                    )
+                });
                 break;
             }
             Ok(_) => {}
         }
     }
     if let Some(message) = close_error_message(control.shutdown_requested.load(Ordering::SeqCst)) {
-        control.report_error(&emitter, &session_id, message);
+        control.report_error(&emitter, &session_id, || {
+            diag::fail_code(
+                SCOPE,
+                "close",
+                ErrorCode::ConnectFailed,
+                message.to_string(),
+            )
+        });
     }
     control.active.store(false, Ordering::SeqCst);
 }
@@ -668,16 +721,18 @@ async fn cleanup_flux_session(mut session: FluxSession) -> FluxCleanupOutcome {
     let socket_timed_out = matches!(&socket_result, asr_deepgram_live::CloseOutcome::TimedOut);
     match socket_result {
         asr_deepgram_live::CloseOutcome::TimedOut => {
-            cleanup_error = Some(diag::fail(
+            cleanup_error = Some(diag::fail_code(
                 SCOPE,
                 "socket_close_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux socket close timed out".to_string(),
             ));
         }
         asr_deepgram_live::CloseOutcome::Failed(error) => {
-            cleanup_error = Some(diag::fail(
+            cleanup_error = Some(diag::fail_code(
                 SCOPE,
                 "socket_close",
+                ErrorCode::ConnectFailed,
                 format!("Deepgram Flux socket close failed: {}", error),
             ));
         }
@@ -685,18 +740,20 @@ async fn cleanup_flux_session(mut session: FluxSession) -> FluxCleanupOutcome {
     }
     if let Some(asr_deepgram_live::TaskRetirement::Failed(error)) = ping_result.as_ref() {
         cleanup_error.get_or_insert_with(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "task_cleanup",
+                ErrorCode::ConnectFailed,
                 format!("Deepgram Flux task failed during cleanup: {}", error),
             )
         });
     }
     if let Some(asr_deepgram_live::TaskRetirement::Failed(error)) = reader_result.as_ref() {
         cleanup_error.get_or_insert_with(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "task_cleanup",
+                ErrorCode::ConnectFailed,
                 format!("Deepgram Flux task failed during cleanup: {}", error),
             )
         });
@@ -707,9 +764,10 @@ async fn cleanup_flux_session(mut session: FluxSession) -> FluxCleanupOutcome {
         socket_timed_out,
     );
     if cleanup_pending && cleanup_error.is_none() {
-        cleanup_error = Some(diag::fail(
+        cleanup_error = Some(diag::fail_code(
             SCOPE,
             "task_cleanup_timeout",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux task did not retire before timeout".to_string(),
         ));
     }
@@ -758,9 +816,10 @@ async fn await_background_task(
         mark_cleanup_failed(
             generation,
             release,
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "background_task_timeout",
+                ErrorCode::ConnectFailed,
                 format!(
                     "Deepgram Flux {} task did not retire in the background",
                     label
@@ -782,9 +841,10 @@ fn spawn_flux_cleanup(
         let cleanup = cleanup_flux_session(session).await;
         if cleanup.pending {
             let error = cleanup.error.unwrap_or_else(|| {
-                diag::fail(
+                diag::fail_code(
                     SCOPE,
                     "task_cleanup_timeout",
+                    ErrorCode::ConnectFailed,
                     "Deepgram Flux cleanup is continuing in the background".to_string(),
                 )
             });
@@ -827,16 +887,18 @@ async fn finish_probe(ws: WsStream) -> Result<(), String> {
     match asr_deepgram_live::send_text(sink.clone(), close_stream_message(), None).await {
         asr_deepgram_live::WriteOutcome::Sent => {}
         asr_deepgram_live::WriteOutcome::TimedOut => {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "probe_close_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux probe CloseStream write timed out".to_string(),
             ));
         }
         asr_deepgram_live::WriteOutcome::Failed(error) => {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "probe_close",
+                diag::websocket_code(&error),
                 format!("Deepgram Flux probe CloseStream failed: {}", error),
             ));
         }
@@ -849,19 +911,26 @@ async fn finish_probe(ws: WsStream) -> Result<(), String> {
         while let Some(message) = stream.next().await {
             match message {
                 Ok(tungstenite::Message::Text(text)) => {
-                    if let ParsedEvent::Error(error) = parse_server_event(text.as_ref()) {
-                        return Err(diag::fail(
+                    if let ParsedEvent::Error { code, description } =
+                        parse_server_event(text.as_ref())
+                    {
+                        return Err(diag::fail_code(
                             SCOPE,
                             "probe_error",
-                            format!("Deepgram Flux probe failed: {}", error),
+                            ErrorCode::ConnectFailed,
+                            format!(
+                                "Deepgram Flux probe failed: {}",
+                                server_error_text(code.as_deref(), &description)
+                            ),
                         ));
                     }
                 }
                 Ok(tungstenite::Message::Close(_)) => return Ok(()),
                 Err(error) => {
-                    return Err(diag::fail(
+                    return Err(diag::fail_code(
                         SCOPE,
                         "probe_read",
+                        diag::websocket_code(&error),
                         format!("Deepgram Flux probe read failed during close: {}", error),
                     ));
                 }
@@ -873,9 +942,10 @@ async fn finish_probe(ws: WsStream) -> Result<(), String> {
     tokio::time::timeout(FLUX_PROBE_CLOSE_TIMEOUT, drain)
         .await
         .map_err(|_| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "probe_close_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux probe did not close before timeout".to_string(),
             )
         })??;
@@ -959,9 +1029,10 @@ pub async fn deepgram_flux_stream_open(
         Ok(Err(error)) => Err(error),
         Err(_) => {
             request_live_generation_cleanup(reservation.generation).await;
-            Err(diag::fail(
+            Err(diag::fail_code(
                 SCOPE,
                 "install_worker",
+                ErrorCode::ConnectFailed,
                 "Deepgram Flux install worker stopped unexpectedly".to_string(),
             ))
         }
@@ -981,23 +1052,26 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
     let _lifecycle = FLUX_LIFECYCLE.lock().await;
     let current = FLUX_SESSION.lock().await;
     let FluxSlot::Live(session) = current.as_ref().ok_or_else(|| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session is not open".to_string(),
         )
     })?
     else {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session is not open".to_string(),
         ));
     };
     if !owner_matches(&session.session_id, &session_id) {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "session_owner_mismatch",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux audio send does not own the active session".to_string(),
         ));
     }
@@ -1008,9 +1082,10 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
     drop(current);
     drop(_lifecycle);
     if !control.active.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session is not open".to_string(),
         ));
     }
@@ -1019,30 +1094,31 @@ pub async fn deepgram_flux_stream_send(pcm_b64: String, session_id: String) -> R
             *last_audio_at.lock().await = Instant::now();
             Ok(())
         }
-        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail(
+        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail_code(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session stopped before the audio write began".to_string(),
         )),
         asr_deepgram_live::WriteOutcome::Failed(error) => {
-            control.report_error(
-                &emitter,
-                &session_id,
-                &format!("Deepgram Flux audio write failed: {}", error),
-            );
-            Err(diag::fail(
+            let message = diag::fail_code(
                 SCOPE,
                 "send_audio",
+                diag::websocket_code(&error),
                 format!("Failed to send Deepgram Flux audio: {}", error),
-            ))
+            );
+            control.report_error(&emitter, &session_id, || message.clone());
+            Err(message)
         }
         asr_deepgram_live::WriteOutcome::TimedOut => {
-            control.report_error(&emitter, &session_id, "Deepgram Flux audio write timed out");
-            Err(diag::fail(
+            let message = diag::fail_code(
                 SCOPE,
                 "send_audio_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux audio write timed out".to_string(),
-            ))
+            );
+            control.report_error(&emitter, &session_id, || message.clone());
+            Err(message)
         }
     }
 }
@@ -1054,23 +1130,26 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
     let _lifecycle = FLUX_LIFECYCLE.lock().await;
     let current = FLUX_SESSION.lock().await;
     let FluxSlot::Live(session) = current.as_ref().ok_or_else(|| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session is not open".to_string(),
         )
     })?
     else {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session is not open".to_string(),
         ));
     };
     if !owner_matches(&session.session_id, &session_id) {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "session_owner_mismatch",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux finalize does not own the active session".to_string(),
         ));
     }
@@ -1080,43 +1159,41 @@ pub async fn deepgram_flux_stream_finalize(session_id: String) -> Result<(), Str
     drop(current);
     drop(_lifecycle);
     if !control.active.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session is not open".to_string(),
         ));
     }
     let message = force_end_turn_message();
     match asr_deepgram_live::send_text(sink, message, Some(control.active.clone())).await {
         asr_deepgram_live::WriteOutcome::Sent => Ok(()),
-        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail(
+        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail_code(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux session stopped before ForceEndTurn could be sent".to_string(),
         )),
         asr_deepgram_live::WriteOutcome::Failed(error) => {
-            control.report_error(
-                &emitter,
-                &session_id,
-                &format!("Deepgram Flux ForceEndTurn write failed: {}", error),
-            );
-            Err(diag::fail(
+            let message = diag::fail_code(
                 SCOPE,
                 "finalize",
+                diag::websocket_code(&error),
                 format!("Failed to send Deepgram Flux ForceEndTurn: {}", error),
-            ))
+            );
+            control.report_error(&emitter, &session_id, || message.clone());
+            Err(message)
         }
         asr_deepgram_live::WriteOutcome::TimedOut => {
-            control.report_error(
-                &emitter,
-                &session_id,
-                "Deepgram Flux ForceEndTurn write timed out",
-            );
-            Err(diag::fail(
+            let message = diag::fail_code(
                 SCOPE,
                 "finalize_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Flux ForceEndTurn write timed out".to_string(),
-            ))
+            );
+            control.report_error(&emitter, &session_id, || message.clone());
+            Err(message)
         }
     }
 }
@@ -1127,9 +1204,10 @@ pub async fn deepgram_flux_stream_close(session_id: String) -> Result<(), String
     require_session_id(&session_id)?;
     match prepare_close(&session_id).await? {
         CloseAction::NoSession => Ok(()),
-        CloseAction::Closing => Err(diag::fail(
+        CloseAction::Closing => Err(diag::fail_code(
             SCOPE,
             "close_in_progress",
+            ErrorCode::ConnectFailed,
             "Deepgram Flux cleanup is still in progress".to_string(),
         )),
         CloseAction::Opening(cancel) => {
@@ -1142,9 +1220,10 @@ pub async fn deepgram_flux_stream_close(session_id: String) -> Result<(), String
             match receiver.await {
                 Ok(Some(error)) => Err(error),
                 Ok(None) => Ok(()),
-                Err(_) => Err(diag::fail(
+                Err(_) => Err(diag::fail_code(
                     SCOPE,
                     "task_cleanup_worker",
+                    ErrorCode::ConnectFailed,
                     "Deepgram Flux cleanup worker stopped unexpectedly".to_string(),
                 )),
             }
@@ -1197,15 +1276,126 @@ mod tests {
         let emitter: EventEmitter = Arc::new(move |event, payload| {
             captured.lock().unwrap().push((event.to_string(), payload));
         });
+        let builds = Arc::new(StdMutex::new(0usize));
+        let build = |builds: &Arc<StdMutex<usize>>| {
+            let builds = builds.clone();
+            move || {
+                *builds.lock().unwrap() += 1;
+                diag::fail_code(
+                    SCOPE,
+                    "reader",
+                    ErrorCode::ConnectFailed,
+                    "Deepgram Flux WebSocket reader failed".to_string(),
+                )
+            }
+        };
+
         let control = FluxControl::new();
-        control.report_error(&emitter, "session", "first");
-        control.report_error(&emitter, "session", "second");
+        control.report_error(&emitter, "session", build(&builds));
         assert_eq!(events.lock().unwrap().len(), 1);
+        assert_eq!(*builds.lock().unwrap(), 1);
+        {
+            let events = events.lock().unwrap();
+            let (event, payload) = &events[0];
+            assert_eq!(event, asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT);
+            assert_eq!(payload["sessionId"], "session");
+            let message = payload["message"].as_str().unwrap();
+            assert_eq!(
+                crate::error_protocol::decode(message).map(|(code, _)| code),
+                Some("connect_failed")
+            );
+        }
+
+        control.report_error(&emitter, "session", build(&builds));
+        assert_eq!(events.lock().unwrap().len(), 1);
+        assert_eq!(*builds.lock().unwrap(), 1);
 
         let shutdown_control = FluxControl::new();
         shutdown_control.request_shutdown();
-        shutdown_control.report_error(&emitter, "session", "ignored");
+        shutdown_control.report_error(&emitter, "session", build(&builds));
         assert_eq!(events.lock().unwrap().len(), 1);
+        assert_eq!(*builds.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_connected_maps_an_in_band_error_to_connect_failed() {
+        use futures_util::SinkExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(tungstenite::Message::Text(
+                r#"{"type":"Error","code":"INTERNAL_SERVER_ERROR","description":"boom"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        });
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/", address))
+            .await
+            .unwrap();
+        let error = wait_for_connected(&mut ws, None).await.unwrap_err();
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{error}"
+        );
+        assert!(error.contains("boom (INTERNAL_SERVER_ERROR)"), "{error}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wait_for_connected_maps_a_close_to_connect_failed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.close(None).await.unwrap();
+        });
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/", address))
+            .await
+            .unwrap();
+        let error = wait_for_connected(&mut ws, None).await.unwrap_err();
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{error}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn finish_probe_maps_an_in_band_error_to_connect_failed() {
+        use futures_util::SinkExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = ws.next().await;
+            ws.send(tungstenite::Message::Text(
+                r#"{"type":"Error","code":"INTERNAL_SERVER_ERROR","description":"boom"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        });
+
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/", address))
+            .await
+            .unwrap();
+        let error = finish_probe(ws).await.unwrap_err();
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("connect_failed"),
+            "{error}"
+        );
+        assert!(error.contains("boom (INTERNAL_SERVER_ERROR)"), "{error}");
+        server.await.unwrap();
     }
 
     #[test]

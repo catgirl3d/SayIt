@@ -17,6 +17,7 @@
 
 use crate::error_protocol::{self, ErrorCode};
 use crate::logging::write_log_line;
+use tokio_tungstenite::tungstenite;
 
 /// 统一前缀。所有 provider 日志共用一个标签，排查时 `Select-String '\[provider\]'`
 /// 一次就能把整条调用链捞出来，不必知道用户用的是哪家。
@@ -58,6 +59,24 @@ pub fn reqwest_code(error: &reqwest::Error) -> ErrorCode {
         ErrorCode::ProviderUnreachable
     } else {
         ErrorCode::ConnectFailed
+    }
+}
+
+/// Classifies a WebSocket transport failure by its kind, never by its text. A connection the
+/// peer dropped (an I/O error, or a close without the closing handshake) and a TLS failure (for
+/// example an intercepting proxy) are network-path problems, so they are unreachable; any other
+/// failure, including use of a socket that was already closed normally, is connect_failed.
+pub fn websocket_code(error: &tungstenite::Error) -> ErrorCode {
+    match error {
+        tungstenite::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            ErrorCode::ProviderTimeout
+        }
+        tungstenite::Error::Io(_)
+        | tungstenite::Error::Tls(_)
+        | tungstenite::Error::Protocol(
+            tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+        ) => ErrorCode::ProviderUnreachable,
+        _ => ErrorCode::ConnectFailed,
     }
 }
 
@@ -394,6 +413,32 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(reqwest_code(&error), ErrorCode::ProviderUnreachable);
+    }
+
+    #[test]
+    fn websocket_failures_are_classified_by_kind() {
+        let timed_out = tungstenite::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "operation timed out",
+        ));
+        assert_eq!(websocket_code(&timed_out), ErrorCode::ProviderTimeout);
+
+        let reset = tungstenite::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset",
+        ));
+        assert_eq!(websocket_code(&reset), ErrorCode::ProviderUnreachable);
+
+        assert_eq!(
+            websocket_code(&tungstenite::Error::ConnectionClosed),
+            ErrorCode::ConnectFailed
+        );
+        assert_eq!(
+            websocket_code(&tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+            )),
+            ErrorCode::ProviderUnreachable
+        );
     }
 
     #[test]
