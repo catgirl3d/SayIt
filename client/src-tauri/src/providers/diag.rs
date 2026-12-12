@@ -220,7 +220,9 @@ fn classify_failure(stage: &str, message: &str) -> ErrorCode {
 /// The one HTTP-status-to-code table shared by every provider and by `fail_http`. `None` means
 /// the status has no fixed meaning on its own: `fail_http` then applies the text rules (but not
 /// the stage rule, because a response did arrive), while callers that go through `fail_code`
-/// choose their own fallback code.
+/// choose their own fallback code. 422 is the provider's own rejection of the request as invalid
+/// (a validation failure, such as a missing model or an unsupported language), so it is neither a
+/// connection failure nor worth retrying with the same request.
 pub fn code_for_status(status: u16) -> Option<ErrorCode> {
     match status {
         401 => Some(ErrorCode::ProviderBadKey),
@@ -228,6 +230,7 @@ pub fn code_for_status(status: u16) -> Option<ErrorCode> {
         403 => Some(ErrorCode::ProviderForbidden),
         404 => Some(ErrorCode::ProviderNoModel),
         408 => Some(ErrorCode::ProviderTimeout),
+        422 => Some(ErrorCode::ProviderBadRequest),
         429 => Some(ErrorCode::ProviderRateLimit),
         _ => None,
     }
@@ -704,11 +707,12 @@ mod tests {
             (403, ErrorCode::ProviderForbidden),
             (404, ErrorCode::ProviderNoModel),
             (408, ErrorCode::ProviderTimeout),
+            (422, ErrorCode::ProviderBadRequest),
             (429, ErrorCode::ProviderRateLimit),
         ] {
             assert_eq!(code_for_status(status), Some(expected), "status={status}");
         }
-        for status in [400, 422, 500] {
+        for status in [400, 409, 500] {
             assert_eq!(code_for_status(status), None, "status={status}");
         }
     }
@@ -803,6 +807,25 @@ mod tests {
                 status,
                 message
             );
+        }
+    }
+
+    /// A 422 is the provider's validation rejection, and the shared status table decides on its
+    /// own: words in the response such as "model not found" or "timed out" cannot reclassify it.
+    #[test]
+    fn fail_http_maps_422_to_provider_bad_request_before_any_text_rule() {
+        for message in [
+            "API returned error 422 [http=422]: model not found",
+            "API returned error 422 [http=422]: request timed out",
+            "API returned error 422 [http=422]: request validation failed",
+        ] {
+            let failure = fail_http("test/http", "http_status", 422, message.to_string());
+            assert_eq!(
+                envelope_code(&failure),
+                "provider_bad_request",
+                "{message}: {failure}"
+            );
+            assert!(failure.contains(message), "{failure}");
         }
     }
 

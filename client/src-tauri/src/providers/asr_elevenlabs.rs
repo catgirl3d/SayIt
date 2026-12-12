@@ -701,7 +701,7 @@ mod tests {
             (403, "provider_forbidden"),
             (404, "provider_no_model"),
             (408, "provider_timeout"),
-            (422, "connect_failed"),
+            (422, "provider_bad_request"),
             (402, "provider_insufficient_balance"),
             (429, "provider_rate_limit"),
             (500, "connect_failed"),

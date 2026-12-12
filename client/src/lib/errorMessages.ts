@@ -321,6 +321,14 @@ export function describeProviderError(error: unknown): FriendlyError {
       action: 'none',
     }
   }
+  if (stableCode === 'provider_bad_request') {
+    return {
+      code: 'provider_bad_request',
+      message: t('err.provider.badRequest'),
+      detail: text,
+      action: 'none',
+    }
+  }
   if (stableCode === 'deepgram_keyterm_retry_failed') {
     // Retrying would resend the same over-limit dictionary; the fix is in Settings.
     return {

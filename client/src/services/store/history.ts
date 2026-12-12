@@ -77,6 +77,7 @@ export type HistoryFailReasonCode =
   | 'provider_bad_key'
   | 'provider_insufficient_balance'
   | 'provider_invalid_audio'
+  | 'provider_bad_request'
   | 'provider_forbidden'
   | 'provider_rate_limit'
   | 'provider_no_model'

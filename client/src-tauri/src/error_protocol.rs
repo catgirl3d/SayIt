@@ -59,6 +59,7 @@ error_codes! {
     ProviderBadKey = "provider_bad_key", Native;
     ProviderInsufficientBalance = "provider_insufficient_balance", Native;
     ProviderInvalidAudio = "provider_invalid_audio", Native;
+    ProviderBadRequest = "provider_bad_request", Native;
     ProviderForbidden = "provider_forbidden", Native;
     ProviderRateLimit = "provider_rate_limit", Native;
     ProviderNoModel = "provider_no_model", Native;
