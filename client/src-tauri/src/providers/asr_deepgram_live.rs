@@ -83,9 +83,10 @@ fn build_request(
 ) -> Result<tungstenite::http::Request<()>, String> {
     let mut request = url.into_client_request().map_err(|error| {
         log_transport_error(scope, "build_request_error", &error.to_string());
-        diag::fail(
+        diag::fail_code(
             scope,
             "build_request",
+            ErrorCode::ConnectFailed,
             "Failed to build WebSocket request".to_string(),
         )
     })?;
@@ -178,9 +179,10 @@ pub(crate) fn decode_live_pcm(
     decode_label: &str,
 ) -> Result<Vec<u8>, String> {
     if pcm_b64.len() > pcm_stream::MAX_LIVE_SEND_BASE64_BYTES {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             scope,
             "audio_chunk_too_large",
+            ErrorCode::ConnectFailed,
             format!(
                 "{} PCM chunk exceeds {} bytes",
                 provider_label,
@@ -190,17 +192,19 @@ pub(crate) fn decode_live_pcm(
     }
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, pcm_b64).map_err(
         |error| {
-            diag::fail(
+            diag::fail_code(
                 scope,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode {}: {}", decode_label, error),
             )
         },
     )?;
     if pcm.len() > pcm_stream::MAX_LIVE_SEND_PCM_BYTES {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             scope,
             "audio_chunk_too_large",
+            ErrorCode::ConnectFailed,
             format!(
                 "{} PCM chunk exceeds {} bytes",
                 provider_label,
@@ -209,9 +213,10 @@ pub(crate) fn decode_live_pcm(
         ));
     }
     if pcm.len() % 2 != 0 {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             scope,
             "audio_chunk_alignment",
+            ErrorCode::ConnectFailed,
             format!(
                 "{} PCM16 chunks must contain an even number of bytes",
                 provider_label

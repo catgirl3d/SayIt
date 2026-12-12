@@ -1812,7 +1812,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     expect(completeOpen).toBeTypeOf('function')
     const openArgs = mocks.invoke.mock.calls.find(([command]) => command === 'deepgram_stream_open')?.[1] as { sessionId: string }
     for (const listener of mocks.listeners.get('deepgram-live-error') ?? []) {
-      listener({ payload: { sessionId: openArgs.sessionId, message: 'Deepgram closed the live stream unexpectedly' } })
+      listener({ payload: { sessionId: openArgs.sessionId, message: 'sayit_error:connect_failed:Deepgram closed the live stream unexpectedly' } })
     }
     completeOpen()
     await opening
