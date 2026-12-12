@@ -40,13 +40,18 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// 记一条普通事件（请求已发出、命中了哪个资源等）。
-pub fn log(scope: &str, stage: &str, detail: &str) {
+/// Builds one plain line: `<TAG> <scope> <stage>[ <detail>]`.
+fn log_line(scope: &str, stage: &str, detail: &str) -> String {
     if detail.is_empty() {
-        write_log_line(&format!("{} {} {}", TAG, scope, stage));
+        format!("{} {} {}", TAG, scope, stage)
     } else {
-        write_log_line(&format!("{} {} {} {}", TAG, scope, stage, detail));
+        format!("{} {} {} {}", TAG, scope, stage, detail)
     }
+}
+
+/// Logs one ordinary event (a request was sent, a resource was hit, and so on).
+pub fn log(scope: &str, stage: &str, detail: &str) {
+    write_log_line(&log_line(scope, stage, detail));
 }
 
 /// Classifies a reqwest transport failure by the error kind, never by its text, so a failed
@@ -141,6 +146,35 @@ pub fn fail_http(scope: &str, stage: &str, status: u16, user_msg: String) -> Str
 /// Explicit variant for failures whose semantic category is known at the call site.
 pub fn fail_code(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
     write_log_line(&failure_line(scope, stage, code, &user_msg));
+    error_protocol::encode(code, user_msg)
+}
+
+/// Detail of a rejection line: the code and the unchanged user message, without the `FAILED`
+/// marker, so the support bundle does not read the line as a provider failure.
+fn rejection_detail(code: ErrorCode, user_msg: &str) -> String {
+    format!(
+        "rejected code={} {}",
+        code.as_str(),
+        truncate(user_msg, 400)
+    )
+}
+
+/// The exact line [`reject`] writes. Split out so the diagnostics contract can be tested without
+/// capturing the log file.
+pub(crate) fn rejection_line(scope: &str, stage: &str, code: ErrorCode, user_msg: &str) -> String {
+    log_line(scope, stage, &rejection_detail(code, user_msg))
+}
+
+/// Logs a call the application made into a live session that it cannot serve, and returns the
+/// same envelope as [`fail_code`] with the same code and message. Such a call finds the session
+/// not open, busy, owned by another caller, still closing, already open, or used in a way it does
+/// not support (for example a cumulative finish on a subtitle stream).
+///
+/// This is not a provider failure: no request reached the provider, so the line deliberately
+/// carries no `FAILED` marker and the support bundle does not count it. A rejection that first
+/// reports a provider failure latched earlier is a real failure and keeps using [`fail_code`].
+pub fn reject(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
+    write_log_line(&rejection_line(scope, stage, code, &user_msg));
     error_protocol::encode(code, user_msg)
 }
 
@@ -387,6 +421,27 @@ pub fn http_summary(status: reqwest::StatusCode, headers: &reqwest::header::Head
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An internal rejection must return exactly the envelope of the failure path it replaced:
+    /// the frontend contract (code and message) does not change, only the log line does.
+    #[test]
+    fn reject_returns_the_same_envelope_as_fail_code() {
+        let message = "Session is not open".to_string();
+        assert_eq!(
+            reject(
+                "deepgram/asr",
+                "send_without_session",
+                ErrorCode::ConnectFailed,
+                message.clone()
+            ),
+            fail_code(
+                "deepgram/asr",
+                "send_without_session",
+                ErrorCode::ConnectFailed,
+                message
+            )
+        );
+    }
 
     /// Every failure path logs through `failure_line`, so the diagnostics parser can rely on
     /// the `FAILED code=<code>` token instead of scanning the message.

@@ -720,9 +720,10 @@ async fn cleanup() {
 #[tauri::command]
 pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
     if !ACTIVE.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::reject(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         ));
     }
@@ -736,9 +737,10 @@ pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
         })?;
     let mut sink = SINK.lock().await;
     let s = sink.as_mut().ok_or_else(|| {
-        diag::fail(
+        diag::reject(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         )
     })?;
@@ -748,9 +750,10 @@ pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn qwen_audio_stream_finish() -> Result<String, String> {
     if !ACTIVE.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::reject(
             SCOPE,
             "finish_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         ));
     }
@@ -758,13 +761,15 @@ pub async fn qwen_audio_stream_finish() -> Result<String, String> {
     {
         let mut sink = SINK.lock().await;
         let s = sink.as_mut().ok_or_else(|| {
-            diag::fail(
+            diag::reject(
                 SCOPE,
                 "finish_without_session",
+                ErrorCode::ConnectFailed,
                 "Session is not open".to_string(),
             )
         })?;
-        // 发送失败不致命：可能服务端已经收尾，继续读已累计的文本即可。
+        // A failed send is not fatal: the server may already have finished the task, so keep
+        // reading the text accumulated so far.
         if let Err(e) = s
             .send(tungstenite::Message::Text(
                 serde_json::to_string(&finish_task_payload(&task_id))

@@ -1021,6 +1021,41 @@ mod tests {
         );
     }
 
+    /// An application call rejected by a live provider session (not open, busy or foreign) is
+    /// not a provider failure: the exact line `diag::reject` writes must produce no event at all,
+    /// so a stop race cannot push real failures out of the window.
+    #[test]
+    fn provider_rejection_lines_are_not_provider_failures() {
+        let now = chrono::Local::now();
+        for (stage, message) in [
+            ("send_without_session", "Session is not open"),
+            (
+                "send_busy",
+                "Another Deepgram operation is still in progress",
+            ),
+            (
+                "session_owner_mismatch",
+                "Deepgram audio send does not own the active session",
+            ),
+        ] {
+            let line = format!(
+                "[{}] {}",
+                now.format("%Y-%m-%d %H:%M:%S"),
+                crate::providers::diag::rejection_line(
+                    "deepgram/asr",
+                    stage,
+                    ErrorCode::ConnectFailed,
+                    message
+                )
+            );
+            assert!(provider_failure_tail(&line).is_none(), "{line}");
+            assert!(
+                public_events_from_bytes(line.as_bytes(), "older", now).is_empty(),
+                "{line}"
+            );
+        }
+    }
+
     #[test]
     fn provider_failure_category_comes_from_the_scope() {
         let now = chrono::Local::now();

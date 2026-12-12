@@ -994,17 +994,19 @@ async fn open_realtime_session(
     if let Some(current) = RT_SESSION.lock().await.as_ref() {
         match (session_id.as_deref(), current.session_id.as_deref()) {
             (None, Some(_)) => {
-                return Err(diag::fail(
+                return Err(diag::reject(
                     SCOPE,
                     "session_owner_mismatch",
+                    ErrorCode::ConnectFailed,
                     "An untagged microphone operation cannot replace a live subtitle session"
                         .to_string(),
                 ));
             }
             (Some(_), Some(_)) => {
-                return Err(diag::fail(
+                return Err(diag::reject(
                     SCOPE,
                     "session_owner_mismatch",
+                    ErrorCode::ConnectFailed,
                     "A live subtitle session still owns Deepgram; close it before opening another"
                         .to_string(),
                 ));
@@ -1347,31 +1349,35 @@ pub async fn deepgram_stream_send(
     let pcm = asr_deepgram_live::decode_live_pcm(SCOPE, &pcm_b64, "Deepgram", "base64 audio")?;
 
     let _lifecycle = RT_LIFECYCLE.try_lock().map_err(|_| {
-        diag::fail(
+        diag::reject(
             SCOPE,
             "send_busy",
+            ErrorCode::ConnectFailed,
             "Another Deepgram operation is still in progress".to_string(),
         )
     })?;
     let current = RT_SESSION.lock().await;
     let session = current.as_ref().ok_or_else(|| {
-        diag::fail(
+        diag::reject(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         )
     })?;
     if session.session_id != session_id {
-        return Err(diag::fail(
+        return Err(diag::reject(
             SCOPE,
             "session_owner_mismatch",
+            ErrorCode::ConnectFailed,
             "Deepgram audio send does not own the active session".to_string(),
         ));
     }
     if !session.active.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::reject(
             SCOPE,
             "send_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         ));
     }
@@ -1385,9 +1391,10 @@ pub async fn deepgram_stream_send(
             *last_audio_at.lock().await = Instant::now();
         }
         asr_deepgram_live::WriteOutcome::Skipped => {
-            return Err(diag::fail(
+            return Err(diag::reject(
                 SCOPE,
                 "send_without_session",
+                ErrorCode::ConnectFailed,
                 "Session stopped before the audio write began".to_string(),
             ));
         }
@@ -1435,23 +1442,26 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
     let _lifecycle = RT_LIFECYCLE.lock().await;
     let current = RT_SESSION.lock().await;
     let session = current.as_ref().ok_or_else(|| {
-        diag::fail(
+        diag::reject(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         )
     })?;
     if session.session_id.as_deref() != Some(session_id.as_str()) {
-        return Err(diag::fail(
+        return Err(diag::reject(
             SCOPE,
             "session_owner_mismatch",
+            ErrorCode::ConnectFailed,
             "Deepgram finalize does not own the active session".to_string(),
         ));
     }
     if !session.active.load(Ordering::SeqCst) {
-        return Err(diag::fail(
+        return Err(diag::reject(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Session is not open".to_string(),
         ));
     }
@@ -1466,9 +1476,10 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
     .await
     {
         asr_deepgram_live::WriteOutcome::Sent => Ok(()),
-        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::fail(
+        asr_deepgram_live::WriteOutcome::Skipped => Err(diag::reject(
             SCOPE,
             "finalize_without_session",
+            ErrorCode::ConnectFailed,
             "Session stopped before Finalize could be sent".to_string(),
         )),
         asr_deepgram_live::WriteOutcome::Failed(error) => {
@@ -1539,23 +1550,26 @@ pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String
     let (state, sink, active) = {
         let current = RT_SESSION.lock().await;
         let session = current.as_ref().ok_or_else(|| {
-            diag::fail(
+            diag::reject(
                 SCOPE,
                 "finish_without_session",
+                ErrorCode::ConnectFailed,
                 "Session is not open".to_string(),
             )
         })?;
         if session.session_id != session_id {
-            return Err(diag::fail(
+            return Err(diag::reject(
                 SCOPE,
                 "session_owner_mismatch",
+                ErrorCode::ConnectFailed,
                 "Deepgram finish does not own the active microphone session".to_string(),
             ));
         }
         if session.session_id.is_some() {
-            return Err(diag::fail(
+            return Err(diag::reject(
                 SCOPE,
                 "live_finish_unsupported",
+                ErrorCode::ConnectFailed,
                 "Live subtitle streams use Finalize and close, not cumulative finish".to_string(),
             ));
         }
@@ -1635,9 +1649,10 @@ pub async fn deepgram_stream_close(session_id: Option<String>) -> Result<(), Str
     let mut lifecycle = RT_LIFECYCLE.lock().await;
     if let Some(session) = RT_SESSION.lock().await.as_ref() {
         if session.session_id != session_id {
-            return Err(diag::fail(
+            return Err(diag::reject(
                 SCOPE,
                 "session_owner_mismatch",
+                ErrorCode::ConnectFailed,
                 "Deepgram close does not own the active session".to_string(),
             ));
         }

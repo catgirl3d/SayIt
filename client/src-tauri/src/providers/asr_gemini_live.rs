@@ -1326,7 +1326,7 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
     }
 
     let _lifecycle = LIVE_LIFECYCLE.try_lock().map_err(|_| {
-        diag::fail_code(
+        diag::reject(
             SCOPE,
             "send_busy",
             ErrorCode::ConnectFailed,
@@ -1336,7 +1336,7 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
     let (sink, state, active, sent_pcm_bytes) = {
         let current = LIVE_SESSION.lock().await;
         let session = current.as_ref().ok_or_else(|| {
-            diag::fail_code(
+            diag::reject(
                 SCOPE,
                 "send_without_session",
                 ErrorCode::ConnectFailed,
@@ -1350,19 +1350,23 @@ async fn stream_send_core(pcm_b64: String) -> Result<(), String> {
             session.sent_pcm_bytes,
         )
     };
-    if !active.load(Ordering::SeqCst) {
-        return Err(diag::fail_code(
-            SCOPE,
-            "send_without_session",
-            ErrorCode::ConnectFailed,
-            "Gemini Live session is not open".to_string(),
-        ));
-    }
+    // The latched failure is checked first: the reader clears `active` in the same step that
+    // latches a server error, and nothing logged that error yet. Checking `active` first would
+    // reject this call as a session that is merely not open, so the real failure would never
+    // reach the caller or the FAILED log.
     if let Some(failure) = state.lock().await.failure.clone() {
         return Err(
             LiveCodedFailure::from_finish(LiveFinishError::Failure(failure))
                 .into_envelope(SCOPE, "send_without_session"),
         );
+    }
+    if !active.load(Ordering::SeqCst) {
+        return Err(diag::reject(
+            SCOPE,
+            "send_without_session",
+            ErrorCode::ConnectFailed,
+            "Gemini Live session is not open".to_string(),
+        ));
     }
     validate_live_session_audio_length(sent_pcm_bytes, pcm.len()).map_err(|message| {
         diag::fail_code(SCOPE, "audio_length", ErrorCode::ConnectFailed, message)
@@ -1391,7 +1395,7 @@ async fn stream_finish_core(
     let (sink, state, notify, audio_bytes) = {
         let current = LIVE_SESSION.lock().await;
         let session = current.as_ref().ok_or_else(|| {
-            diag::fail_code(
+            diag::reject(
                 SCOPE,
                 "finish_without_session",
                 ErrorCode::ConnectFailed,
@@ -1882,6 +1886,60 @@ mod tests {
         assert!(!error.contains("private-live-marker"));
         assert!(LIVE_SESSION.lock().await.is_none());
         assert_eq!(stream_close_core().await, Ok(()));
+        server.await.unwrap();
+    }
+
+    /// A server error that arrives after the session opened is latched by the reader, which also
+    /// clears `active`. The next audio send must report that failure with its own code, not
+    /// reject the call as a session that is merely not open.
+    #[tokio::test]
+    async fn loopback_latched_server_error_is_reported_by_the_next_send() {
+        use base64::Engine;
+
+        let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
+        let (url, server) = spawn_mock_live_server(vec![MockAction::SendAfterStart {
+            delay: Duration::from_secs(1),
+            payload: serde_json::json!({
+                "error": {"code": 401, "message": "private-live-marker"}
+            }),
+        }])
+        .await;
+        stream_open_core(
+            &url,
+            None,
+            live_config("mock-secret", serde_json::json!({})),
+            16_000,
+            None,
+        )
+        .await
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let active = LIVE_SESSION
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|session| session.active.load(Ordering::SeqCst));
+            if !active {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the reader never latched the server error"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let error =
+            stream_send_core(base64::engine::general_purpose::STANDARD.encode(vec![0u8; 3200]))
+                .await
+                .unwrap_err();
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("provider_bad_key"),
+            "{error}"
+        );
+        assert!(!error.contains("private-live-marker"));
+        let _ = stream_close_core().await;
         server.await.unwrap();
     }
 
