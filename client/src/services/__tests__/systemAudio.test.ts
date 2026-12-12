@@ -3171,6 +3171,46 @@ describe('system audio subtitle session', () => {
       expect(payload).not.toHaveProperty('subtitleLiveText')
     })
 
+    it('explains a coded provider rejection of the live open instead of a generic not-ready', async () => {
+      const rejection = 'sayit_error:provider_bad_key:Deepgram rejected the key'
+      const harness = createLiveProviderHarness({
+        open: async () => { throw new Error(rejection) },
+      })
+      await useLiveSession(harness)
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      const message = describeProviderError(rejection).message
+      expect(session.getSnapshot()).toMatchObject({ state: 'error', error: message })
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle session interrupted',
+        { message, detail: String(new Error(rejection)) },
+      )
+    })
+
+    it('keeps the generic not-ready message for an uncoded live open failure', async () => {
+      const harness = createLiveProviderHarness({
+        open: async () => { throw new Error('plain') },
+      })
+      await useLiveSession(harness)
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot()).toMatchObject({ state: 'error', error: t('systemAudio.notReady') })
+    })
+
+    it('keeps the generic not-ready message for a bare connect_failed live open failure', async () => {
+      const harness = createLiveProviderHarness({
+        open: async () => {
+          throw new Error('sayit_error:connect_failed:A Deepgram Flux live session already exists; close it before opening another')
+        },
+      })
+      await useLiveSession(harness)
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot()).toMatchObject({ state: 'error', error: t('systemAudio.notReady') })
+    })
+
     it('forces live recognition for Flux without changing the saved live preference', async () => {
       native.settings.set('systemAudio.liveRecognitionEnabled', false)
       const harness = createLiveProviderHarness()

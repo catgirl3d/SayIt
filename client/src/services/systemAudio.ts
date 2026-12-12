@@ -28,7 +28,7 @@ import { buildSubtitlePrompt, RecentSpeech, SUBTITLE_CONTEXT_SOURCE, subtitleLan
 import { SubtitleTranscriptJournal } from './subtitleTranscript'
 import { addRuntimeEvent } from './debugLog'
 import { PCM_BYTES_PER_SECOND } from './pcmFormat'
-import { describeProviderError } from '@/lib/errorMessages'
+import { describeProviderError, hasErrorEnvelope } from '@/lib/errorMessages'
 import { base64ToUint8Array } from '@/lib/encoding'
 import {
   DEEPGRAM_KEYTERM_LIMIT,
@@ -838,17 +838,33 @@ export class SystemAudioSession {
       if (!provider.isReady()) throw new Error(t('systemAudio.notReady'))
       if (this.liveRequested) {
         if (!provider.openLive) throw new Error(t('systemAudio.notReady'))
-        const live = await provider.openLive({ ...this.startOptions!, runId: ++sequence }, {
-          onResult: (result) => this.receiveLiveResult(generation, result),
-          onError: (error) => {
-            if (generation !== this.generation || (this.liveSessionId !== null && error.sessionId !== this.liveSessionId)) return
-            this.fail(error.message ? describeProviderError(error.message).message : t('systemAudio.notReady'), error.message || undefined)
-          },
-          onWarning: (warning) => {
-            if (generation !== this.generation || (this.liveSessionId !== null && warning.sessionId !== this.liveSessionId)) return
-            acceptAsrWarning(warning.code)
-          },
-        })
+        let live: LiveAsrSession | null
+        try {
+          live = await provider.openLive({ ...this.startOptions!, runId: ++sequence }, {
+            onResult: (result) => this.receiveLiveResult(generation, result),
+            onError: (error) => {
+              if (generation !== this.generation || (this.liveSessionId !== null && error.sessionId !== this.liveSessionId)) return
+              this.fail(error.message ? describeProviderError(error.message).message : t('systemAudio.notReady'), error.message || undefined)
+            },
+            onWarning: (warning) => {
+              if (generation !== this.generation || (this.liveSessionId !== null && warning.sessionId !== this.liveSessionId)) return
+              acceptAsrWarning(warning.code)
+            },
+          })
+        } catch (error) {
+          // A specific provider code on the open (for example a rejected key) is the
+          // explanation the user needs; the general catch would replace it with "not ready"
+          // because liveRequested is already set. A bare connect_failed keeps "not ready": the
+          // native side also uses it for internal open rejections, such as a previous live
+          // session that is still closing, where "couldn't connect" would send the user to
+          // check a network that is fine. Every other open failure keeps that message too.
+          const described = hasErrorEnvelope(error) ? describeProviderError(error) : null
+          if (generation === this.generation && described && described.code !== 'connect_failed') {
+            this.fail(described.message, String(error))
+            return
+          }
+          throw error
+        }
         if (generation !== this.generation) {
           if (live) await live.close()
           return

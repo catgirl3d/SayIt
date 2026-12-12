@@ -37,7 +37,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 ### Fixed
 #### Computer subtitles
-- When live recognition fails during computer subtitles, the subtitles window now shows a clear, translated explanation, such as an unreachable provider or a timeout, instead of the provider's raw technical message.
+- When live recognition for computer subtitles fails during the session, or fails to start with a specific provider error, the subtitles window now shows a clear, translated explanation, such as a rejected API key, an unreachable provider or a timeout, instead of the provider's raw technical message or a generic "not ready" message.
 
 #### Desktop Client
 - The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, and a long log keeps its most recent events.
