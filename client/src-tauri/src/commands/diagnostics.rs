@@ -433,6 +433,17 @@ fn provider_failure_code(message: &str) -> Option<&'static str> {
     ErrorCode::parse(token).map(ErrorCode::as_str)
 }
 
+/// Category for a Rust provider failure, taken from its scope only: `ai/...` is an AI call and
+/// every other provider scope is speech recognition. The scope and stage never reach the report.
+fn provider_failure_category(message: &str) -> &'static str {
+    let scope = message.split_whitespace().next().unwrap_or_default();
+    if scope.starts_with("ai/") {
+        "ai"
+    } else {
+        "asr"
+    }
+}
+
 fn public_events_from_bytes(
     bytes: &[u8],
     occurrence: &str,
@@ -447,34 +458,35 @@ fn public_events_from_bytes(
         let Ok(line) = std::str::from_utf8(raw_line).map(|line| line.trim_end_matches('\r')) else {
             continue;
         };
-        let Some((timestamps, severity, category, error_code)) = parse_public_line(line) else {
+        let Some(parsed) = parse_public_line(line) else {
             continue;
         };
-        if cutoff.is_some_and(|cutoff| !timestamps.any_at_or_after(cutoff)) {
+        if cutoff.is_some_and(|cutoff| !parsed.timestamps.any_at_or_after(cutoff)) {
             continue;
         }
         if events.len() >= MAX_EVENTS {
             break;
         }
-        let timestamp = timestamps.closest_to(now);
+        let timestamp = parsed.timestamps.closest_to(now);
         let age_minutes = now.signed_duration_since(timestamp).num_minutes().max(0) as u64;
         events.push(PublicEvent {
             age_minutes,
-            severity,
-            category,
-            event_kind: "log_event",
-            error_code,
+            severity: parsed.severity,
+            category: parsed.category,
+            event_kind: parsed.event_kind,
+            error_code: parsed.error_code,
         });
     }
     events
 }
 
-type PublicLine = (
-    TimestampCandidates,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-);
+struct PublicLine {
+    timestamps: TimestampCandidates,
+    severity: &'static str,
+    category: &'static str,
+    event_kind: &'static str,
+    error_code: Option<&'static str>,
+}
 
 fn parse_public_line(line: &str) -> Option<PublicLine> {
     let start = line.strip_prefix('[')?;
@@ -499,12 +511,13 @@ fn parse_public_line(line: &str) -> Option<PublicLine> {
         if provider_failure_tail(message).is_none() {
             return None;
         }
-        return Some((
-            timestamp,
-            "error",
-            "network",
-            provider_failure_code(message),
-        ));
+        return Some(PublicLine {
+            timestamps: timestamp,
+            severity: "error",
+            category: provider_failure_category(message),
+            event_kind: "provider_failure",
+            error_code: provider_failure_code(message),
+        });
     }
 
     let severity = match level.as_str() {
@@ -517,7 +530,13 @@ fn parse_public_line(line: &str) -> Option<PublicLine> {
     if category == "unknown" {
         return None;
     }
-    Some((timestamp, severity, category, envelope_error_code(message)))
+    Some(PublicLine {
+        timestamps: timestamp,
+        severity,
+        category,
+        event_kind: "log_event",
+        error_code: envelope_error_code(message),
+    })
 }
 
 fn read_public_events(occurrence: &str) -> (Vec<PublicEvent>, usize) {
@@ -794,6 +813,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["category"], "network");
+        assert_eq!(value["eventKind"], "log_event");
         assert_eq!(value["errorCode"], "provider_bad_key");
         assert_eq!(value.as_object().unwrap().len(), 5);
     }
@@ -809,7 +829,8 @@ mod tests {
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["severity"], "error");
-        assert_eq!(value["category"], "network");
+        assert_eq!(value["category"], "asr");
+        assert_eq!(value["eventKind"], "provider_failure");
         assert_eq!(value["errorCode"], "provider_insufficient_balance");
         assert_eq!(value.as_object().unwrap().len(), 5);
     }
@@ -825,7 +846,8 @@ mod tests {
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["severity"], "error");
-        assert_eq!(value["category"], "network");
+        assert_eq!(value["category"], "asr");
+        assert_eq!(value["eventKind"], "provider_failure");
         assert_eq!(value["errorCode"], "provider_invalid_audio");
         assert_eq!(value.as_object().unwrap().len(), 5);
     }
@@ -864,6 +886,7 @@ mod tests {
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["category"], "asr");
         assert_eq!(value["errorCode"], "provider_unreachable");
+        assert_eq!(value["eventKind"], "log_event");
     }
 
     #[test]
@@ -896,7 +919,8 @@ mod tests {
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["severity"], "error");
-        assert_eq!(value["category"], "network");
+        assert_eq!(value["category"], "asr");
+        assert_eq!(value["eventKind"], "provider_failure");
         assert_eq!(value["errorCode"], "connect_failed");
     }
 
@@ -911,7 +935,76 @@ mod tests {
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
         assert_eq!(value["severity"], "error");
+        assert_eq!(value["category"], "asr");
+        assert_eq!(value["eventKind"], "provider_failure");
         assert!(value.get("errorCode").is_none());
+    }
+
+    #[test]
+    fn provider_failure_category_comes_from_the_scope() {
+        let now = chrono::Local::now();
+        for (scope, expected) in [
+            ("ai/openai-compat", "ai"),
+            ("ai/ollama-test", "ai"),
+            ("deepgram/asr", "asr"),
+            ("doubao/realtime", "asr"),
+            ("qwen/realtime", "asr"),
+            ("local/asr", "asr"),
+        ] {
+            let line = format!(
+                "[{}] [RUST] [provider] {} http_send FAILED code=provider_unreachable detail",
+                now.format("%Y-%m-%d %H:%M:%S"),
+                scope
+            );
+            let events = public_events_from_bytes(line.as_bytes(), "older", now);
+            assert_eq!(events.len(), 1, "{scope}");
+            let value = serde_json::to_value(&events[0]).unwrap();
+            assert_eq!(value["category"], expected, "{scope}");
+            assert_eq!(value["eventKind"], "provider_failure", "{scope}");
+        }
+    }
+
+    #[test]
+    fn one_provider_failure_yields_one_flagged_event_among_three_lines() {
+        let now = chrono::Local::now();
+        let timestamp = now.format("%Y-%m-%d %H:%M:%S");
+        let lines = [
+            format!(
+                "[{timestamp}] [RUST] [provider] deepgram/asr http_send FAILED code=provider_unreachable Deepgram batch request failed"
+            ),
+            format!(
+                "[{timestamp}] [ERROR] [cloud_api] Processing failed {{\"error\":\"sayit_error:provider_unreachable:Deepgram batch request failed\"}}"
+            ),
+            format!(
+                "[{timestamp}] [ERROR] [backend] sayit_error:provider_unreachable:Deepgram batch request failed"
+            ),
+        ];
+        let events = public_events_from_bytes(lines.join("\n").as_bytes(), "older", now);
+        assert_eq!(events.len(), 3);
+
+        let flagged: Vec<&PublicEvent> = events
+            .iter()
+            .filter(|event| event.event_kind == "provider_failure")
+            .collect();
+        assert_eq!(flagged.len(), 1);
+        assert_eq!(flagged[0].category, "asr");
+        assert_eq!(flagged[0].error_code, Some("provider_unreachable"));
+    }
+
+    #[test]
+    fn provider_failure_event_does_not_expose_scope_stage_or_message() {
+        let now = chrono::Local::now();
+        let line = format!(
+            "[{}] [RUST] [provider] deepgram/asr http_send FAILED code=provider_unreachable Deepgram batch request failed",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        let events = public_events_from_bytes(line.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+
+        let json = serde_json::to_string(&events[0]).unwrap();
+        assert!(!json.contains("deepgram"), "{json}");
+        assert!(!json.contains("http_send"), "{json}");
+        assert!(!json.contains("Deepgram batch request failed"), "{json}");
     }
 
     #[test]
