@@ -36,6 +36,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Dictionary terms now reach Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe through OpenRouter. Qwen Audio 3.1 ASR Flash transcribes without dictionary terms.
 
 ### Fixed
+#### Desktop Client
+- The support bundle no longer reports every recording as a provider timeout, and it now includes the error codes of failed cloud recognition and AI provider requests.
+
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
 - AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
@@ -43,7 +46,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 
 #### Speech Recognition and Models
-- Errors from cloud speech recognition and AI providers are no longer shown as a rejected key, a missing model, or a rate limit just because the provider's request ID or reply contains a number such as 401, 404, or 429. SayIt now uses the HTTP status the provider actually returned.
+- Errors from cloud speech recognition and AI providers are no longer shown as a rejected key, a missing model, a timeout, or a rate limit just because the provider's request ID or reply contains a number such as 401, 404, or 429, or a word such as "quota", "unauthorized", or "timeout". SayIt now goes by the HTTP status the provider actually returned and the error type it has already identified, not by the wording of the reply.
 - Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
 - When SayIt re-downloads a model file automatically after a failed integrity check, the model card no longer shows a download error with Retry buttons while the new download starts.
 

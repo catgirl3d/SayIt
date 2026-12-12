@@ -807,9 +807,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
     let start = Instant::now();
 
     let resp = req.send().await.map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "list_http_send",
+            diag::reqwest_code(&e),
             format!("HTTP request failed: {}", describe_reqwest_error(&e)),
         )
     })?;

@@ -1,3 +1,4 @@
+use crate::error_protocol::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{Read, Seek, Write};
@@ -378,6 +379,13 @@ fn parse_timestamp_candidates(value: &str) -> Option<TimestampCandidates> {
 
 fn safe_category(module: &str) -> &'static str {
     let marker = module.to_ascii_lowercase();
+    // Exact frontend module names that the broad markers below do not cover.
+    if marker == "backend" {
+        return "network";
+    }
+    if marker == "cloud_api" {
+        return "asr";
+    }
     if marker.contains("asr") || marker.contains("speech") || marker.contains("transcrib") {
         "asr"
     } else if marker.contains("ai") || marker.contains("llm") || marker.contains("cleanup") {
@@ -401,30 +409,28 @@ fn safe_category(module: &str) -> &'static str {
     }
 }
 
-fn stable_error_code(message: &str) -> Option<&'static str> {
-    let text = message.to_ascii_lowercase();
-    [
-        ("timeout", "provider_timeout"),
-        ("timed out", "provider_timeout"),
-        ("unreachable", "provider_unreachable"),
-        ("bad key", "provider_bad_key"),
-        ("invalid api key", "provider_bad_key"),
-        ("forbidden", "provider_forbidden"),
-        ("rate limit", "provider_rate_limit"),
-        ("insufficient_balance", "provider_insufficient_balance"),
-        ("insufficient balance", "provider_insufficient_balance"),
-        ("invalid_audio", "provider_invalid_audio"),
-        ("no model", "provider_no_model"),
-        ("model not found", "provider_no_model"),
-        ("connect failed", "connect_failed"),
-        ("connection failed", "connect_failed"),
-    ]
-    .iter()
-    .find_map(|(needle, code)| text.contains(needle).then_some(*code))
-    .or_else(|| {
-        (text.contains("provider") && (text.contains("failed") || text.contains("error")))
-            .then_some("provider_failed")
-    })
+/// Code carried by the first `sayit_error:<code>:` envelope in a frontend log line. The first
+/// envelope is authoritative even when its code is unknown: the line then has no error code.
+fn envelope_error_code(message: &str) -> Option<&'static str> {
+    let rest = message.split_once("sayit_error:")?.1;
+    let (code, _) = rest.split_once(':')?;
+    ErrorCode::parse(code).map(ErrorCode::as_str)
+}
+
+/// Text after the `FAILED` marker of a Rust provider failure line. The marker must follow the
+/// `<scope> <stage>` pair, so a provider message that merely mentions `FAILED` is not a
+/// failure line.
+fn provider_failure_tail(message: &str) -> Option<&str> {
+    let (head, tail) = message.split_once(" FAILED")?;
+    (head.split_whitespace().count() == 2).then_some(tail)
+}
+
+/// Code token immediately after the first `FAILED code=` marker. Provider details may contain
+/// their own `code=...` text later in the line; it is ignored.
+fn provider_failure_code(message: &str) -> Option<&'static str> {
+    let tail = provider_failure_tail(message)?;
+    let token = tail.strip_prefix(" code=")?.split_whitespace().next()?;
+    ErrorCode::parse(token).map(ErrorCode::as_str)
 }
 
 fn public_events_from_bytes(
@@ -441,7 +447,7 @@ fn public_events_from_bytes(
         let Ok(line) = std::str::from_utf8(raw_line).map(|line| line.trim_end_matches('\r')) else {
             continue;
         };
-        let Some((timestamps, severity, category, message)) = parse_public_line(line) else {
+        let Some((timestamps, severity, category, error_code)) = parse_public_line(line) else {
             continue;
         };
         if cutoff.is_some_and(|cutoff| !timestamps.any_at_or_after(cutoff)) {
@@ -457,35 +463,61 @@ fn public_events_from_bytes(
             severity,
             category,
             event_kind: "log_event",
-            error_code: stable_error_code(message),
+            error_code,
         });
     }
     events
 }
 
-fn parse_public_line(
-    line: &str,
-) -> Option<(TimestampCandidates, &'static str, &'static str, &str)> {
+type PublicLine = (
+    TimestampCandidates,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+fn parse_public_line(line: &str) -> Option<PublicLine> {
     let start = line.strip_prefix('[')?;
     let end = start.find(']')?;
     let timestamp = parse_timestamp_candidates(start[..end].trim_start_matches('[').trim())?;
     let rest = start[end + 1..].trim_start();
     let rest = rest.strip_prefix('[')?;
     let level_end = rest.find(']')?;
-    let severity = match rest[..level_end].trim().to_ascii_lowercase().as_str() {
+    let level = rest[..level_end].trim().to_ascii_lowercase();
+    let rest = rest[level_end + 1..].trim_start();
+    let rest = rest.strip_prefix('[')?;
+    let module_end = rest.find(']')?;
+    let module = rest[..module_end].trim();
+    let message = rest[module_end + 1..].trim();
+
+    // Rust provider failures are logged as "[RUST] [provider] <scope> <stage> FAILED ...".
+    // Other [RUST] lines (ok, EMPTY_RESULT, other modules) stay out of the bundle.
+    if level == "rust" {
+        if !module.eq_ignore_ascii_case("provider") {
+            return None;
+        }
+        if provider_failure_tail(message).is_none() {
+            return None;
+        }
+        return Some((
+            timestamp,
+            "error",
+            "network",
+            provider_failure_code(message),
+        ));
+    }
+
+    let severity = match level.as_str() {
         "error" => "error",
         "warn" | "warning" => "warning",
         "info" => "info",
         _ => return None,
     };
-    let rest = rest[level_end + 1..].trim_start();
-    let rest = rest.strip_prefix('[')?;
-    let module_end = rest.find(']')?;
-    let category = safe_category(rest[..module_end].trim());
+    let category = safe_category(module);
     if category == "unknown" {
         return None;
     }
-    Some((timestamp, severity, category, rest[module_end + 1..].trim()))
+    Some((timestamp, severity, category, envelope_error_code(message)))
 }
 
 fn read_public_events(occurrence: &str) -> (Vec<PublicEvent>, usize) {
@@ -727,7 +759,7 @@ mod tests {
     #[test]
     fn public_parser_drops_malformed_non_utf8_and_oversized_lines() {
         let now = chrono::Local::now();
-        let mut bytes = b"[2026-01-01 00:00:00] [error] [provider] timeout https://api.example/token C:\\Users\\Alice\\prompt\n".to_vec();
+        let mut bytes = b"[2026-01-01 00:00:00] [error] [provider] sayit_error:provider_timeout:https://api.example/token C:\\Users\\Alice\\prompt\n".to_vec();
         bytes.extend_from_slice(&[0xff, b'\n']);
         bytes.extend(std::iter::repeat(b'x').take(MAX_LINE_BYTES + 1));
         bytes.push(b'\n');
@@ -755,7 +787,7 @@ mod tests {
     fn known_failures_emit_only_stable_code_and_category() {
         let now = chrono::Local::now();
         let line = format!(
-            "[{}] [ERROR] [provider] invalid api key",
+            "[{}] [ERROR] [backend] sayit_error:provider_bad_key:OpenAI transcription request returned HTTP status 401",
             now.format("%Y-%m-%d %H:%M:%S")
         );
         let events = public_events_from_bytes(line.as_bytes(), "older", now);
@@ -770,12 +802,13 @@ mod tests {
     fn insufficient_balance_emits_stable_code() {
         let now = chrono::Local::now();
         let line = format!(
-            "[{}] [ERROR] [provider] openrouter_transcribe http_status FAILED code=provider_insufficient_balance OpenRouter transcription request returned HTTP status 402",
+            "[{}] [RUST] [provider] openrouter_transcribe http_status FAILED code=provider_insufficient_balance OpenRouter transcription request returned HTTP status 402",
             now.format("%Y-%m-%d %H:%M:%S")
         );
         let events = public_events_from_bytes(line.as_bytes(), "older", now);
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
+        assert_eq!(value["severity"], "error");
         assert_eq!(value["category"], "network");
         assert_eq!(value["errorCode"], "provider_insufficient_balance");
         assert_eq!(value.as_object().unwrap().len(), 5);
@@ -785,15 +818,122 @@ mod tests {
     fn invalid_audio_emits_stable_code() {
         let now = chrono::Local::now();
         let line = format!(
-            "[{}] [ERROR] [provider] soniox/asr http_status FAILED code=provider_invalid_audio Soniox ASR error 400: invalid_audio_file: broken audio",
+            "[{}] [RUST] [provider] soniox/asr http_status FAILED code=provider_invalid_audio Soniox ASR error 400: invalid_audio_file: broken audio",
             now.format("%Y-%m-%d %H:%M:%S")
         );
         let events = public_events_from_bytes(line.as_bytes(), "older", now);
         assert_eq!(events.len(), 1);
         let value = serde_json::to_value(&events[0]).unwrap();
+        assert_eq!(value["severity"], "error");
         assert_eq!(value["category"], "network");
         assert_eq!(value["errorCode"], "provider_invalid_audio");
         assert_eq!(value.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn recorder_progress_lines_have_no_error_code() {
+        let now = chrono::Local::now();
+        let lines = [
+            format!(
+                "[{}] [INFO] [recorder] Entered processing {{\"audioSec\":6.432,\"timeoutMs\":30000}}",
+                now.format("%Y-%m-%d %H:%M:%S")
+            ),
+            format!(
+                "[{}] [WARN] [recorder] Processing timed out; returning to idle",
+                now.format("%Y-%m-%d %H:%M:%S")
+            ),
+        ];
+
+        for line in lines {
+            let events = public_events_from_bytes(line.as_bytes(), "older", now);
+            assert_eq!(events.len(), 1, "{line}");
+            let value = serde_json::to_value(&events[0]).unwrap();
+            assert!(value.get("errorCode").is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn frontend_error_lines_take_the_code_from_their_envelope() {
+        let now = chrono::Local::now();
+        let line = format!(
+            "[{}] [ERROR] [cloud_api] Processing failed {{\"error\":\"sayit_error:provider_unreachable:Deepgram batch request failed\"}}",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        let events = public_events_from_bytes(line.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+        let value = serde_json::to_value(&events[0]).unwrap();
+        assert_eq!(value["category"], "asr");
+        assert_eq!(value["errorCode"], "provider_unreachable");
+    }
+
+    #[test]
+    fn frontend_lines_with_unknown_and_non_native_codes_have_no_error_code() {
+        let now = chrono::Local::now();
+        for message in [
+            "sayit_error:server_quota_exceeded:Free server quota is exhausted.",
+            "sayit_error:unknown_future_code:x",
+        ] {
+            let line = format!(
+                "[{}] [ERROR] [backend] {}",
+                now.format("%Y-%m-%d %H:%M:%S"),
+                message
+            );
+            let events = public_events_from_bytes(line.as_bytes(), "older", now);
+            assert_eq!(events.len(), 1, "{message}");
+            let value = serde_json::to_value(&events[0]).unwrap();
+            assert!(value.get("errorCode").is_none(), "{message}");
+        }
+    }
+
+    #[test]
+    fn rust_provider_failure_uses_only_the_first_failed_code_token() {
+        let now = chrono::Local::now();
+        let line = format!(
+            "[{}] [RUST] [provider] deepgram/asr recv FAILED code=connect_failed Deepgram error code=InvalidParameter",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        let events = public_events_from_bytes(line.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+        let value = serde_json::to_value(&events[0]).unwrap();
+        assert_eq!(value["severity"], "error");
+        assert_eq!(value["category"], "network");
+        assert_eq!(value["errorCode"], "connect_failed");
+    }
+
+    #[test]
+    fn legacy_rust_provider_failure_without_a_code_still_becomes_an_event() {
+        let now = chrono::Local::now();
+        let line = format!(
+            "[{}] [RUST] [provider] deepgram/asr recv FAILED request failed",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        let events = public_events_from_bytes(line.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+        let value = serde_json::to_value(&events[0]).unwrap();
+        assert_eq!(value["severity"], "error");
+        assert!(value.get("errorCode").is_none());
+    }
+
+    #[test]
+    fn rust_lines_without_a_provider_failure_are_ignored() {
+        let now = chrono::Local::now();
+        let lines = [
+            format!(
+                "[{}] [RUST] [provider] deepgram/asr ok elapsed=120ms chars=10",
+                now.format("%Y-%m-%d %H:%M:%S")
+            ),
+            format!(
+                "[{}] [RUST] [inject] anything",
+                now.format("%Y-%m-%d %H:%M:%S")
+            ),
+        ];
+
+        for line in lines {
+            assert!(
+                public_events_from_bytes(line.as_bytes(), "older", now).is_empty(),
+                "{line}"
+            );
+        }
     }
 
     #[test]

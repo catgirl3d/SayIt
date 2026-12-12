@@ -48,6 +48,32 @@ pub fn log(scope: &str, stage: &str, detail: &str) {
     }
 }
 
+/// Classifies a reqwest transport failure by the error kind, never by its text, so a failed
+/// request keeps the UI's "unreachable" and "timed out" guidance instead of falling back to
+/// `connect_failed`.
+pub fn reqwest_code(error: &reqwest::Error) -> ErrorCode {
+    if error.is_timeout() {
+        ErrorCode::ProviderTimeout
+    } else if error.is_connect() {
+        ErrorCode::ProviderUnreachable
+    } else {
+        ErrorCode::ConnectFailed
+    }
+}
+
+/// Builds the one failure line format every path uses, so the diagnostics parser can read the
+/// code token instead of guessing from the message text.
+fn failure_line(scope: &str, stage: &str, code: ErrorCode, user_msg: &str) -> String {
+    format!(
+        "{} {} {} FAILED code={} {}",
+        TAG,
+        scope,
+        stage,
+        code.as_str(),
+        truncate(user_msg, 400)
+    )
+}
+
 /// Log a failure and return the **unchanged user-visible message** so `?` / `map_err` can use
 /// it directly:
 ///
@@ -63,14 +89,9 @@ pub fn log(scope: &str, stage: &str, detail: &str) {
 /// For an HTTP error response with a known status use [`fail_http`]; when the category is
 /// known at the call site use [`fail_code`].
 pub fn fail(scope: &str, stage: &str, user_msg: String) -> String {
-    write_log_line(&format!(
-        "{} {} {} FAILED {}",
-        TAG,
-        scope,
-        stage,
-        truncate(&user_msg, 400)
-    ));
-    error_protocol::encode(classify_failure(stage, &user_msg), user_msg)
+    let code = classify_failure(stage, &user_msg);
+    write_log_line(&failure_line(scope, stage, code, &user_msg));
+    error_protocol::encode(code, user_msg)
 }
 
 /// Like `fail`, for an HTTP error response whose status is known: the status rules use
@@ -78,27 +99,13 @@ pub fn fail(scope: &str, stage: &str, user_msg: String) -> String {
 /// provider's body and trace headers.
 pub fn fail_http(scope: &str, stage: &str, status: u16, user_msg: String) -> String {
     let code = classify_failure_with_status(stage, &user_msg, Some(status));
-    write_log_line(&format!(
-        "{} {} {} FAILED code={} {}",
-        TAG,
-        scope,
-        stage,
-        code.as_str(),
-        truncate(&user_msg, 400)
-    ));
+    write_log_line(&failure_line(scope, stage, code, &user_msg));
     error_protocol::encode(code, user_msg)
 }
 
 /// Explicit variant for failures whose semantic category is known at the call site.
 pub fn fail_code(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
-    write_log_line(&format!(
-        "{} {} {} FAILED code={} {}",
-        TAG,
-        scope,
-        stage,
-        code.as_str(),
-        truncate(&user_msg, 400)
-    ));
+    write_log_line(&failure_line(scope, stage, code, &user_msg));
     error_protocol::encode(code, user_msg)
 }
 
@@ -284,6 +291,25 @@ pub fn http_summary(status: reqwest::StatusCode, headers: &reqwest::header::Head
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every failure path logs through `failure_line`, so the diagnostics parser can rely on
+    /// the `FAILED code=<code>` token instead of scanning the message.
+    #[test]
+    fn failure_line_carries_the_code_for_all_failure_paths() {
+        for code in [
+            ErrorCode::ConnectFailed,
+            ErrorCode::ProviderRateLimit,
+            ErrorCode::ProviderBadKey,
+        ] {
+            assert_eq!(
+                failure_line("deepgram/asr", "recv", code, "detail"),
+                format!(
+                    "[RUST] [provider] deepgram/asr recv FAILED code={} detail",
+                    code.as_str()
+                )
+            );
+        }
+    }
 
     #[test]
     fn classifies_provider_failures_before_the_detail_is_translated() {

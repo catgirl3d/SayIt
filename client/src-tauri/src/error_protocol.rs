@@ -34,6 +34,15 @@ macro_rules! error_codes {
                 }
             }
 
+            /// Parses a wire code string. Unknown strings yield `None`, so a text that merely
+            /// looks like a code cannot leak into the diagnostics contract.
+            pub fn parse(value: &str) -> Option<ErrorCode> {
+                match value {
+                    $($code => Some(ErrorCode::$variant),)+
+                    _ => None,
+                }
+            }
+
             #[cfg(test)]
             pub const fn kind(self) -> CodeKind {
                 match self {
@@ -178,6 +187,15 @@ mod tests {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| panic!("malformed ASR_PROTOCOL_MISMATCH_CODE line: {line}"));
         assert_eq!(value, ErrorCode::AsrProtocolMismatch.as_str());
+    }
+
+    #[test]
+    fn parse_round_trips_every_known_code_and_rejects_unknown_ones() {
+        for code in ErrorCode::ALL {
+            assert_eq!(ErrorCode::parse(code.as_str()), Some(*code));
+        }
+        assert_eq!(ErrorCode::parse("provider_failed"), None);
+        assert_eq!(ErrorCode::parse(""), None);
     }
 
     #[test]
