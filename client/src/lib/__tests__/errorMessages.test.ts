@@ -158,6 +158,45 @@ describe('describeProviderError', () => {
     expect(describeProviderError('Connection works, but the model was cut off').code).toBe('connect_failed')
   })
 
+  // A known code is final: no word in the provider's reply or request ID may reclassify it.
+  it('keeps every known provider code final despite hostile detail text', () => {
+    const codes = [
+      'provider_timeout',
+      'provider_unreachable',
+      'provider_bad_key',
+      'provider_rate_limit',
+      'provider_forbidden',
+      'provider_no_model',
+      'connect_failed',
+    ] as const
+    const details = [
+      'request timed out',
+      'connection refused',
+      'HTTP 401 Unauthorized',
+      'invalid api key',
+      'HTTP 429 quota exceeded',
+      'HTTP 403 Forbidden',
+      'HTTP 404 model not found',
+      'Server error [http=500 x-request-id=quota]',
+    ]
+
+    for (const code of codes) {
+      for (const detail of details) {
+        expect(describeProviderError(`sayit_error:${code}:${detail}`).code).toBe(code)
+      }
+    }
+
+    expect(describeProviderError(
+      'sayit_error:provider_forbidden:Other provider error 403 [http=403 x-request-id=quota]',
+    ).code).toBe('provider_forbidden')
+    expect(describeProviderError(
+      'sayit_error:provider_forbidden:AI polishing failed: HTTP 403 quota exceeded',
+    ).code).toBe('provider_forbidden')
+    expect(describeProviderError(
+      'sayit_error:connect_failed:Failed to parse response: expected value at line 1 column 1 [http=200 x-request-id=groq-parse-trace]',
+    ).code).toBe('connect_failed')
+  })
+
   it('maps a 400 that rejects reasoning_effort to a dedicated configuration message', () => {
     const withLevels = describeProviderError(
       'sayit_error:connect_failed:API returned 400 [http=400]: reasoning_effort must be one of low, medium, or high',
@@ -255,7 +294,7 @@ describe('describeProviderError', () => {
     expect(describeProviderError(new Error('HTTP 403: Invalid API key')).code).toBe('provider_bad_key')
   })
 
-  it('uses the stable code for Groq HTTP details despite conflicting request IDs', () => {
+  it('uses the stable code despite conflicting text in the provider detail', () => {
     const cases = [
       [
         'sayit_error:provider_bad_key:Groq ASR error 401 Unauthorized [http=401 x-request-id=quota]',
@@ -283,17 +322,11 @@ describe('describeProviderError', () => {
     }
   })
 
-  it('keeps legacy, unknown-code, non-Groq, AI, and malformed-JSON classification unchanged', () => {
+  it('keeps legacy and unknown-code text classification unchanged', () => {
     const unchangedCases = [
       [new Error('API error 403 Forbidden [http=403 x-request-id=quota]'), 'provider_rate_limit'],
-      ['sayit_error:provider_forbidden:Other provider error 403 [http=403 x-request-id=quota]', 'provider_rate_limit'],
       ['sayit_error:unknown_code:Groq ASR error 403 Forbidden [http=403 x-request-id=quota]', 'provider_rate_limit'],
       ['Groq ASR error 403 Forbidden [http=403 x-request-id=quota]', 'provider_rate_limit'],
-      ['sayit_error:provider_forbidden:AI polishing failed: HTTP 403 quota exceeded', 'provider_rate_limit'],
-      [
-        'sayit_error:connect_failed:Failed to parse response: expected value at line 1 column 1 [http=200 x-request-id=groq-parse-trace]',
-        'connect_failed',
-      ],
     ] as const
 
     for (const [error, expectedCode] of unchangedCases) {
@@ -316,6 +349,32 @@ describe('describeProviderError', () => {
 })
 
 describe('describeDownloadError', () => {
+  // A known code is final: the detail must not reclassify it as another failure.
+  it('keeps every known download code final despite hostile detail text', () => {
+    const codes = [
+      'download_network',
+      'download_no_space',
+      'download_permission',
+      'download_checksum',
+      'download_failed',
+      'download_busy',
+      'download_source_mismatch',
+    ] as const
+    const details = [
+      'request timed out',
+      'connection refused',
+      'No space left on device',
+      'Access is denied',
+      'sha256 checksum mismatch',
+    ]
+
+    for (const code of codes) {
+      for (const detail of details) {
+        expect(describeDownloadError(`sayit_error:${code}:${detail}`).code).toBe(code)
+      }
+    }
+  })
+
   it('错误分类不依赖 Rust detail 使用哪种语言', () => {
     const result = describeDownloadError('sayit_error:download_no_space:write failed')
     expect(result.code).toBe('download_no_space')

@@ -259,8 +259,11 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
 /** Cloud API provider errors (credential checks and one-shot transcription tests). */
 export function describeProviderError(error: unknown): FriendlyError {
   const { code: stableCode, text } = decodeError(error)
-  const status = extractHttpStatus(text)
-  const hasGroqStableCode = stableCode !== null && text.startsWith('Groq ASR error ')
+  // A recognized code is final: text and HTTP status only classify errors without one.
+  // A native connect_failed is final too: Rust has already classified the failure before
+  // falling back to it.
+  const textFallback = stableCode === null
+  const status = textFallback ? extractHttpStatus(text) : null
 
   const taggedServerFailure = describeTaggedServerError(stableCode, text)
   if (taggedServerFailure) return taggedServerFailure
@@ -327,10 +330,10 @@ export function describeProviderError(error: unknown): FriendlyError {
       action: 'none',
     }
   }
-  if (stableCode === 'provider_timeout' || (!hasGroqStableCode && isTimeout(text))) {
+  if (stableCode === 'provider_timeout' || (textFallback && isTimeout(text))) {
     return { code: 'provider_timeout', message: t('err.provider.timeout'), detail: text, action: 'retry' }
   }
-  if (stableCode === 'provider_unreachable' || (!hasGroqStableCode && isNetworkFailure(text))) {
+  if (stableCode === 'provider_unreachable' || (textFallback && isNetworkFailure(text))) {
     return {
       code: 'provider_unreachable',
       message: t('err.provider.unreachable'),
@@ -344,7 +347,7 @@ export function describeProviderError(error: unknown): FriendlyError {
   // i18n-allow-start: Match provider authentication and quota errors returned in Chinese.
   if (
     stableCode === 'provider_bad_key' ||
-    (!hasGroqStableCode && (status === 401 || /invalid.*(key|token)|unauthorized|认证失败|鉴权/i.test(text)))
+    (textFallback && (status === 401 || /invalid.*(key|token)|unauthorized|认证失败|鉴权/i.test(text)))
   ) {
     return {
       code: 'provider_bad_key',
@@ -355,7 +358,7 @@ export function describeProviderError(error: unknown): FriendlyError {
   }
   if (
     stableCode === 'provider_rate_limit' ||
-    (!hasGroqStableCode && (status === 429 || /rate.?limit|quota|欠费|余额/i.test(text)))
+    (textFallback && (status === 429 || /rate.?limit|quota|欠费|余额/i.test(text)))
   ) {
     return {
       code: 'provider_rate_limit',
@@ -368,8 +371,8 @@ export function describeProviderError(error: unknown): FriendlyError {
   // Keep legacy detail-based quota detection ahead of 403: a 403 mentioning
   // quota is more likely a quota issue. Use switch_source rather than retry
   // because retries cannot fix regional unavailability; another provider can.
-  // For Groq envelopes, the explicit Rust code takes precedence over trace-ID text.
-  if (stableCode === 'provider_forbidden' || (!hasGroqStableCode && status === 403)) {
+  // An explicit Rust code takes precedence over any text in the detail.
+  if (stableCode === 'provider_forbidden' || (textFallback && status === 403)) {
     return {
       code: 'provider_forbidden',
       message: t('err.provider.forbidden'),
@@ -387,7 +390,7 @@ export function describeProviderError(error: unknown): FriendlyError {
   }
   if (
     stableCode === 'provider_no_model' ||
-    (!hasGroqStableCode && (status === 404 || /model.*not.*(found|exist)/i.test(text)))
+    (textFallback && (status === 404 || /model.*not.*(found|exist)/i.test(text)))
   ) {
     return {
       code: 'provider_no_model',
@@ -399,9 +402,11 @@ export function describeProviderError(error: unknown): FriendlyError {
   return { code: 'connect_failed', message: t('err.connectFailed'), detail: text, action: 'retry' }
 }
 
-/** 模型下载类错误 */
+/** Model download errors. */
 export function describeDownloadError(error: unknown): FriendlyError {
   const { code: stableCode, text } = decodeError(error)
+  // A recognized code is final: text heuristics only classify errors without one.
+  const textFallback = stableCode === null
 
   if (stableCode === 'download_busy') {
     return {
@@ -419,7 +424,7 @@ export function describeDownloadError(error: unknown): FriendlyError {
       action: 'switch_source',
     }
   }
-  if (stableCode === 'download_network' || isTimeout(text) || isNetworkFailure(text)) {
+  if (stableCode === 'download_network' || (textFallback && (isTimeout(text) || isNetworkFailure(text)))) {
     return {
       code: 'download_network',
       message: t('err.download.network'),
@@ -427,7 +432,7 @@ export function describeDownloadError(error: unknown): FriendlyError {
       action: 'switch_source',
     }
   }
-  if (stableCode === 'download_no_space' || /no space|磁盘|disk full|not enough space/i.test(text)) { // i18n-allow: 匹配底层中文错误串
+  if (stableCode === 'download_no_space' || (textFallback && /no space|磁盘|disk full|not enough space/i.test(text))) { // i18n-allow: matches Chinese OS error text
     return {
       code: 'download_no_space',
       message: t('err.download.noSpace'),
@@ -435,7 +440,7 @@ export function describeDownloadError(error: unknown): FriendlyError {
       action: 'none',
     }
   }
-  if (stableCode === 'download_permission' || /permission|denied|access is denied|拒绝访问/i.test(text)) { // i18n-allow: 匹配底层中文错误串
+  if (stableCode === 'download_permission' || (textFallback && /permission|denied|access is denied|拒绝访问/i.test(text))) { // i18n-allow: matches Chinese OS error text
     return {
       code: 'download_permission',
       message: t('err.download.permission'),
@@ -443,7 +448,7 @@ export function describeDownloadError(error: unknown): FriendlyError {
       action: 'none',
     }
   }
-  if (stableCode === 'download_checksum' || /checksum|sha256|校验/i.test(text)) { // i18n-allow: 匹配底层中文错误串
+  if (stableCode === 'download_checksum' || (textFallback && /checksum|sha256|校验/i.test(text))) { // i18n-allow: matches Chinese OS error text
     return {
       code: 'download_checksum',
       message: t('err.download.checksum'),
