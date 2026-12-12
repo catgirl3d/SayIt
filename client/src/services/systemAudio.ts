@@ -1515,7 +1515,7 @@ export class SystemAudioSession {
         asrText: job.asrText,
         durationSec: job.durationSec,
         startOptions,
-        logSource: this.provider?.mode ?? 'unknown',
+        logSource: this.provider?.mode ?? 'system-audio',
         isCurrent: () => generation === this.generation && this.translating === job,
         onPartial: STREAM_SUBTITLE_TRANSLATIONS
           ? (text) => this.publishPartialTranslation(job, text, generation)
@@ -1524,7 +1524,7 @@ export class SystemAudioSession {
     } catch (error) {
       // polishWithClientAi can reject before its own request-error handling, for example when the AI settings
       // cannot be read. The lane must not stay occupied: treat it as a failed translation.
-      const logSource = this.provider?.mode ?? 'unknown'
+      const logSource = this.provider?.mode ?? 'system-audio'
       addRuntimeEvent('warn', logSource, 'Subtitle translation failed before its request', { error: String(error) })
       const outcome = resolveAiOutcome({ kind: 'client_error_before_request' })
       logAiOutcome(logSource, outcome, this.startOptions ?? undefined)

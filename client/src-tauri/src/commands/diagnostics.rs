@@ -394,12 +394,24 @@ fn parse_timestamp_candidates(value: &str) -> Option<TimestampCandidates> {
 
 fn safe_category(module: &str) -> &'static str {
     let marker = module.to_ascii_lowercase();
-    // Exact frontend module names that the broad markers below do not cover.
-    if marker == "backend" {
-        return "network";
-    }
-    if marker == "cloud_api" {
-        return "asr";
+    // Exact frontend module names that the broad markers below do not cover. Every name the
+    // frontend logs under must land here or in a marker branch: an "unknown" category drops the
+    // event from the bundle.
+    let exact = match marker.as_str() {
+        "backend" | "websocket" => Some("network"),
+        "cloud_api" | "local" | "transcription" => Some("asr"),
+        // The push-to-talk hotkey starts and stops recording, like the recorder module.
+        "ptt" => Some("audio"),
+        // Updater events and unhandled promise rejections are app-level, not tied to a feature.
+        "update" | "promise" => Some("system"),
+        "webdav" | "history" => Some("storage"),
+        // The personalization module logs usage-profile writes and reads (the persisted usage
+        // event log) and prompt routing; its reported failures are persistence failures.
+        "personalization" => Some("storage"),
+        _ => None,
+    };
+    if let Some(category) = exact {
+        return category;
     }
     if marker.contains("asr") || marker.contains("speech") || marker.contains("transcrib") {
         "asr"
@@ -850,6 +862,60 @@ mod tests {
         );
 
         assert!(public_events_from_bytes(line.as_bytes(), "older", now).is_empty());
+    }
+
+    /// Every module name the frontend actually logs under must reach the bundle under a
+    /// category; an unmapped name is dropped as "unknown".
+    #[test]
+    fn every_frontend_module_name_has_a_category() {
+        let now = chrono::Local::now();
+        for (module, expected) in [
+            ("recorder", "audio"),
+            ("cloud_api", "asr"),
+            ("websocket", "network"),
+            ("audio", "audio"),
+            ("ptt", "audio"),
+            ("update", "system"),
+            ("system-audio", "audio"),
+            ("local", "asr"),
+            ("webdav", "storage"),
+            ("overlay", "ui"),
+            ("transcription", "asr"),
+            ("personalization", "storage"),
+            ("server", "network"),
+            ("backend", "network"),
+            ("ai", "ai"),
+            ("window", "ui"),
+            ("promise", "system"),
+            ("overlay-ipc", "ui"),
+            ("history", "storage"),
+        ] {
+            assert_eq!(safe_category(module), expected, "module={module}");
+            let line = format!(
+                "[{}] [WARN] [{}] module event",
+                now.format("%Y-%m-%d %H:%M:%S"),
+                module
+            );
+            let events = public_events_from_bytes(line.as_bytes(), "older", now);
+            assert_eq!(events.len(), 1, "module={module}");
+            assert_eq!(events[0].category, expected, "module={module}");
+        }
+        assert_eq!(safe_category("custom-private-source"), "unknown");
+    }
+
+    /// The report carries the category but never the raw frontend module name from the line.
+    #[test]
+    fn frontend_module_names_do_not_reach_the_report() {
+        let now = chrono::Local::now();
+        let line = format!(
+            "[{}] [ERROR] [websocket] Connection error",
+            now.format("%Y-%m-%d %H:%M:%S")
+        );
+        let events = public_events_from_bytes(line.as_bytes(), "older", now);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].category, "network");
+        let json = serde_json::to_string(&events[0]).unwrap();
+        assert!(!json.contains("websocket"), "{json}");
     }
 
     #[test]
