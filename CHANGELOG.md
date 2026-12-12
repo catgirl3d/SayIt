@@ -36,6 +36,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Dictionary terms now reach Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe through OpenRouter. Qwen Audio 3.1 ASR Flash transcribes without dictionary terms.
 
 ### Fixed
+#### Computer subtitles
+- When live recognition fails during computer subtitles, the subtitles window now shows a clear, translated explanation, such as an unreachable provider or a timeout, instead of the provider's raw technical message.
+
 #### Desktop Client
 - The support bundle no longer reports every recording as a provider timeout. It now lists each failed cloud recognition or AI provider request as a provider failure, with its error code and whether it came from speech recognition or AI.
 
