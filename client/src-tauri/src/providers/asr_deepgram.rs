@@ -623,13 +623,7 @@ async fn send_batch(
 }
 
 fn batch_http_error(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> String {
-    let code = match status.as_u16() {
-        401 => ErrorCode::ProviderBadKey,
-        403 => ErrorCode::ProviderForbidden,
-        404 => ErrorCode::ProviderNoModel,
-        429 => ErrorCode::ProviderRateLimit,
-        _ => ErrorCode::ConnectFailed,
-    };
+    let code = diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed);
     diag::fail_code(
         SCOPE,
         "http_status",
@@ -2818,6 +2812,15 @@ mod tests {
                 "phase={phase}: error leaked the endpoint: {error}"
             );
         }
+    }
+
+    #[test]
+    fn payment_required_is_an_insufficient_balance_failure() {
+        let error = batch_http_error(
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            &reqwest::header::HeaderMap::new(),
+        );
+        assert!(error.starts_with("sayit_error:provider_insufficient_balance:"));
     }
 
     #[tokio::test]

@@ -130,9 +130,10 @@ where
     let mut bytes = resp.bytes_stream();
     while let Some(chunk) = bytes.next().await {
         let chunk = chunk.map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 scope,
                 "stream_read",
+                diag::reqwest_code(&e),
                 format!("Failed to read stream: {}", e),
             )
         })?;

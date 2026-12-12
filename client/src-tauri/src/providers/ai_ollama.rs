@@ -60,7 +60,14 @@ pub async fn polish(
         .timeout(std::time::Duration::from_secs(90))
         .send()
         .await
-        .map_err(|e| diag::fail(SCOPE, "http_send", format!("Ollama request failed: {}", e)))?;
+        .map_err(|e| {
+            diag::fail_code(
+                SCOPE,
+                "http_send",
+                diag::reqwest_code(&e),
+                format!("Ollama request failed: {}", e),
+            )
+        })?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let http_summary = diag::http_summary(resp.status(), resp.headers());
@@ -82,9 +89,10 @@ pub async fn polish(
     }
 
     let body_text = resp.text().await.map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "read_body",
+            diag::reqwest_code(&e),
             format!("Failed to read response: {}", e),
         )
     })?;
@@ -181,7 +189,14 @@ pub async fn polish_stream(
         .timeout(std::time::Duration::from_secs(90))
         .send()
         .await
-        .map_err(|e| diag::fail(SCOPE, "http_send", format!("Ollama request failed: {}", e)))?;
+        .map_err(|e| {
+            diag::fail_code(
+                SCOPE,
+                "http_send",
+                diag::reqwest_code(&e),
+                format!("Ollama request failed: {}", e),
+            )
+        })?;
 
     let http_summary = diag::http_summary(resp.status(), resp.headers());
 
@@ -218,9 +233,10 @@ pub async fn polish_stream(
     } else {
         // A proxy may answer with one plain JSON object instead of an NDJSON stream.
         let body_text = resp.text().await.map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "read_body",
+                diag::reqwest_code(&e),
                 format!("Failed to read response: {}", e),
             )
         })?;
@@ -337,9 +353,10 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
         }
         Err(e) => TestResult {
             ok: false,
-            message: diag::fail(
+            message: diag::fail_code(
                 "ai/ollama-test",
                 "http_send",
+                diag::reqwest_code(&e),
                 format!("Connection failed: {}", e),
             ),
             elapsed_ms,
@@ -378,9 +395,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<String>, Strin
         .send()
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "list_http_send",
+                diag::reqwest_code(&e),
                 format!("Ollama request failed: {}", e),
             )
         })?;
@@ -405,9 +423,10 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<String>, Strin
     }
 
     let body_text = resp.text().await.map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "list_read_body",
+            diag::reqwest_code(&e),
             format!("Failed to read response: {}", e),
         )
     })?;

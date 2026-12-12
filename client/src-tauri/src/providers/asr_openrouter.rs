@@ -157,16 +157,7 @@ fn http_status_error(status: reqwest::StatusCode) -> String {
         "OpenRouter transcription request returned HTTP status {}",
         status.as_u16()
     );
-    if status == reqwest::StatusCode::PAYMENT_REQUIRED {
-        diag::fail_code(
-            SCOPE,
-            "http_status",
-            ErrorCode::ProviderInsufficientBalance,
-            message,
-        )
-    } else {
-        diag::fail_http(SCOPE, "http_status", status.as_u16(), message)
-    }
+    diag::fail_http(SCOPE, "http_status", status.as_u16(), message)
 }
 
 fn describe_usage(data: &serde_json::Value) -> String {
@@ -278,10 +269,14 @@ async fn transcribe_to_endpoint(
             )
         })?;
     let start = Instant::now();
-    let response = client
-        .execute(request)
-        .await
-        .map_err(|error| diag::fail(SCOPE, "http_send", format!("Request failed: {}", error)))?;
+    let response = client.execute(request).await.map_err(|error| {
+        diag::fail_code(
+            SCOPE,
+            "http_send",
+            diag::reqwest_code(&error),
+            format!("Request failed: {}", error),
+        )
+    })?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let status = response.status();
     let summary = format!("http={}", status.as_u16());
@@ -289,9 +284,10 @@ async fn transcribe_to_endpoint(
         return Err(http_status_error(status));
     }
     let response_body = response.text().await.map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "read_body",
+            diag::reqwest_code(&error),
             format!("Failed to read response: {}", error),
         )
     })?;
@@ -670,6 +666,33 @@ mod tests {
         assert!(error.contains("402"));
         assert!(!error.contains(marker));
         assert!(!error.contains("response-header-marker"));
+    }
+
+    #[tokio::test]
+    async fn local_request_timeout_is_reported_as_a_provider_timeout() {
+        let (url, server) = super::super::http_client::test_support::spawn_delayed_response_server(
+            Duration::from_millis(500),
+            200,
+            r#"{"text":"late"}"#.to_string(),
+        );
+        let error = transcribe_to_endpoint(
+            &url,
+            "AQIDBA==",
+            16000,
+            &config("fixture-api-key", serde_json::json!({})),
+            &[],
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+        server.join().unwrap();
+
+        assert_eq!(
+            crate::error_protocol::decode(&error).map(|(code, _)| code),
+            Some("provider_timeout"),
+            "{error}"
+        );
+        assert!(error.contains("Request failed"));
     }
 
     #[tokio::test]

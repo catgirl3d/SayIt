@@ -439,13 +439,7 @@ fn transcription_http_error(
     }
 
     let provider_name = "Groq";
-    let code = match status.as_u16() {
-        401 => ErrorCode::ProviderBadKey,
-        403 => ErrorCode::ProviderForbidden,
-        404 => ErrorCode::ProviderNoModel,
-        429 => ErrorCode::ProviderRateLimit,
-        _ => ErrorCode::ConnectFailed,
-    };
+    let code = diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed);
     diag::fail_code(
         scope,
         "http_status",
@@ -592,7 +586,14 @@ pub async fn transcribe(
     )
     .send()
     .await
-    .map_err(|e| diag::fail(scope, "http_send", format!("Request failed: {}", e)))?;
+    .map_err(|e| {
+        diag::fail_code(
+            scope,
+            "http_send",
+            diag::reqwest_code(&e),
+            format!("Request failed: {}", e),
+        )
+    })?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let status = resp.status();
@@ -610,9 +611,10 @@ pub async fn transcribe(
     }
 
     let body_text = resp.text().await.map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             scope,
             "read_body",
+            diag::reqwest_code(&e),
             format!("Failed to read response: {}", e),
         )
     })?;
@@ -726,12 +728,13 @@ async fn test_openai_connection(config: &AsrProviderConfig) -> TestResult {
             let body = if status.is_success() {
                 match response.text().await {
                     Ok(body) => body,
-                    Err(_) => {
+                    Err(error) => {
                         return TestResult {
                             ok: false,
-                            message: diag::fail(
+                            message: diag::fail_code(
                                 scope,
                                 "read_body",
+                                diag::reqwest_code(&error),
                                 "Could not read the OpenAI connection-test response".to_string(),
                             ),
                             elapsed_ms,
@@ -746,7 +749,12 @@ async fn test_openai_connection(config: &AsrProviderConfig) -> TestResult {
         }
         Err(error) => TestResult {
             ok: false,
-            message: diag::fail(scope, "http_send", format!("Connection failed: {}", error)),
+            message: diag::fail_code(
+                scope,
+                "http_send",
+                diag::reqwest_code(&error),
+                format!("Connection failed: {}", error),
+            ),
             elapsed_ms,
             detail: format!("Model: {}", model),
         },
@@ -794,13 +802,7 @@ async fn test_groq_connection(config: &AsrProviderConfig, url: &str) -> TestResu
         Ok(resp) => {
             let status = resp.status();
             let summary = diag::http_summary(status, resp.headers());
-            let code = match status.as_u16() {
-                401 => ErrorCode::ProviderBadKey,
-                403 => ErrorCode::ProviderForbidden,
-                404 => ErrorCode::ProviderNoModel,
-                429 => ErrorCode::ProviderRateLimit,
-                _ => ErrorCode::ConnectFailed,
-            };
+            let code = diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed);
             TestResult {
                 ok: false,
                 message: diag::fail_code(
@@ -815,9 +817,10 @@ async fn test_groq_connection(config: &AsrProviderConfig, url: &str) -> TestResu
         }
         Err(e) => TestResult {
             ok: false,
-            message: diag::fail(
+            message: diag::fail_code(
                 "groq/asr-test",
                 "http_send",
+                diag::reqwest_code(&e),
                 format!("Connection failed: {}", e),
             ),
             elapsed_ms,
@@ -1791,6 +1794,17 @@ mod tests {
 
             assert_error_envelope(&error, expected_code, request_id);
         }
+    }
+
+    #[test]
+    fn payment_required_is_an_insufficient_balance_failure() {
+        let error = transcription_http_error(
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            &reqwest::header::HeaderMap::new(),
+            "",
+            SCOPE,
+        );
+        assert!(error.starts_with("sayit_error:provider_insufficient_balance:"));
     }
 
     #[tokio::test]
