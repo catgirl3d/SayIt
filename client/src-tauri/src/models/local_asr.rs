@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use super::downloader::{model_dir, models_dir};
 use super::gguf_asr;
+use crate::error_protocol::ErrorCode;
 use crate::providers::wav::pcm16le_to_f32;
 
 /// 采样率固定 16 kHz —— 前端采集就重采样到这个值，引擎也只接受这个值。
@@ -45,8 +46,9 @@ pub async fn local_transcribe(
     language: Option<String>,
     accelerator: Option<String>,
 ) -> Result<LocalAsrResult, String> {
-    let samples = decode_pcm(&audio_b64)
-        .map_err(|e| crate::providers::diag::fail("local/asr", "decode_pcm", e))?;
+    let samples = decode_pcm(&audio_b64).map_err(|e| {
+        crate::providers::diag::fail_code("local/asr", "decode_pcm", ErrorCode::ConnectFailed, e)
+    })?;
     if samples.is_empty() {
         crate::providers::diag::empty_result(
             "local/asr",
@@ -88,17 +90,20 @@ pub async fn local_transcribe(
                 });
             }
             Err(e) => {
-                // 防幻觉是硬约束：无法可靠判断是否有人声时，绝不能回退到会把静音
-                // 送进生成式模型的旧路径。保留错误便于诊断 VAD/本机环境问题。
-                return Err(diag::fail(
+                // Anti-hallucination is a hard requirement: when speech presence cannot be
+                // determined reliably, never fall back to the old path that sends silence into
+                // a generative model. Keep the error to diagnose problems with VAD or the local
+                // machine environment.
+                return Err(diag::fail_code(
                     "local/asr",
                     "vad",
+                    ErrorCode::ConnectFailed,
                     format!("Voice activity detection failed; recognition was canceled: {e}"),
                 ));
             }
         };
         let text = gguf_asr::transcribe(&model_id, lang, &accel, trimmed, SR)
-            .map_err(|e| diag::fail("local/asr", "transcribe", e))?;
+            .map_err(|e| diag::fail_code("local/asr", "transcribe", ErrorCode::ConnectFailed, e))?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         if text.trim().is_empty() {
             // VAD 认定有人声、模型却什么都没输出 —— 模型/量化档/加速器组合有问题的信号
@@ -116,7 +121,12 @@ pub async fn local_transcribe(
     })
     .await
     .map_err(|e| {
-        crate::providers::diag::fail("local/asr", "join", format!("Inference task failed: {}", e))
+        crate::providers::diag::fail_code(
+            "local/asr",
+            "join",
+            ErrorCode::ConnectFailed,
+            format!("Inference task failed: {}", e),
+        )
     })?
 }
 
@@ -385,5 +395,18 @@ mod tests {
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0u8, 1, 2]);
         let err = decode_pcm(&b64).unwrap_err();
         assert!(err.contains("16-bit"), "unexpected error: {err}");
+    }
+
+    /// A local decode failure carries an explicit code: a base64 error whose text mentions
+    /// "offset 401" used to read as a rejected key when the code was guessed from the message.
+    #[tokio::test]
+    async fn invalid_base64_reports_connect_failed_and_keeps_the_offset() {
+        let err = local_transcribe("A".repeat(401) + "!", "any-model".into(), None, None)
+            .await
+            .unwrap_err();
+        let (code, detail) =
+            crate::error_protocol::decode(&err).unwrap_or_else(|| panic!("not an envelope: {err}"));
+        assert_eq!(code, "connect_failed", "{err}");
+        assert!(detail.contains("offset 401"), "unexpected error: {err}");
     }
 }
