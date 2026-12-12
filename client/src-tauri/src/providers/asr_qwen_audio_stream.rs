@@ -290,9 +290,10 @@ async fn start_task(
     let (mut ws, response) = tokio_tungstenite::connect_async(request)
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_websocket(
                 SCOPE,
                 "connect",
+                &e,
                 format!("WebSocket connection failed: {}", e),
             )
         })?;

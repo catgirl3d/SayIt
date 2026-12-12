@@ -552,9 +552,10 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
     let (mut ws, _) = tokio_tungstenite::connect_async(request)
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_websocket(
                 SCOPE,
                 "connect",
+                &e,
                 format!("WebSocket connection failed: {}", e),
             )
         })?;
@@ -1002,9 +1003,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             let elapsed_ms = start.elapsed().as_millis() as u64;
             TestResult {
                 ok: false,
-                message: diag::fail(
+                message: diag::fail_websocket(
                     "qwen/omni-test",
                     "connect",
+                    &e,
                     format!("Connection failed: {}", e),
                 ),
                 elapsed_ms,

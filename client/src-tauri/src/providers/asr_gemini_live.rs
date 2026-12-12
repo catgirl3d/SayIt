@@ -1855,12 +1855,12 @@ mod tests {
     async fn loopback_handshake_statuses_return_safe_fixed_categories() {
         let _guard = LIVE_TEST_SESSION_LOCK.lock().await;
         for (status, code) in [
-            (400, "provider_unreachable"),
+            (400, "connect_failed"),
             (401, "provider_bad_key"),
             (403, "provider_forbidden"),
             (404, "provider_no_model"),
             (429, "provider_rate_limit"),
-            (500, "provider_unreachable"),
+            (500, "connect_failed"),
         ] {
             let (url, server) = spawn_http_error_server(status).await;
             let error = stream_open_core(

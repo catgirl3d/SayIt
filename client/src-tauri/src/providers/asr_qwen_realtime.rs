@@ -173,9 +173,10 @@ async fn open_socket(api_key: &str, workspace: &str) -> Result<WsStream, String>
     let (ws, response) = tokio_tungstenite::connect_async(request)
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_websocket(
                 "qwen/realtime",
                 "connect",
+                &e,
                 format!("WebSocket connection failed: {}", e),
             )
         })?;

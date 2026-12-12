@@ -75,8 +75,10 @@ pub fn reqwest_code(error: &reqwest::Error) -> ErrorCode {
 
 /// Classifies a WebSocket transport failure by its kind, never by its text. A connection the
 /// peer dropped (an I/O error, or a close without the closing handshake) and a TLS failure (for
-/// example an intercepting proxy) are network-path problems, so they are unreachable; any other
-/// failure, including use of a socket that was already closed normally, is connect_failed.
+/// example an intercepting proxy) are network-path problems, so they are unreachable, and so is
+/// a peer that closes TCP in the middle of the handshake, which tungstenite reports as
+/// `HandshakeIncomplete`. Any other failure, including use of a socket that was already closed
+/// normally, is connect_failed.
 pub fn websocket_code(error: &tungstenite::Error) -> ErrorCode {
     match error {
         tungstenite::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
@@ -86,7 +88,10 @@ pub fn websocket_code(error: &tungstenite::Error) -> ErrorCode {
         | tungstenite::Error::Tls(_)
         | tungstenite::Error::Protocol(
             tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
-        ) => ErrorCode::ProviderUnreachable,
+        )
+        | tungstenite::Error::Protocol(tungstenite::error::ProtocolError::HandshakeIncomplete) => {
+            ErrorCode::ProviderUnreachable
+        }
         _ => ErrorCode::ConnectFailed,
     }
 }
@@ -137,6 +142,23 @@ pub fn fail_http(scope: &str, stage: &str, status: u16, user_msg: String) -> Str
 pub fn fail_code(scope: &str, stage: &str, code: ErrorCode, user_msg: String) -> String {
     write_log_line(&failure_line(scope, stage, code, &user_msg));
     error_protocol::encode(code, user_msg)
+}
+
+/// Like [`fail`], for a failed WebSocket handshake or stream. A handshake rejection carries the
+/// real HTTP response, so it goes through [`fail_http`] and the status rules; every other
+/// tungstenite failure is classified by kind through [`websocket_code`].
+pub fn fail_websocket(
+    scope: &str,
+    stage: &str,
+    error: &tungstenite::Error,
+    user_msg: String,
+) -> String {
+    match error {
+        tungstenite::Error::Http(response) => {
+            fail_http(scope, stage, response.status().as_u16(), user_msg)
+        }
+        _ => fail_code(scope, stage, websocket_code(error), user_msg),
+    }
 }
 
 fn contains_http_status(message: &str, expected: &[u16]) -> bool {
@@ -214,9 +236,10 @@ fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>)
         }
         return code;
     }
-    // Unknown (or absent) status: keep the text rules and the stage rule. Only 401, 403, 404 and
-    // 429 are read from digits in the message; 402 and 408 never are, because a request ID or a
-    // body that happens to contain those numbers must not invent a category (#224).
+    // A status outside the table, or no status at all: the text rules apply, and the stage rule
+    // below applies only when no response arrived. Only 401, 403, 404 and 429 are read from
+    // digits in the message; 402 and 408 never are, because a request ID or a body that happens
+    // to contain those numbers must not invent a category (#224).
     if status_matches(status, message, 401) || names_rejected_key(&lower, message) {
         return ErrorCode::ProviderBadKey;
     }
@@ -237,10 +260,16 @@ fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>)
     if lower.contains("timeout") || lower.contains("timed out") || message.contains("超时") {
         return ErrorCode::ProviderTimeout;
     }
-    if matches!(
-        stage,
-        "http_send" | "connect" | "send_request" | "recv" | "recv_ack"
-    ) {
+    // The stage rule only describes a failure that happened before any HTTP response existed:
+    // the request never left, or the connection dropped. A response that did arrive means the
+    // provider was reached, so a known status left unclassified by the table and the text rules
+    // is connect_failed instead of unreachable.
+    if status.is_none()
+        && matches!(
+            stage,
+            "http_send" | "connect" | "send_request" | "recv" | "recv_ack"
+        )
+    {
         return ErrorCode::ProviderUnreachable;
     }
     ErrorCode::ConnectFailed
@@ -495,6 +524,31 @@ mod tests {
             )),
             ErrorCode::ProviderUnreachable
         );
+        assert_eq!(
+            websocket_code(&tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::HandshakeIncomplete
+            )),
+            ErrorCode::ProviderUnreachable
+        );
+    }
+
+    /// A server that accepts the TCP connection and closes it before the upgrade response is
+    /// complete: depending on the OS, tungstenite reports `HandshakeIncomplete` or an I/O reset,
+    /// and both must reach the user as an unreachable provider, not a failed connection.
+    #[tokio::test]
+    async fn websocket_handshake_closed_by_the_peer_is_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let close_server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(stream);
+        });
+        let error = tokio_tungstenite::connect_async(format!("ws://{}/", address))
+            .await
+            .unwrap_err();
+        close_server.join().unwrap();
+        let failure = fail_websocket("test/ws", "connect", &error, "failed".to_string());
+        assert_eq!(envelope_code(&failure), "provider_unreachable", "{failure}");
     }
 
     #[test]
@@ -692,6 +746,60 @@ mod tests {
                 status,
                 message
             );
+        }
+    }
+
+    /// A known status means the provider answered, so the transport-stage rule no longer
+    /// applies: a handshake 400 or 5xx is a failed connection, not an unreachable provider.
+    #[test]
+    fn fail_http_does_not_apply_the_stage_rule_when_a_status_arrived() {
+        for status in [400, 500] {
+            let failure = fail_http(
+                "test/ws",
+                "connect",
+                status,
+                format!("WebSocket connection failed: HTTP {status}"),
+            );
+            assert_eq!(
+                envelope_code(&failure),
+                "connect_failed",
+                "status={status} failure={failure}"
+            );
+        }
+        // A text rule still narrows the category after a response arrived.
+        let failure = fail_http(
+            "test/ws",
+            "connect",
+            503,
+            "WebSocket connection failed: upstream timed out".to_string(),
+        );
+        assert_eq!(envelope_code(&failure), "provider_timeout");
+    }
+
+    fn http_websocket_error(status: u16) -> tungstenite::Error {
+        let response = tungstenite::http::Response::builder()
+            .status(status)
+            .body(Some(Vec::new()))
+            .unwrap();
+        tungstenite::Error::Http(response)
+    }
+
+    #[test]
+    fn fail_websocket_uses_the_handshake_status_and_the_error_kind() {
+        for (error, expected) in [
+            (http_websocket_error(401), "provider_bad_key"),
+            (http_websocket_error(402), "provider_insufficient_balance"),
+            (http_websocket_error(503), "connect_failed"),
+            (
+                tungstenite::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "refused",
+                )),
+                "provider_unreachable",
+            ),
+        ] {
+            let failure = fail_websocket("test/ws", "connect", &error, "failed".to_string());
+            assert_eq!(envelope_code(&failure), expected, "{failure}");
         }
     }
 
