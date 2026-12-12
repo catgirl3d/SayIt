@@ -73,8 +73,9 @@ struct RtState {
     /// Server-reported error (an Error message on the wire).
     error: Option<String>,
     /// Transport failure (the socket died mid-read); kept apart from `error` so
-    /// the two map to different failure codes for the UI.
-    transport_error: Option<String>,
+    /// the two map to different failure codes for the UI. The code is captured
+    /// where the error is seen so `finish` can report it instead of re-guessing.
+    transport_error: Option<(ErrorCode, String)>,
     /// Whether Deepgram's Metadata end-of-stream marker was seen. Without it an
     /// empty transcript means the stream failed, not that nobody spoke.
     saw_metadata: bool,
@@ -241,9 +242,10 @@ fn parse_event(raw: &str) -> ServerEvent {
 
 fn parse_batch_transcript(body: &str) -> Result<String, String> {
     let data: serde_json::Value = serde_json::from_str(body).map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_response",
+            ErrorCode::ConnectFailed,
             format!("Invalid Deepgram batch JSON: {}", error),
         )
     })?;
@@ -251,9 +253,10 @@ fn parse_batch_transcript(body: &str) -> Result<String, String> {
         .pointer("/results/channels/0/alternatives/0/transcript")
         .and_then(|value| value.as_str())
         .ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "parse_response",
+                ErrorCode::ConnectFailed,
                 "Deepgram batch response is missing the transcript".to_string(),
             )
         })?;
@@ -272,9 +275,10 @@ fn parse_batch_transcript_after_context(
         return parse_batch_transcript(body);
     }
     let data: serde_json::Value = serde_json::from_str(body).map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "parse_response",
+            ErrorCode::ConnectFailed,
             format!("Invalid Deepgram batch JSON: {}", error),
         )
     })?;
@@ -282,9 +286,10 @@ fn parse_batch_transcript_after_context(
         .pointer("/results/channels/0/alternatives/0/words")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "parse_response",
+                ErrorCode::ConnectFailed,
                 "Deepgram batch response is missing the word timings needed for leading context"
                     .to_string(),
             )
@@ -295,9 +300,10 @@ fn parse_batch_transcript_after_context(
         let start = word.get("start").and_then(serde_json::Value::as_f64);
         let end = word.get("end").and_then(serde_json::Value::as_f64);
         let (Some(start), Some(end)) = (start, end) else {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "parse_response",
+                ErrorCode::ConnectFailed,
                 "Deepgram word is missing its timing".to_string(),
             ));
         };
@@ -309,9 +315,10 @@ fn parse_batch_transcript_after_context(
             .and_then(serde_json::Value::as_str)
             .or_else(|| word.get("word").and_then(serde_json::Value::as_str))
             .ok_or_else(|| {
-                diag::fail(
+                diag::fail_code(
                     SCOPE,
                     "parse_response",
+                    ErrorCode::ConnectFailed,
                     "Deepgram word is missing its text".to_string(),
                 )
             })?;
@@ -541,8 +548,14 @@ fn close_stream_text() -> String {
 /// (the reliable end-of-stream marker) was seen.
 async fn collect_results(ws: &mut WsStream, transcript: &mut Transcript) -> Result<bool, String> {
     while let Some(message) = ws.next().await {
-        let message = message
-            .map_err(|e| diag::fail(SCOPE, "recv", format!("Failed to receive result: {}", e)))?;
+        let message = message.map_err(|e| {
+            diag::fail_code(
+                SCOPE,
+                "recv",
+                diag::websocket_code(&e),
+                format!("Failed to receive result: {}", e),
+            )
+        })?;
         match message {
             tungstenite::Message::Text(text) => match parse_event(&text) {
                 ServerEvent::Results(result) if result.is_final => {
@@ -551,9 +564,10 @@ async fn collect_results(ws: &mut WsStream, transcript: &mut Transcript) -> Resu
                 ServerEvent::Results(result) => transcript.apply_interim(&result.text),
                 ServerEvent::Metadata => return Ok(true),
                 ServerEvent::Error(message) => {
-                    return Err(diag::fail(
+                    return Err(diag::fail_code(
                         SCOPE,
                         "recognition_error",
+                        ErrorCode::ConnectFailed,
                         format!("Recognition error: {}", message),
                     ));
                 }
@@ -577,9 +591,10 @@ async fn send_batch(
     let model = resolve_model(config);
     let language = resolve_language(config);
     let client = super::http_client::shared_no_redirect().map_err(|error| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "http_client",
+            ErrorCode::ConnectFailed,
             format!("HTTP client unavailable: {}", error),
         )
     })?;
@@ -607,18 +622,18 @@ async fn send_batch(
         .send()
         .await
         .map_err(|error| {
-            let timed_out = error.is_timeout();
+            let code = diag::reqwest_code(&error);
             asr_deepgram_live::log_transport_error(
                 SCOPE,
                 "http_send_error",
                 &error.without_url().to_string(),
             );
-            let detail = "Deepgram batch request failed".to_string();
-            if timed_out {
-                diag::fail_code(SCOPE, "http_send", ErrorCode::ProviderTimeout, detail)
-            } else {
-                diag::fail(SCOPE, "http_send", detail)
-            }
+            diag::fail_code(
+                SCOPE,
+                "http_send",
+                code,
+                "Deepgram batch request failed".to_string(),
+            )
         })
 }
 
@@ -670,18 +685,18 @@ async fn parse_batch_response(
     language: &str,
 ) -> Result<String, String> {
     let body = response.text().await.map_err(|error| {
-        let timed_out = error.is_timeout();
+        let code = diag::reqwest_code(&error);
         asr_deepgram_live::log_transport_error(
             SCOPE,
             "http_body_error",
             &error.without_url().to_string(),
         );
-        let detail = "Failed to read Deepgram batch response".to_string();
-        if timed_out {
-            diag::fail_code(SCOPE, "http_body", ErrorCode::ProviderTimeout, detail)
-        } else {
-            diag::fail(SCOPE, "http_body", detail)
-        }
+        diag::fail_code(
+            SCOPE,
+            "http_body",
+            code,
+            "Failed to read Deepgram batch response".to_string(),
+        )
     })?;
     parse_batch_transcript_after_context(&body, leading_context_ms, language)
 }
@@ -816,9 +831,10 @@ async fn transcribe_batch(
     }
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -892,16 +908,18 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         match asr_deepgram_live::send_stream_binary(ws, silence).await {
             asr_deepgram_live::WriteOutcome::Sent => {}
             asr_deepgram_live::WriteOutcome::Failed(error) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "send_audio",
+                    diag::websocket_code(&error),
                     format!("Failed to send audio: {}", error),
                 ));
             }
             asr_deepgram_live::WriteOutcome::TimedOut => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "send_audio_timeout",
+                    ErrorCode::ProviderTimeout,
                     "Deepgram audio write timed out".to_string(),
                 ));
             }
@@ -912,16 +930,18 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         match asr_deepgram_live::send_stream_text(ws, close_stream_text()).await {
             asr_deepgram_live::WriteOutcome::Sent => {}
             asr_deepgram_live::WriteOutcome::Failed(error) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "send_finish",
+                    diag::websocket_code(&error),
                     format!("Failed to send CloseStream: {}", error),
                 ));
             }
             asr_deepgram_live::WriteOutcome::TimedOut => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "send_finish_timeout",
+                    ErrorCode::ProviderTimeout,
                     "Deepgram CloseStream write timed out".to_string(),
                 ));
             }
@@ -1128,7 +1148,7 @@ async fn run_realtime_reader(
             }
             Err(error) => {
                 let mut s = state.lock().await;
-                s.transport_error = Some(error.to_string());
+                s.transport_error = Some((diag::websocket_code(&error), error.to_string()));
                 s.finished = true;
                 drop(s);
                 if active.load(Ordering::SeqCst) {
@@ -1278,16 +1298,18 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
             | asr_deepgram_live::TaskRetirement::Cancelled => session.keepalive = None,
             asr_deepgram_live::TaskRetirement::Failed(error) => {
                 session.keepalive = None;
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "keepalive_cleanup",
+                    ErrorCode::ConnectFailed,
                     format!("Deepgram KeepAlive task did not retire cleanly: {}", error),
                 ));
             }
             asr_deepgram_live::TaskRetirement::TimedOut => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "keepalive_cleanup_timeout",
+                    ErrorCode::ProviderTimeout,
                     "Deepgram KeepAlive task did not retire before timeout".to_string(),
                 ));
             }
@@ -1298,16 +1320,18 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
     match close_result {
         asr_deepgram_live::CloseOutcome::Closed => {}
         asr_deepgram_live::CloseOutcome::Failed(error) => {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "close_stream",
+                ErrorCode::ConnectFailed,
                 format!("Failed to close Deepgram stream: {}", error),
             ));
         }
         asr_deepgram_live::CloseOutcome::TimedOut => {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "close_stream_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram stream close timed out; owner remains reserved".to_string(),
             ));
         }
@@ -1319,16 +1343,18 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
             asr_deepgram_live::TaskRetirement::Cancelled
             | asr_deepgram_live::TaskRetirement::Failed(_) => {
                 session.reader = None;
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "reader_cleanup",
+                    ErrorCode::ConnectFailed,
                     "Deepgram reader task failed during cleanup".to_string(),
                 ));
             }
             asr_deepgram_live::TaskRetirement::TimedOut => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     SCOPE,
                     "reader_cleanup_timeout",
+                    ErrorCode::ProviderTimeout,
                     "Deepgram reader did not retire before timeout; owner remains reserved"
                         .to_string(),
                 ));
@@ -1409,9 +1435,10 @@ pub async fn deepgram_stream_send(
                     }),
                 );
             }
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "send_audio",
+                diag::websocket_code(&error),
                 format!("Failed to send audio: {}", error),
             ));
         }
@@ -1426,9 +1453,10 @@ pub async fn deepgram_stream_send(
                     }),
                 );
             }
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "send_audio_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram audio write timed out; owner remains reserved".to_string(),
             ));
         }
@@ -1491,9 +1519,10 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
                     "message": format!("Deepgram Finalize write failed: {}", error),
                 }),
             );
-            Err(diag::fail(
+            Err(diag::fail_code(
                 SCOPE,
                 "finalize",
+                diag::websocket_code(&error),
                 format!("Failed to send Deepgram Finalize: {}", error),
             ))
         }
@@ -1503,9 +1532,10 @@ pub async fn deepgram_stream_finalize(session_id: String) -> Result<(), String> 
                 asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT,
                 serde_json::json!({ "sessionId": session_id, "message": "Deepgram Finalize write timed out" }),
             );
-            Err(diag::fail(
+            Err(diag::fail_code(
                 SCOPE,
                 "finalize_timeout",
+                ErrorCode::ProviderTimeout,
                 "Deepgram Finalize write timed out; owner remains reserved".to_string(),
             ))
         }
@@ -1518,7 +1548,7 @@ enum RealtimeFailure {
     /// Deepgram reported an error on the wire.
     Recognition(String),
     /// The socket died while reading results.
-    Transport(String),
+    Transport(ErrorCode, String),
     /// The stream ended before Deepgram's Metadata marker with no text — a
     /// failed stream, not an empty recognition.
     ClosedBeforeResult,
@@ -1526,15 +1556,15 @@ enum RealtimeFailure {
 
 /// Verdict for a finished realtime session.
 ///
-/// Mirrors the buffered collector's completion rule: a transport that never
-/// reached Metadata and produced no text is a failure, while a close after text
-/// (or after Metadata) keeps the salvaged transcript.
+/// Mirrors the buffered collector's completion rule: a server error or a socket
+/// error is a failure, a stream that closed before Metadata with no text is a
+/// failure, and a close after text (or after Metadata) keeps the salvaged transcript.
 fn realtime_finish_result(state: &RtState) -> Result<String, RealtimeFailure> {
     if let Some(error) = &state.error {
         return Err(RealtimeFailure::Recognition(error.clone()));
     }
-    if let Some(error) = &state.transport_error {
-        return Err(RealtimeFailure::Transport(error.clone()));
+    if let Some((code, error)) = &state.transport_error {
+        return Err(RealtimeFailure::Transport(*code, error.clone()));
     }
     let text = state.transcript.display();
     if !state.saw_metadata && text.is_empty() {
@@ -1622,19 +1652,22 @@ pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String
     };
     let text = match verdict {
         Some(Ok(text)) => Ok(text),
-        Some(Err(RealtimeFailure::Recognition(message))) => Err(diag::fail(
+        Some(Err(RealtimeFailure::Recognition(message))) => Err(diag::fail_code(
             SCOPE,
             "recognition_error",
+            ErrorCode::ConnectFailed,
             format!("Recognition error: {}", message),
         )),
-        Some(Err(RealtimeFailure::Transport(message))) => Err(diag::fail(
+        Some(Err(RealtimeFailure::Transport(code, message))) => Err(diag::fail_code(
             SCOPE,
             "recv",
+            code,
             format!("Failed to receive result: {}", message),
         )),
-        Some(Err(RealtimeFailure::ClosedBeforeResult)) => Err(diag::fail(
+        Some(Err(RealtimeFailure::ClosedBeforeResult)) => Err(diag::fail_code(
             SCOPE,
             "closed_before_result",
+            ErrorCode::ConnectFailed,
             "Deepgram closed the connection before recognition completed".to_string(),
         )),
         None => Ok(state.lock().await.transcript.display()),
@@ -1943,6 +1976,18 @@ mod tests {
             let _ = ws.close(None).await;
         });
         (format!("ws://{}/v1/listen", address), server)
+    }
+
+    /// Accepts the WebSocket handshake, then drops the TCP connection without a close frame.
+    async fn spawn_dropped_socket_fixture() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            drop(ws);
+        });
+        format!("ws://{}/v1/listen", address)
     }
 
     async fn spawn_command_fixture() -> (String, JoinHandle<Vec<serde_json::Value>>) {
@@ -2350,6 +2395,43 @@ mod tests {
             )
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    /// A socket that dies without a close frame must keep the transport code the reader
+    /// recorded into the finish verdict, instead of leaving finish only the error text.
+    #[tokio::test]
+    async fn realtime_finish_keeps_the_transport_code_when_the_socket_drops() {
+        let base = spawn_dropped_socket_fixture().await;
+        let (ws, _) = connect_for_stream(
+            &base,
+            "nova-3",
+            "en",
+            16000,
+            &test_config(serde_json::json!({})),
+            &[],
+        )
+        .await
+        .unwrap();
+        let (_, stream) = ws.split();
+        let state = Arc::new(Mutex::new(RtState::default()));
+        let emitter: EventEmitter = Arc::new(|_, _| {});
+        run_realtime_reader(
+            stream,
+            state.clone(),
+            None,
+            emitter,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .await;
+
+        let state = state.lock().await;
+        match realtime_finish_result(&state) {
+            Err(RealtimeFailure::Transport(code, message)) => {
+                assert_eq!(code, ErrorCode::ProviderUnreachable, "{message}");
+                assert!(!message.is_empty());
+            }
+            other => panic!("unexpected finish verdict: {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -2780,6 +2862,43 @@ mod tests {
         .unwrap();
         server.join().unwrap();
         assert!(result.result.text.is_empty());
+    }
+
+    /// A malformed success is connect_failed even when the parser's message contains a
+    /// status-like number: the padded body puts the JSON error at column 401, which the text
+    /// rules would have read as a rejected key.
+    #[tokio::test]
+    async fn batch_malformed_success_is_connect_failed_not_text_classified() {
+        let padded = format!("{}x", " ".repeat(400));
+        for body in [
+            r#"{"results": 401}"#,
+            "<html>401 timed out model not found</html>",
+            padded.as_str(),
+        ] {
+            let (base, server) = super::super::http_client::test_support::spawn_response_server(
+                200,
+                body.to_string(),
+            );
+            let error = run_batch(
+                &base,
+                &[1u8; pcm_stream::FRAME_BYTES],
+                16000,
+                &test_config(serde_json::json!({})),
+                &[],
+                TEST_BATCH_TIMEOUT,
+            )
+            .await
+            .unwrap_err();
+            server.join().unwrap();
+
+            assert!(
+                error.starts_with("sayit_error:connect_failed:"),
+                "body={body}: {error}"
+            );
+            if body == padded {
+                assert!(error.contains("column 401"), "{error}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -3858,13 +3977,16 @@ mod tests {
         );
 
         let transport_error = RtState {
-            transport_error: Some("connection reset".to_string()),
+            transport_error: Some((ErrorCode::ConnectFailed, "connection reset".to_string())),
             finished: true,
             ..RtState::default()
         };
         assert_eq!(
             realtime_finish_result(&transport_error),
-            Err(RealtimeFailure::Transport("connection reset".to_string()))
+            Err(RealtimeFailure::Transport(
+                ErrorCode::ConnectFailed,
+                "connection reset".to_string()
+            ))
         );
     }
 
