@@ -9,7 +9,7 @@
 //  - One-shot path (`transcribe`): record first, then send the audio in one session.
 
 use super::{
-    diag,
+    dashscope, diag,
     types::{AsrProviderConfig, AsrResult, TestResult},
 };
 use crate::error_protocol::ErrorCode;
@@ -53,7 +53,8 @@ struct RtState {
     committed: String,
     partial: String,
     finished: bool,
-    error: Option<String>,
+    /// Failure reported by the server, with the code resolved where the event was read.
+    error: Option<(ErrorCode, String)>,
 }
 
 impl RtState {
@@ -148,9 +149,10 @@ async fn open_socket(api_key: &str, workspace: &str) -> Result<WsStream, String>
     };
 
     let mut request = url.as_str().into_client_request().map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             "qwen/realtime",
             "build_request",
+            ErrorCode::ConnectFailed,
             format!("Failed to build request: {}", e),
         )
     })?;
@@ -200,18 +202,20 @@ async fn configure_session(ws: &mut WsStream, update: serde_json::Value) -> Resu
     ))
     .await
     .map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             "qwen/realtime",
             "send_session_update",
+            diag::websocket_code(&e),
             format!("Failed to send session.update: {}", e),
         )
     })?;
 
     while let Some(msg) = ws.next().await {
         let msg = msg.map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "qwen/realtime",
                 "recv_ack",
+                diag::websocket_code(&e),
                 format!("Failed to receive acknowledgement: {}", e),
             )
         })?;
@@ -224,32 +228,39 @@ async fn configure_session(ws: &mut WsStream, update: serde_json::Value) -> Resu
                         return Ok(());
                     }
                     if event_type == "error" {
-                        return Err(diag::fail(
+                        return Err(diag::fail_code(
                             "qwen/realtime",
                             "server_error",
+                            dashscope::error_code(event_error_code(&data)),
                             format!("Server error: {}", event_error_message(&data)),
                         ));
                     }
                 }
             }
             tungstenite::Message::Close(frame) => {
-                let reason = super::asr_qwen_omni::close_frame_reason(frame);
+                let code = frame
+                    .as_ref()
+                    .map(dashscope::close_code)
+                    .unwrap_or(ErrorCode::ConnectFailed);
+                let reason = dashscope::close_frame_reason(frame);
                 crate::logging::write_log_line(&format!(
                     "[RUST] [qwen_stream] closed before ready: {}",
                     reason
                 ));
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     "qwen/realtime",
                     "closed_before_ready",
+                    code,
                     format!("Server closed the session: {}", reason),
                 ));
             }
             _ => {}
         }
     }
-    Err(diag::fail(
+    Err(diag::fail_code(
         "qwen/realtime",
         "closed_before_ready",
+        ErrorCode::ConnectFailed,
         "WebSocket closed before the session became ready".to_string(),
     ))
 }
@@ -261,6 +272,14 @@ fn event_error_message(data: &serde_json::Value) -> String {
         .and_then(|m| m.as_str())
         .unwrap_or("Unknown error")
         .to_string()
+}
+
+/// The code of a server `error` event, or an empty string when the server sent none.
+fn event_error_code(data: &serde_json::Value) -> &str {
+    data.get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
 }
 
 /// One append event carries at most one second of 16 kHz mono 16-bit PCM; at another sample rate
@@ -292,9 +311,10 @@ pub async fn transcribe(
     let pcm = base64::engine::general_purpose::STANDARD
         .decode(audio_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "qwen/realtime",
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -324,9 +344,10 @@ pub async fn transcribe(
     let exchange = oneshot_exchange(&pcm, sample_rate, config, hotwords, audio_sec);
     let text = match request_timeout {
         Some(limit) => tokio::time::timeout(limit, exchange).await.map_err(|_| {
-            diag::fail(
+            diag::fail_code(
                 "qwen/realtime",
                 "request_timeout",
+                ErrorCode::ProviderTimeout,
                 format!("Timed out after {}ms", limit.as_millis()),
             )
         })??,
@@ -378,9 +399,10 @@ async fn oneshot_exchange(
     })
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             "qwen/realtime",
             "connect_timeout",
+            ErrorCode::ProviderTimeout,
             "Timed out connecting to Qwen realtime".to_string(),
         )
     })??;
@@ -409,9 +431,10 @@ async fn oneshot_exchange(
         ws.send(tungstenite::Message::Text(frame.into()))
             .await
             .map_err(|e| {
-                diag::fail(
+                diag::fail_code(
                     "qwen/realtime",
                     "send_audio",
+                    diag::websocket_code(&e),
                     format!(
                         "Failed to send audio chunk {}/{} (wire_bytes={}): {}",
                         idx + 1,
@@ -431,9 +454,10 @@ async fn oneshot_exchange(
                     };
                     if data.get("type").and_then(|t| t.as_str()) == Some("error") {
                         let _ = ws.close(None).await;
-                        return Err(diag::fail(
+                        return Err(diag::fail_code(
                             "qwen/realtime",
                             "server_error_while_sending",
+                            dashscope::error_code(event_error_code(&data)),
                             format!(
                                 "Recognition error while sending chunk {}/{}: {}",
                                 idx + 1,
@@ -444,23 +468,29 @@ async fn oneshot_exchange(
                     }
                 }
                 Ok(tungstenite::Message::Close(close_frame)) => {
-                    return Err(diag::fail(
+                    let code = close_frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed);
+                    return Err(diag::fail_code(
                         "qwen/realtime",
                         "closed_while_sending",
+                        code,
                         format!(
                             "Server closed the connection while sending chunk {}/{} (audio={:.1}s): {}",
                             idx + 1,
                             total_chunks,
                             audio_sec,
-                            super::asr_qwen_omni::close_frame_reason(close_frame)
+                            dashscope::close_frame_reason(close_frame)
                         ),
                     ));
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    return Err(diag::fail(
+                    return Err(diag::fail_code(
                         "qwen/realtime",
                         "recv_while_sending",
+                        diag::websocket_code(&e),
                         format!(
                             "Read failed while sending chunk {}/{}: {}",
                             idx + 1,
@@ -493,9 +523,10 @@ async fn oneshot_exchange(
     ))
     .await
     .map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             "qwen/realtime",
             "send_commit",
+            diag::websocket_code(&e),
             format!("Failed to commit audio: {}", e),
         )
     })?;
@@ -508,9 +539,10 @@ async fn oneshot_exchange(
     let text = tokio::time::timeout(collect_budget, async {
         while let Some(msg) = ws.next().await {
             let msg = msg.map_err(|e| {
-                diag::fail(
+                diag::fail_code(
                     "qwen/realtime",
                     "recv",
+                    diag::websocket_code(&e),
                     format!("Failed to receive result: {}", e),
                 )
             })?;
@@ -529,9 +561,10 @@ async fn oneshot_exchange(
                                 .to_string());
                         }
                         "error" => {
-                            return Err(diag::fail(
+                            return Err(diag::fail_code(
                                 "qwen/realtime",
                                 "recognition_error",
+                                dashscope::error_code(event_error_code(&data)),
                                 format!("Recognition error: {}", event_error_message(&data)),
                             ));
                         }
@@ -541,29 +574,36 @@ async fn oneshot_exchange(
                 // The protocol did not finish before the close. This is an error, not a successful
                 // empty result.
                 tungstenite::Message::Close(close_frame) => {
-                    return Err(diag::fail(
+                    let code = close_frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed);
+                    return Err(diag::fail_code(
                         "qwen/realtime",
                         "closed_before_completed",
+                        code,
                         format!(
                             "The server closed the connection before returning a result: {}",
-                            super::asr_qwen_omni::close_frame_reason(close_frame)
+                            dashscope::close_frame_reason(close_frame)
                         ),
                     ));
                 }
                 _ => {}
             }
         }
-        Err(diag::fail(
+        Err(diag::fail_code(
             "qwen/realtime",
             "closed_before_completed",
+            ErrorCode::ConnectFailed,
             "The connection ended before returning a result".to_string(),
         ))
     })
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             "qwen/realtime",
             "collect_timeout",
+            ErrorCode::ProviderTimeout,
             "Timed out waiting for the recognition result".to_string(),
         )
     })??;
@@ -612,9 +652,10 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     })
     .await
     .unwrap_or_else(|_| {
-        Err(diag::fail(
+        Err(diag::fail_code(
             "qwen/realtime",
             "connect_timeout",
+            ErrorCode::ProviderTimeout,
             "Timed out connecting to Qwen realtime".to_string(),
         ))
     });
@@ -789,8 +830,9 @@ async fn run_realtime_reader(
                     .and_then(|m| m.as_str())
                     .unwrap_or("Unknown error")
                     .to_string();
+                let code = dashscope::error_code(event_error_code(&data));
                 let mut s = state.lock().await;
-                s.error = Some(err_msg);
+                s.error = Some((code, err_msg));
                 s.finished = true;
                 break;
             }
@@ -841,9 +883,10 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
         s.send(tungstenite::Message::Text(payload.into()))
             .await
             .map_err(|e| {
-                diag::fail(
+                diag::fail_code(
                     "qwen/realtime",
                     "send_audio",
+                    diag::websocket_code(&e),
                     format!("Failed to send audio: {}", e),
                 )
             })?;
@@ -862,9 +905,10 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
     ws.send(tungstenite::Message::Text(payload.into()))
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "qwen/realtime",
                 "send_audio",
+                diag::websocket_code(&e),
                 format!("Failed to send audio: {}", e),
             )
         })?;
@@ -896,9 +940,10 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
             s.send(tungstenite::Message::Text(finish_payload.into()))
                 .await
                 .map_err(|e| {
-                    diag::fail(
+                    diag::fail_code(
                         "qwen/realtime",
                         "send_finish",
+                        diag::websocket_code(&e),
                         format!("Failed to send finish event: {}", e),
                     )
                 })?;
@@ -909,12 +954,13 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
             {
                 let st = RT_STATE.lock().await;
                 if st.finished {
-                    if let Some(err) = st.error.clone() {
+                    if let Some((code, err)) = st.error.clone() {
                         drop(st);
                         cleanup_realtime().await;
-                        return Err(diag::fail(
+                        return Err(diag::fail_code(
                             "qwen/realtime",
                             "recognition_error",
+                            code,
                             format!("Recognition error: {}", err),
                         ));
                     }
@@ -950,9 +996,10 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
     ws.send(tungstenite::Message::Text(finish_payload.into()))
         .await
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "qwen/realtime",
                 "send_finish",
+                diag::websocket_code(&e),
                 format!("Failed to send finish event: {}", e),
             )
         })?;
@@ -962,9 +1009,10 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
 
     while let Some(msg) = ws.next().await {
         let msg = msg.map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 "qwen/realtime",
                 "recv",
+                diag::websocket_code(&e),
                 format!("Failed to receive result: {}", e),
             )
         })?;
@@ -993,11 +1041,13 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
                             .and_then(|e| e.get("message"))
                             .and_then(|m| m.as_str())
                             .unwrap_or("Unknown error");
+                        let code = dashscope::error_code(event_error_code(&data));
                         let _ = ws.close(None).await;
                         *session = None;
-                        return Err(diag::fail(
+                        return Err(diag::fail_code(
                             "qwen/realtime",
                             "recognition_error",
+                            code,
                             format!("Recognition error: {}", err_msg),
                         ));
                     }
@@ -1035,7 +1085,11 @@ pub async fn qwen_stream_close() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MODEL, build_oneshot_session_update, build_session_update, transcribe};
+    use super::{
+        MODEL, build_oneshot_session_update, build_session_update, event_error_code, transcribe,
+    };
+    use crate::error_protocol::ErrorCode;
+    use crate::providers::dashscope;
     use crate::providers::types::AsrProviderConfig;
     use base64::Engine;
 
@@ -1103,6 +1157,36 @@ mod tests {
         assert_eq!(
             oneshot_update["session"]["sample_rate"],
             serde_json::json!(48_000)
+        );
+    }
+
+    #[test]
+    fn a_server_error_event_uses_the_dashscope_code() {
+        let event = serde_json::json!({
+            "type": "error",
+            "error": {
+                "code": "Arrearage",
+                "message": "Access denied, please make sure your account is in good standing."
+            }
+        });
+        assert_eq!(
+            dashscope::error_code(event_error_code(&event)),
+            ErrorCode::ProviderInsufficientBalance
+        );
+    }
+
+    #[test]
+    fn a_server_error_code_wins_over_numbers_and_words_in_the_message() {
+        let event = serde_json::json!({
+            "type": "error",
+            "error": {
+                "code": "InternalError",
+                "message": "upstream returned 401 and the request timed out"
+            }
+        });
+        assert_eq!(
+            dashscope::error_code(event_error_code(&event)),
+            ErrorCode::ConnectFailed
         );
     }
 

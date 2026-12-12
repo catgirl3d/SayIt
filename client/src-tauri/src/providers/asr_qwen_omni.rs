@@ -2,6 +2,7 @@
 // Manual mode: send audio → commit → create_response → receive text.
 // Acts as both ASR and AI; the output modality is text only.
 
+use super::dashscope::{self, close_frame_reason, is_rate_limited};
 use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
@@ -110,25 +111,6 @@ pub(super) fn upload_due(sent_bytes: u64, next_bytes: u64, audio_sec: f64) -> Op
     pacing_due(sent_bytes, next_bytes, pacing_for(audio_sec))
 }
 
-/// Whether the server's message is the specific upload-speed rejection.
-///
-/// `1007` alone is the generic WebSocket "invalid frame payload data" code, so
-/// it is not enough: a malformed frame must not be uploaded again for nothing.
-/// We require either the server's exact wording or a 1007 whose reason mentions
-/// traffic, a rate limit, or an exceeded rate. A bare "limit" is not enough:
-/// payload-size failures also use that word.
-fn is_rate_limited(error: &str) -> bool {
-    let lower = error.to_lowercase();
-    if lower.contains("input traffic exceeds") {
-        return true;
-    }
-    lower.contains("code=1007")
-        && (lower.contains("traffic")
-            || lower.contains("rate limit")
-            || lower.contains("rate-limit")
-            || lower.contains("rate exceeded"))
-}
-
 /// Whether a WebSocket write/read failed because the connection itself went
 /// away, rather than because the request or credentials were rejected. This is
 /// the only class the burst heuristic may retry: a protocol or TLS error will
@@ -158,29 +140,22 @@ struct AttemptError {
 }
 
 impl From<String> for AttemptError {
-    /// Most failures come through `diag::fail(...)?`; classify the rendered
-    /// message here so a close frame read during the handshake, during upload,
-    /// or after commit follows one path.
+    /// Most failures arrive already rendered by the call site; classify the
+    /// rendered message here so a close frame read during the handshake, during
+    /// upload, or after commit follows one path for the retry decision.
     fn from(error: String) -> Self {
         let retryable = is_rate_limited(&error);
         AttemptError { error, retryable }
     }
 }
 
-/// Build a failed attempt. Speed-limit failures get the stable
-/// `provider_rate_limit` code so the UI can explain the cause even when the
-/// server only says "Input traffic exceeds...".
-fn attempt_failure(
-    stage: &str,
-    detail: String,
-    rate_limited: bool,
-    retryable: bool,
-) -> AttemptError {
-    let error = if rate_limited {
-        diag::fail_code(SCOPE, stage, ErrorCode::ProviderRateLimit, detail)
-    } else {
-        diag::fail(SCOPE, stage, detail)
-    };
+/// Build a failed attempt with the code chosen where the failure was seen.
+/// Speed-limit failures pass `ProviderRateLimit`; the other failures pass the
+/// code selected by their own rule. `retryable` stays the caller's decision and
+/// never derives from the code: a throttling error is `provider_rate_limit` but
+/// is not retried, because only the upload-speed close justifies a new attempt.
+fn attempt_failure(stage: &str, detail: String, code: ErrorCode, retryable: bool) -> AttemptError {
+    let error = diag::fail_code(SCOPE, stage, code, detail);
     AttemptError { error, retryable }
 }
 
@@ -239,11 +214,34 @@ fn build_session_update(model: &str, instructions: &str) -> serde_json::Value {
 
 enum ResponseEnd {
     Completed,
-    Closed(String),
+    Closed {
+        code: ErrorCode,
+        reason: String,
+    },
     StreamEnded,
-    ReceiveError(String),
+    ReceiveError {
+        code: ErrorCode,
+        error: String,
+    },
     TimedOut(String),
-    ServerError { code: String, message: String },
+    ServerError {
+        /// Code resolved from the server's own code when the event was read.
+        code: ErrorCode,
+        /// The server's code, kept for the user-visible text.
+        event_code: String,
+        message: String,
+    },
+}
+
+impl ResponseEnd {
+    /// Build a server-error end from an `error` event, resolving the code now.
+    fn server_error(event_code: String, message: String) -> Self {
+        ResponseEnd::ServerError {
+            code: dashscope::error_code(&event_code),
+            event_code,
+            message,
+        }
+    }
 }
 
 fn finish_response(
@@ -257,19 +255,30 @@ fn finish_response(
 
     match &end {
         ResponseEnd::TimedOut(message) => {
-            return Err(diag::fail(SCOPE, "recv_timeout", message.clone()));
-        }
-        ResponseEnd::ServerError { code, message } => {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
-                "server_error",
-                format!("Qwen Omni error [{}]: {}", code, message),
+                "recv_timeout",
+                ErrorCode::ProviderTimeout,
+                message.clone(),
             ));
         }
-        ResponseEnd::Closed(reason) if !has_transcript => {
-            return Err(diag::fail(
+        ResponseEnd::ServerError {
+            code,
+            event_code,
+            message,
+        } => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "server_error",
+                *code,
+                format!("Qwen Omni error [{}]: {}", event_code, message),
+            ));
+        }
+        ResponseEnd::Closed { code, reason } if !has_transcript => {
+            return Err(diag::fail_code(
                 SCOPE,
                 "closed_before_response",
+                *code,
                 format!(
                     "Server closed the connection before response.done and returned no transcript ({}) {}",
                     reason, context
@@ -277,23 +286,25 @@ fn finish_response(
             ));
         }
         ResponseEnd::StreamEnded if !has_transcript => {
-            return Err(diag::fail(
+            return Err(diag::fail_code(
                 SCOPE,
                 "stream_ended_before_response",
+                ErrorCode::ConnectFailed,
                 format!(
                     "WebSocket stream ended before response.done and returned no transcript; {}",
                     context
                 ),
             ));
         }
-        ResponseEnd::ReceiveError(error) if !has_transcript => {
-            return Err(diag::fail(
+        ResponseEnd::ReceiveError { code, error } if !has_transcript => {
+            return Err(diag::fail_code(
                 SCOPE,
                 "recv",
+                *code,
                 format!("Failed to receive message: {}", error),
             ));
         }
-        ResponseEnd::ReceiveError(error) => {
+        ResponseEnd::ReceiveError { error, .. } => {
             diag::log(
                 SCOPE,
                 "recv_error_after_result",
@@ -405,22 +416,17 @@ fn apply_event(event: &serde_json::Value, transcript: &mut OmniTranscript) -> Ev
     EventStep::Continue
 }
 
-/// The close code and reason of a WebSocket close frame. Also used by the Qwen realtime one-shot path.
-pub(super) fn close_frame_reason(frame: Option<tungstenite::protocol::CloseFrame<'_>>) -> String {
-    frame
-        .map(|f| format!("code={} reason={}", f.code, diag::truncate(&f.reason, 200)))
-        .unwrap_or_else(|| "No details".to_string())
-}
-
 /// Whether this end condition is the upload-speed rejection. A matching close
 /// or server error after partial text must be retried instead of being
 /// returned as a truncated success.
 fn rate_limited_end(end: &ResponseEnd) -> Option<(&'static str, String)> {
     match end {
-        ResponseEnd::Closed(reason) if is_rate_limited(reason) => {
+        ResponseEnd::Closed { reason, .. } if is_rate_limited(reason) => {
             Some(("closed_before_response", reason.clone()))
         }
-        ResponseEnd::ReceiveError(error) if is_rate_limited(error) => Some(("recv", error.clone())),
+        ResponseEnd::ReceiveError { error, .. } if is_rate_limited(error) => {
+            Some(("recv", error.clone()))
+        }
         ResponseEnd::ServerError { message, .. } if is_rate_limited(message) => {
             Some(("server_error", message.clone()))
         }
@@ -437,9 +443,10 @@ pub async fn transcribe(
     let pcm = base64::engine::general_purpose::STANDARD
         .decode(audio_pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -542,9 +549,10 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
         .header("Host", "dashscope.aliyuncs.com")
         .body(())
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "build_request",
+                ErrorCode::ConnectFailed,
                 format!("Failed to build request: {}", e),
             )
         })?;
@@ -570,9 +578,10 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
     ))
     .await
     .map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "send_session_update",
+            diag::websocket_code(&e),
             format!("Failed to send session.update: {}", e),
         )
     })?;
@@ -617,6 +626,11 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                 let error_text = e.to_string();
                 let rate_limited = is_rate_limited(&error_text);
                 let retryable = rate_limited || (crossed_burst && is_connection_drop(&e));
+                let code = if rate_limited {
+                    ErrorCode::ProviderRateLimit
+                } else {
+                    diag::websocket_code(&e)
+                };
                 attempt_failure(
                     "send_audio",
                     format!(
@@ -626,7 +640,7 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                         wire_sent,
                         error_text
                     ),
-                    rate_limited,
+                    code,
                     retryable,
                 )
             })?;
@@ -649,7 +663,7 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                             audio_sec,
                             wire_sent
                         ),
-                        false,
+                        ErrorCode::ConnectFailed,
                         wire_sent > pacing.burst_bytes,
                     ));
                 }
@@ -682,16 +696,25 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                                 message
                             );
                             let rate_limited = is_rate_limited(&error_text);
+                            let code = if rate_limited {
+                                ErrorCode::ProviderRateLimit
+                            } else {
+                                dashscope::error_code(&code)
+                            };
                             return Err(attempt_failure(
                                 "server_error_while_sending",
                                 error_text,
-                                rate_limited,
+                                code,
                                 rate_limited,
                             ));
                         }
                     }
                 }
                 Ok(tungstenite::Message::Close(frame)) => {
+                    let code = frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed);
                     let reason = close_frame_reason(frame);
                     let rate_limited = is_rate_limited(&reason);
                     let _ = ws.close(None).await;
@@ -704,7 +727,7 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                             audio_sec,
                             reason
                         ),
-                        rate_limited,
+                        code,
                         rate_limited,
                     ));
                 }
@@ -714,6 +737,11 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                     let rate_limited = is_rate_limited(&error_text);
                     let retryable = rate_limited
                         || (wire_sent > pacing.burst_bytes && is_connection_drop(&error));
+                    let code = if rate_limited {
+                        ErrorCode::ProviderRateLimit
+                    } else {
+                        diag::websocket_code(&error)
+                    };
                     return Err(attempt_failure(
                         "recv_while_sending",
                         format!(
@@ -723,7 +751,7 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                             audio_sec,
                             error
                         ),
-                        rate_limited,
+                        code,
                         retryable,
                     ));
                 }
@@ -776,10 +804,15 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
         .map_err(|e| {
             let error_text = e.to_string();
             let retryable = post_commit_retryable(&error_text);
+            let code = if retryable {
+                ErrorCode::ProviderRateLimit
+            } else {
+                diag::websocket_code(&e)
+            };
             attempt_failure(
                 "send_commit",
                 format!("Failed to send commit: {}", error_text),
-                retryable,
+                code,
                 retryable,
             )
         })?;
@@ -792,10 +825,15 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
     .map_err(|e| {
         let error_text = e.to_string();
         let retryable = post_commit_retryable(&error_text);
+        let code = if retryable {
+            ErrorCode::ProviderRateLimit
+        } else {
+            diag::websocket_code(&e)
+        };
         attempt_failure(
             "send_response_create",
             format!("Failed to send response.create: {}", error_text),
-            retryable,
+            code,
             retryable,
         )
     })?;
@@ -815,7 +853,12 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                 ));
             }
             Ok(None) => break ResponseEnd::StreamEnded,
-            Ok(Some(Err(e))) => break ResponseEnd::ReceiveError(e.to_string()),
+            Ok(Some(Err(e))) => {
+                break ResponseEnd::ReceiveError {
+                    code: diag::websocket_code(&e),
+                    error: e.to_string(),
+                };
+            }
             Ok(Some(Ok(m))) => m,
         };
 
@@ -829,14 +872,18 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                     EventStep::Continue => {}
                     EventStep::Completed => break ResponseEnd::Completed,
                     EventStep::ServerError { code, message } => {
-                        break ResponseEnd::ServerError { code, message };
+                        break ResponseEnd::server_error(code, message);
                     }
                 }
             }
             tungstenite::Message::Close(frame) => {
+                let code = frame
+                    .as_ref()
+                    .map(dashscope::close_code)
+                    .unwrap_or(ErrorCode::ConnectFailed);
                 let reason = close_frame_reason(frame);
                 diag::log(SCOPE, "close", &reason);
-                break ResponseEnd::Closed(reason);
+                break ResponseEnd::Closed { code, reason };
             }
             _ => {}
         }
@@ -859,7 +906,7 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
                 "Upload rate limit ended the response ({}) {}",
                 reason, context
             ),
-            true,
+            ErrorCode::ProviderRateLimit,
             true,
         ));
     }
@@ -885,23 +932,26 @@ async fn wait_for_event(
     loop {
         let msg = match tokio::time::timeout(timeout, ws.next()).await {
             Err(_) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     scope,
                     &stage,
+                    ErrorCode::ProviderTimeout,
                     format!("Timed out waiting for {}", expected_type),
                 ));
             }
             Ok(None) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     scope,
                     &stage,
+                    ErrorCode::ConnectFailed,
                     format!("Connection closed while waiting for {}", expected_type),
                 ));
             }
             Ok(Some(Err(e))) => {
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     scope,
                     &stage,
+                    diag::websocket_code(&e),
                     format!("Failed to receive message: {}", e),
                 ));
             }
@@ -911,7 +961,12 @@ async fn wait_for_event(
         match msg {
             tungstenite::Message::Text(text) => {
                 let event: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-                    diag::fail(scope, &stage, format!("Failed to parse event: {}", e))
+                    diag::fail_code(
+                        scope,
+                        &stage,
+                        ErrorCode::ConnectFailed,
+                        format!("Failed to parse event: {}", e),
+                    )
                 })?;
 
                 let event_type = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -927,9 +982,10 @@ async fn wait_for_event(
                         .and_then(|e| e.get("code"))
                         .and_then(|c| c.as_str())
                         .unwrap_or("-");
-                    return Err(diag::fail(
+                    return Err(diag::fail_code(
                         scope,
                         &stage,
+                        dashscope::error_code(err_code),
                         format!("Qwen Omni error [{}]: {}", err_code, err_msg),
                     ));
                 }
@@ -939,12 +995,17 @@ async fn wait_for_event(
                 }
             }
             tungstenite::Message::Close(frame) => {
+                let code = frame
+                    .as_ref()
+                    .map(dashscope::close_code)
+                    .unwrap_or(ErrorCode::ConnectFailed);
                 let reason = frame
                     .map(|f| format!("code={}, reason={}", f.code, diag::truncate(&f.reason, 200)))
                     .unwrap_or_else(|| "No details".to_string());
-                return Err(diag::fail(
+                return Err(diag::fail_code(
                     scope,
                     &stage,
+                    code,
                     format!(
                         "Server closed the connection while waiting for {} ({})",
                         expected_type, reason
@@ -1018,7 +1079,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
 
 #[cfg(test)]
 mod response_end_tests {
-    use super::{ResponseEnd, finish_response};
+    use super::{ErrorCode, ResponseEnd, finish_response};
 
     fn finish(result_text: &str, end: ResponseEnd) -> Result<super::AsrResult, String> {
         finish_response(
@@ -1040,7 +1101,10 @@ mod response_end_tests {
     fn close_with_empty_text_is_an_error_with_close_cause() {
         let error = finish(
             "",
-            ResponseEnd::Closed("code=1011 reason=server failure".to_string()),
+            ResponseEnd::Closed {
+                code: ErrorCode::ConnectFailed,
+                reason: "code=1011 reason=server failure".to_string(),
+            },
         )
         .expect_err("a close before response.done is incomplete");
         assert!(
@@ -1066,9 +1130,15 @@ mod response_end_tests {
     #[test]
     fn nonempty_partial_text_survives_close_eof_and_receive_error() {
         for end in [
-            ResponseEnd::Closed("code=1006".to_string()),
+            ResponseEnd::Closed {
+                code: ErrorCode::ConnectFailed,
+                reason: "code=1006".to_string(),
+            },
             ResponseEnd::StreamEnded,
-            ResponseEnd::ReceiveError("socket reset".to_string()),
+            ResponseEnd::ReceiveError {
+                code: ErrorCode::ProviderUnreachable,
+                error: "socket reset".to_string(),
+            },
         ] {
             let result = finish("partial transcript", end).expect("nonempty partial is retained");
             assert_eq!(result.text, "partial transcript");
@@ -1079,7 +1149,10 @@ mod response_end_tests {
     fn whitespace_only_partial_is_not_useful_after_close() {
         let error = finish(
             " \n\t ",
-            ResponseEnd::Closed("code=1006 reason=abnormal close".to_string()),
+            ResponseEnd::Closed {
+                code: ErrorCode::ConnectFailed,
+                reason: "code=1006 reason=abnormal close".to_string(),
+            },
         )
         .expect_err("whitespace is empty when the caller trims text");
         assert!(
@@ -1092,14 +1165,34 @@ mod response_end_tests {
     fn explicit_server_error_remains_an_error() {
         let error = finish(
             "partial transcript",
-            ResponseEnd::ServerError {
-                code: "quota_exceeded".to_string(),
-                message: "insufficient balance".to_string(),
-            },
+            ResponseEnd::server_error(
+                "quota_exceeded".to_string(),
+                "insufficient balance".to_string(),
+            ),
         )
         .expect_err("explicit server errors are not partial successes");
         assert!(error.contains("quota_exceeded"));
         assert!(error.contains("insufficient balance"));
+    }
+
+    #[test]
+    fn a_rejected_key_server_error_is_reported_as_a_bad_key() {
+        let error = finish(
+            "",
+            ResponseEnd::server_error(
+                "InvalidApiKey".to_string(),
+                "Invalid API-key provided.".to_string(),
+            ),
+        )
+        .expect_err("explicit server errors are not partial successes");
+        assert!(
+            error.contains("provider_bad_key"),
+            "code missing from error: {error}"
+        );
+        assert!(
+            error.contains("Invalid API-key provided."),
+            "server message missing from error: {error}"
+        );
     }
 
     #[test]
@@ -1394,8 +1487,39 @@ mod pacing_tests {
         let failure = attempt_failure(
             "send_audio",
             "Input traffic exceeds the limit of 2560KB/s".to_string(),
+            ErrorCode::ProviderRateLimit,
             true,
-            true,
+        );
+        assert!(failure.error.contains("provider_rate_limit"));
+        assert!(failure.retryable);
+    }
+
+    #[test]
+    fn a_throttling_server_error_is_a_rate_limit_but_still_not_retryable() {
+        let detail = "Qwen Omni error [Throttling.RateQuota]: Requests rate limit exceeded";
+        let failure = attempt_failure(
+            "server_error_while_sending",
+            detail.to_string(),
+            dashscope::error_code("Throttling.RateQuota"),
+            is_rate_limited(detail),
+        );
+        assert!(failure.error.contains("provider_rate_limit"));
+        assert!(!failure.retryable);
+    }
+
+    #[test]
+    fn the_upload_speed_close_keeps_the_rate_limit_code_and_the_retry() {
+        let frame = tungstenite::protocol::CloseFrame {
+            code: 1007.into(),
+            reason: "Input traffic exceeds the limit of 2560KB/s".into(),
+        };
+        let code = dashscope::close_code(&frame);
+        let reason = close_frame_reason(Some(frame));
+        let failure = attempt_failure(
+            "closed_while_sending",
+            format!("Server closed the connection while sending: {}", reason),
+            code,
+            is_rate_limited(&reason),
         );
         assert!(failure.error.contains("provider_rate_limit"));
         assert!(failure.retryable);
@@ -1430,18 +1554,23 @@ mod pacing_tests {
     fn rate_limited_end_marks_partial_closes_as_retryable() {
         let reason = "code=1007 reason=Input traffic exceeds the limit of 2560KB/s";
         assert_eq!(
-            rate_limited_end(&ResponseEnd::Closed(reason.to_string())),
+            rate_limited_end(&ResponseEnd::Closed {
+                code: ErrorCode::ProviderRateLimit,
+                reason: reason.to_string(),
+            }),
             Some(("closed_before_response", reason.to_string()))
         );
         assert_eq!(
-            rate_limited_end(&ResponseEnd::Closed(
-                "code=1007 reason=invalid frame payload".to_string()
-            )),
+            rate_limited_end(&ResponseEnd::Closed {
+                code: ErrorCode::ConnectFailed,
+                reason: "code=1007 reason=invalid frame payload".to_string(),
+            }),
             None
         );
         assert_eq!(
             rate_limited_end(&ResponseEnd::ServerError {
-                code: "1007".to_string(),
+                code: ErrorCode::ProviderRateLimit,
+                event_code: "1007".to_string(),
                 message: "Input traffic exceeds the limit of 2560KB/s".to_string(),
             }),
             Some((
@@ -1451,7 +1580,8 @@ mod pacing_tests {
         );
         assert_eq!(
             rate_limited_end(&ResponseEnd::ServerError {
-                code: "quota_exceeded".to_string(),
+                code: ErrorCode::ConnectFailed,
+                event_code: "quota_exceeded".to_string(),
                 message: "insufficient balance".to_string(),
             }),
             None
