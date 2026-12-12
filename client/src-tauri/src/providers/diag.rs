@@ -131,31 +131,66 @@ fn classify_failure(stage: &str, message: &str) -> ErrorCode {
     classify_failure_with_status(stage, message, None)
 }
 
-fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>) -> ErrorCode {
-    let lower = message.to_ascii_lowercase();
-    // 401 is the unambiguous authentication failure. **403 is not** — its more common causes
-    // are "this request should never have reached here": the CDN rejects by IP region, the
-    // account does not have this model enabled, or a WAF blocks it, and the response says not
-    // a word about the key. These two status codes used to be grouped together as
-    // provider_bad_key, so a direct Groq connection from mainland China (the Cloudflare edge
-    // rejects by IP and returns 403 {"error":{"message":"Forbidden"}}, without even reading
-    // the auth header) was reported as "the key was rejected; check that it was copied
-    // completely and has no extra spaces" — the user would only rebuild the key over and over.
-    if status_matches(status, message, 401)
-        || lower.contains("unauthorized")
+/// The one HTTP-status-to-code table shared by every provider and by `fail_http`. `None` means
+/// the status has no fixed meaning on its own, so the text rules and the stage rule decide.
+pub fn code_for_status(status: u16) -> Option<ErrorCode> {
+    match status {
+        401 => Some(ErrorCode::ProviderBadKey),
+        402 => Some(ErrorCode::ProviderInsufficientBalance),
+        403 => Some(ErrorCode::ProviderForbidden),
+        404 => Some(ErrorCode::ProviderNoModel),
+        408 => Some(ErrorCode::ProviderTimeout),
+        429 => Some(ErrorCode::ProviderRateLimit),
+        _ => None,
+    }
+}
+
+/// Failure text that names a rejected key.
+fn names_rejected_key(lower: &str, message: &str) -> bool {
+    lower.contains("unauthorized")
         || lower.contains("invalid api key")
         || lower.contains("invalid_api_key")
         || message.contains("认证失败")
         || message.contains("鉴权")
-    {
-        return ErrorCode::ProviderBadKey;
-    }
-    if status_matches(status, message, 429)
-        || lower.contains("rate limit")
+}
+
+/// Failure text that names an exhausted quota or a rate limit.
+fn names_quota_or_rate_limit(lower: &str, message: &str) -> bool {
+    lower.contains("rate limit")
         || lower.contains("quota")
         || message.contains("欠费")
         || message.contains("余额")
-    {
+}
+
+fn classify_failure_with_status(stage: &str, message: &str, status: Option<u16>) -> ErrorCode {
+    let lower = message.to_ascii_lowercase();
+    // A known status decides on its own, and the response body cannot reclassify it. 403 is the
+    // one exception: its more common causes are "this request should never have reached here" —
+    // the CDN rejects by IP region, the account does not have this model enabled, or a WAF
+    // blocks the request — and the body says not a word about the key. A direct Groq connection
+    // from mainland China (the Cloudflare edge rejects by IP and returns
+    // 403 {"error":{"message":"Forbidden"}} without even reading the auth header) must not be
+    // reported as "the key was rejected". So a 403 body that clearly names the key or a quota
+    // still narrows the category.
+    if let Some(code) = status.and_then(code_for_status) {
+        if status != Some(403) {
+            return code;
+        }
+        if names_rejected_key(&lower, message) {
+            return ErrorCode::ProviderBadKey;
+        }
+        if names_quota_or_rate_limit(&lower, message) {
+            return ErrorCode::ProviderRateLimit;
+        }
+        return code;
+    }
+    // Unknown (or absent) status: keep the text rules and the stage rule. Only 401, 403, 404 and
+    // 429 are read from digits in the message; 402 and 408 never are, because a request ID or a
+    // body that happens to contain those numbers must not invent a category (#224).
+    if status_matches(status, message, 401) || names_rejected_key(&lower, message) {
+        return ErrorCode::ProviderBadKey;
+    }
+    if status_matches(status, message, 429) || names_quota_or_rate_limit(&lower, message) {
         return ErrorCode::ProviderRateLimit;
     }
     // Ordered after the rate-limit rule: 403 plus the word "quota" is more likely a quota
@@ -446,6 +481,36 @@ mod tests {
     }
 
     #[test]
+    fn code_for_status_is_the_one_status_table() {
+        for (status, expected) in [
+            (401, ErrorCode::ProviderBadKey),
+            (402, ErrorCode::ProviderInsufficientBalance),
+            (403, ErrorCode::ProviderForbidden),
+            (404, ErrorCode::ProviderNoModel),
+            (408, ErrorCode::ProviderTimeout),
+            (429, ErrorCode::ProviderRateLimit),
+        ] {
+            assert_eq!(code_for_status(status), Some(expected), "status={status}");
+        }
+        for status in [400, 422, 500] {
+            assert_eq!(code_for_status(status), None, "status={status}");
+        }
+    }
+
+    #[test]
+    fn digits_in_text_never_infer_402_or_408() {
+        assert_eq!(
+            classify_failure("http_status", "HTTP 402 Payment Required"),
+            ErrorCode::ConnectFailed
+        );
+        // The number alone must not count; the word "timeout" would, so it stays out of this probe.
+        assert_eq!(
+            classify_failure("http_status", "HTTP 408"),
+            ErrorCode::ConnectFailed
+        );
+    }
+
+    #[test]
     fn fail_http_classifies_http_error_responses_by_status() {
         for (status, message, expected) in [
             (
@@ -477,6 +542,26 @@ mod tests {
                 404,
                 "API returned error 404 [http=404]: missing",
                 "provider_no_model",
+            ),
+            (
+                402,
+                "API returned error 402 [http=402]: Payment Required",
+                "provider_insufficient_balance",
+            ),
+            (
+                408,
+                "API returned error 408 [http=408]: Request Timeout",
+                "provider_timeout",
+            ),
+            (
+                404,
+                "API returned error 404 [http=404]: quota exceeded",
+                "provider_no_model",
+            ),
+            (
+                429,
+                "API returned error 429 [http=429]: Invalid API Key",
+                "provider_rate_limit",
             ),
             (
                 400,

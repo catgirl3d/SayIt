@@ -439,13 +439,7 @@ fn transcription_http_error(
     }
 
     let provider_name = "Groq";
-    let code = match status.as_u16() {
-        401 => ErrorCode::ProviderBadKey,
-        403 => ErrorCode::ProviderForbidden,
-        404 => ErrorCode::ProviderNoModel,
-        429 => ErrorCode::ProviderRateLimit,
-        _ => ErrorCode::ConnectFailed,
-    };
+    let code = diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed);
     diag::fail_code(
         scope,
         "http_status",
@@ -808,13 +802,7 @@ async fn test_groq_connection(config: &AsrProviderConfig, url: &str) -> TestResu
         Ok(resp) => {
             let status = resp.status();
             let summary = diag::http_summary(status, resp.headers());
-            let code = match status.as_u16() {
-                401 => ErrorCode::ProviderBadKey,
-                403 => ErrorCode::ProviderForbidden,
-                404 => ErrorCode::ProviderNoModel,
-                429 => ErrorCode::ProviderRateLimit,
-                _ => ErrorCode::ConnectFailed,
-            };
+            let code = diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed);
             TestResult {
                 ok: false,
                 message: diag::fail_code(
@@ -1806,6 +1794,17 @@ mod tests {
 
             assert_error_envelope(&error, expected_code, request_id);
         }
+    }
+
+    #[test]
+    fn payment_required_is_an_insufficient_balance_failure() {
+        let error = transcription_http_error(
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            &reqwest::header::HeaderMap::new(),
+            "",
+            SCOPE,
+        );
+        assert!(error.starts_with("sayit_error:provider_insufficient_balance:"));
     }
 
     #[tokio::test]

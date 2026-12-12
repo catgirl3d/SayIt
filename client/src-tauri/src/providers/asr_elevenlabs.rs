@@ -74,42 +74,25 @@ fn build_request_to(
 }
 
 fn http_status_error(scope: &str, status: reqwest::StatusCode, summary: &str) -> String {
-    let (code, message) = match status.as_u16() {
-        401 => (
-            ErrorCode::ProviderBadKey,
-            format!("ElevenLabs rejected the API key ({})", summary),
+    let message = match status.as_u16() {
+        401 => format!("ElevenLabs rejected the API key ({})", summary),
+        402 => format!("ElevenLabs account has insufficient credits ({})", summary),
+        403 => format!("ElevenLabs refused the transcription request ({})", summary),
+        422 => format!(
+            "ElevenLabs transcription request validation failed ({})",
+            summary
         ),
-        402 => (
-            ErrorCode::ProviderInsufficientBalance,
-            format!("ElevenLabs account has insufficient credits ({})", summary),
+        429 => format!(
+            "ElevenLabs rate-limited the transcription request ({})",
+            summary
         ),
-        403 => (
-            ErrorCode::ProviderForbidden,
-            format!("ElevenLabs refused the transcription request ({})", summary),
-        ),
-        422 => (
-            ErrorCode::ConnectFailed,
-            format!(
-                "ElevenLabs transcription request validation failed ({})",
-                summary
-            ),
-        ),
-        429 => (
-            ErrorCode::ProviderRateLimit,
-            format!(
-                "ElevenLabs rate-limited the transcription request ({})",
-                summary
-            ),
-        ),
-        _ => (
-            ErrorCode::ConnectFailed,
-            format!(
-                "ElevenLabs transcription request returned HTTP status {} ({})",
-                status.as_u16(),
-                summary
-            ),
+        _ => format!(
+            "ElevenLabs transcription request returned HTTP status {} ({})",
+            status.as_u16(),
+            summary
         ),
     };
+    let code = diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed);
     diag::fail_code(scope, "http_status", code, message)
 }
 
@@ -716,6 +699,8 @@ mod tests {
         for (status, code) in [
             (401, "provider_bad_key"),
             (403, "provider_forbidden"),
+            (404, "provider_no_model"),
+            (408, "provider_timeout"),
             (422, "connect_failed"),
             (402, "provider_insufficient_balance"),
             (429, "provider_rate_limit"),

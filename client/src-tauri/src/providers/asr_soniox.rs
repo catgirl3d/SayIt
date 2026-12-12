@@ -129,14 +129,12 @@ fn error_code_for_type(error_type: &str) -> Option<ErrorCode> {
 }
 
 fn error_code_for_status(status: reqwest::StatusCode) -> ErrorCode {
-    match status.as_u16() {
-        401 => ErrorCode::ProviderBadKey,
-        402 => ErrorCode::ProviderInsufficientBalance,
-        403 => ErrorCode::ProviderForbidden,
-        429 => ErrorCode::ProviderRateLimit,
-        408 => ErrorCode::ProviderTimeout,
-        _ => ErrorCode::ConnectFailed,
+    // This mapper also serves status polling and result downloads, where 404 means the job or
+    // file is gone, not that the model is unavailable.
+    if status.as_u16() == 404 {
+        return ErrorCode::ConnectFailed;
     }
+    diag::code_for_status(status.as_u16()).unwrap_or(ErrorCode::ConnectFailed)
 }
 
 fn parse_error_fields(body: &str) -> (Option<String>, Option<String>, Option<String>) {
@@ -1166,6 +1164,10 @@ mod tests {
         assert_eq!(
             error_code_for_status(reqwest::StatusCode::REQUEST_TIMEOUT),
             ErrorCode::ProviderTimeout
+        );
+        assert_eq!(
+            error_code_for_status(reqwest::StatusCode::NOT_FOUND),
+            ErrorCode::ConnectFailed
         );
     }
 

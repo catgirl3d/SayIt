@@ -157,16 +157,7 @@ fn http_status_error(status: reqwest::StatusCode) -> String {
         "OpenRouter transcription request returned HTTP status {}",
         status.as_u16()
     );
-    if status == reqwest::StatusCode::PAYMENT_REQUIRED {
-        diag::fail_code(
-            SCOPE,
-            "http_status",
-            ErrorCode::ProviderInsufficientBalance,
-            message,
-        )
-    } else {
-        diag::fail_http(SCOPE, "http_status", status.as_u16(), message)
-    }
+    diag::fail_http(SCOPE, "http_status", status.as_u16(), message)
 }
 
 fn describe_usage(data: &serde_json::Value) -> String {
