@@ -25,9 +25,9 @@
 //     in one batch and returned in 2.6 seconds. The buffered path therefore
 //     does not need sleeps to simulate real-time delivery.
 
-use super::diag;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use super::{dashscope, diag};
 use crate::error_protocol::ErrorCode;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -159,6 +159,17 @@ fn task_failed_reason(ev: &serde_json::Value) -> String {
     format!("{}: {}", code, diag::truncate(message, 200))
 }
 
+/// The stable code of a failed task, resolved from its `header.error_code` at the
+/// moment the event is applied; a missing or unknown code is `connect_failed`.
+fn task_failed_code(ev: &serde_json::Value) -> ErrorCode {
+    let code = ev
+        .get("header")
+        .and_then(|h| h.get("error_code"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    dashscope::error_code(code)
+}
+
 /// `payload.output.sentence` → (当前句文本, 是否已断句)
 fn sentence_of(ev: &serde_json::Value) -> Option<(&str, bool)> {
     let sentence = ev.get("payload")?.get("output")?.get("sentence")?;
@@ -176,7 +187,8 @@ struct Transcript {
     committed: String,
     partial: String,
     finished: bool,
-    error: Option<String>,
+    /// Failure plus the code resolved where it was seen.
+    error: Option<(ErrorCode, String)>,
     /// 收到过多少条带文本的中间结果，只用于日志
     partial_events: usize,
 }
@@ -223,7 +235,7 @@ impl Transcript {
                 Applied::Finished
             }
             "task-failed" => {
-                self.error = Some(task_failed_reason(ev));
+                self.error = Some((task_failed_code(ev), task_failed_reason(ev)));
                 self.finished = true;
                 Applied::Failed
             }
@@ -257,9 +269,10 @@ async fn start_task(
 
     let url = ws_url(workspace);
     let mut request = url.as_str().into_client_request().map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "build_request",
+            ErrorCode::ConnectFailed,
             format!("Failed to build request: {}", e),
         )
     })?;
@@ -321,9 +334,10 @@ async fn start_task(
     ))
     .await
     .map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "send_run_task",
+            diag::websocket_code(&e),
             format!("Failed to send run-task: {}", e),
         )
     })?;
@@ -334,9 +348,10 @@ async fn start_task(
     let started = tokio::time::timeout(deadline, async {
         while let Some(msg) = ws.next().await {
             let msg = msg.map_err(|e| {
-                diag::fail(
+                diag::fail_code(
                     SCOPE,
                     "recv_ack",
+                    diag::websocket_code(&e),
                     format!("Failed to receive acknowledgement: {}", e),
                 )
             })?;
@@ -348,9 +363,10 @@ async fn start_task(
                     match event_name(&ev) {
                         "task-started" => return Ok(true),
                         "task-failed" => {
-                            return Err(diag::fail(
+                            return Err(diag::fail_code(
                                 SCOPE,
                                 "task_failed",
+                                task_failed_code(&ev),
                                 format!("Server rejected the task: {}", task_failed_reason(&ev)),
                             ));
                         }
@@ -358,12 +374,17 @@ async fn start_task(
                     }
                 }
                 tungstenite::Message::Close(frame) => {
+                    let code = frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed);
                     let reason = frame
                         .map(|f| f.reason.to_string())
                         .unwrap_or_else(|| "No reason".to_string());
-                    return Err(diag::fail(
+                    return Err(diag::fail_code(
                         SCOPE,
                         "closed_before_ready",
+                        code,
                         format!("Server closed the session: {}", reason),
                     ));
                 }
@@ -374,17 +395,19 @@ async fn start_task(
     })
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "task_started_timeout",
+            ErrorCode::ProviderTimeout,
             "Timed out waiting for the task to start".to_string(),
         )
     })??;
 
     if !started {
-        return Err(diag::fail(
+        return Err(diag::fail_code(
             SCOPE,
             "closed_before_ready",
+            ErrorCode::ConnectFailed,
             "WebSocket closed before the task started".to_string(),
         ));
     }
@@ -404,7 +427,14 @@ where
     for frame in pcm.chunks(pcm_stream::FRAME_BYTES) {
         sink.send(tungstenite::Message::Binary(frame.to_vec().into()))
             .await
-            .map_err(|e| diag::fail(SCOPE, stage, format!("Failed to send audio: {}", e)))?;
+            .map_err(|e| {
+                diag::fail_code(
+                    SCOPE,
+                    stage,
+                    diag::websocket_code(&e),
+                    format!("Failed to send audio: {}", e),
+                )
+            })?;
     }
     Ok(())
 }
@@ -424,9 +454,10 @@ pub async fn transcribe(
 ) -> Result<AsrResult, String> {
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -466,9 +497,10 @@ pub async fn transcribe(
     ))
     .await
     .map_err(|e| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "send_finish",
+            diag::websocket_code(&e),
             format!("Failed to send finish-task: {}", e),
         )
     })?;
@@ -478,10 +510,17 @@ pub async fn transcribe(
     // Allow proportionally more time for longer recordings; this is not a 3.1
     // live measurement.
     let collect_budget = Duration::from_secs(20) + Duration::from_secs_f64(audio_sec.min(300.0));
-    let closed_early = tokio::time::timeout(collect_budget, async {
+    // `Some(code)` when the stream ended before task-finished: the close frame's code, or
+    // connect_failed when the stream ended without one.
+    let early_close = tokio::time::timeout(collect_budget, async {
         while let Some(msg) = ws.next().await {
             let msg = msg.map_err(|e| {
-                diag::fail(SCOPE, "recv", format!("Failed to receive result: {}", e))
+                diag::fail_code(
+                    SCOPE,
+                    "recv",
+                    diag::websocket_code(&e),
+                    format!("Failed to receive result: {}", e),
+                )
             })?;
             match msg {
                 tungstenite::Message::Text(text) => {
@@ -489,39 +528,48 @@ pub async fn transcribe(
                         continue;
                     };
                     match transcript.apply(&ev) {
-                        Applied::Finished => return Ok(false),
+                        Applied::Finished => return Ok(None),
                         Applied::Failed => {
-                            return Err(diag::fail(
+                            let (code, reason) = transcript
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| (ErrorCode::ConnectFailed, String::new()));
+                            return Err(diag::fail_code(
                                 SCOPE,
                                 "task_failed",
-                                format!(
-                                    "Recognition failed: {}",
-                                    transcript.error.clone().unwrap_or_default()
-                                ),
+                                code,
+                                format!("Recognition failed: {}", reason),
                             ));
                         }
                         _ => {}
                     }
                 }
-                // 服务端提前关连接：协议没跑完，不能当成"识别到空文本"上报成功，
-                // 否则真实原因（额度、权限、协议错）会被显示成「未检测到有效声音」。
+                // The server closed the connection early: the protocol did not finish, so this
+                // must not be reported as a successful empty recognition. Otherwise the real
+                // cause (quota, permissions, a protocol error) would be shown as "no valid speech
+                // detected".
                 tungstenite::Message::Close(frame) => {
+                    let code = frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed);
                     let reason = frame
                         .map(|f| f.reason.to_string())
                         .unwrap_or_else(|| "No reason".to_string());
                     diag::log(SCOPE, "closed_before_finished", &reason);
-                    return Ok(true);
+                    return Ok(Some(code));
                 }
                 _ => {}
             }
         }
-        Ok(true)
+        Ok(Some(ErrorCode::ConnectFailed))
     })
     .await
     .map_err(|_| {
-        diag::fail(
+        diag::fail_code(
             SCOPE,
             "collect_timeout",
+            ErrorCode::ProviderTimeout,
             "Timed out waiting for the recognition result".to_string(),
         )
     })??;
@@ -530,10 +578,11 @@ pub async fn transcribe(
     let text = transcript.display().trim().to_string();
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
-    if closed_early && text.is_empty() {
-        return Err(diag::fail(
+    if let Some(code) = early_close.filter(|_| text.is_empty()) {
+        return Err(diag::fail_code(
             SCOPE,
             "closed_before_finished",
+            code,
             "The server closed the connection before returning a result".to_string(),
         ));
     }
@@ -640,16 +689,24 @@ async fn run_reader(
     let mut emitted = 0usize;
     let mut ended_cleanly = false;
     let mut close_reason = String::new();
+    let mut close_code: Option<ErrorCode> = None;
     while let Some(msg) = stream.next().await {
         let text = match msg {
             Ok(tungstenite::Message::Text(t)) => t,
             Ok(tungstenite::Message::Close(frame)) => {
+                close_code = Some(
+                    frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed),
+                );
                 close_reason = frame
                     .map(|f| f.reason.to_string())
                     .unwrap_or_else(|| "no reason".to_string());
                 break;
             }
             Err(e) => {
+                close_code = Some(diag::websocket_code(&e));
                 close_reason = e.to_string();
                 break;
             }
@@ -686,13 +743,17 @@ async fn run_reader(
     }
     let mut s = state.lock().await;
     s.finished = true;
-    // 协议没跑完就断了要记下来。否则 finish 只能返回一个空字符串，而空字符串会被
-    // 显示成「未检测到有效声音」，把用户引去查麦克风 —— 真实原因（额度、鉴权、
-    // 网络）就此消失。见 pitfalls 第 15 条。
+    // Record a disconnect before the protocol finished. Otherwise finish can only return an
+    // empty string, which is shown as "no valid speech detected" and sends the user to check
+    // the microphone, and the real cause (quota, authentication, network) is lost. See
+    // pitfall 15.
     if !ended_cleanly && s.error.is_none() {
-        s.error = Some(format!(
-            "connection closed before task-finished: {}",
-            diag::truncate(&close_reason, 200)
+        s.error = Some((
+            close_code.unwrap_or(ErrorCode::ConnectFailed),
+            format!(
+                "connection closed before task-finished: {}",
+                diag::truncate(&close_reason, 200)
+            ),
         ));
     }
     diag::log(
@@ -729,9 +790,10 @@ pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
     }
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &pcm_b64)
         .map_err(|e| {
-            diag::fail(
+            diag::fail_code(
                 SCOPE,
                 "decode_b64",
+                ErrorCode::ConnectFailed,
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
@@ -792,18 +854,20 @@ pub async fn qwen_audio_stream_finish() -> Result<String, String> {
                 let events = st.partial_events;
                 drop(st);
                 cleanup().await;
-                // 已经识别出文字就交回去，哪怕收尾时断了 —— 丢掉它等于让用户白说一遍。
-                // 但断连原因仍要留痕。
+                // If text was already recognized, return it even if the connection dropped
+                // while finishing: discarding it would make the user say everything again. The
+                // disconnect reason is still logged.
                 if !text.is_empty() {
-                    if let Some(err) = &err {
+                    if let Some((_, err)) = &err {
                         diag::log(SCOPE, "finished_with_error", err);
                     }
                     return Ok(text);
                 }
-                if let Some(err) = err {
-                    return Err(diag::fail(
+                if let Some((code, err)) = err {
+                    return Err(diag::fail_code(
                         SCOPE,
                         "task_failed",
+                        code,
                         format!("Recognition failed: {}", err),
                     ));
                 }
@@ -963,7 +1027,30 @@ mod tests {
         });
         assert!(matches!(t.apply(&failed), Applied::Failed));
         assert!(t.finished);
-        assert_eq!(t.error.as_deref(), Some("InvalidParameter: bad model"));
+        assert_eq!(
+            t.error.as_ref().map(|(_, text)| text.as_str()),
+            Some("InvalidParameter: bad model")
+        );
+    }
+
+    #[test]
+    fn a_throttled_task_failure_keeps_the_rate_limit_code() {
+        let mut t = Transcript::default();
+        let failed = serde_json::json!({
+            "header": {
+                "event": "task-failed",
+                "error_code": "Throttling.RateQuota",
+                "error_message": "Requests rate limit exceeded"
+            }
+        });
+        assert!(matches!(t.apply(&failed), Applied::Failed));
+        assert_eq!(
+            t.error.as_ref().map(|(code, text)| (*code, text.as_str())),
+            Some((
+                ErrorCode::ProviderRateLimit,
+                "Throttling.RateQuota: Requests rate limit exceeded"
+            ))
+        );
     }
 
     /// task-started 之类的事件不该被当成文本更新。
