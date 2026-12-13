@@ -28,10 +28,11 @@
 use super::asr_deepgram_live::EventEmitter;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use super::ws_bounds::{self, FinishWrite, WsBounds};
 use super::{dashscope, diag};
 use crate::error_protocol::ErrorCode;
 use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, StreamExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -253,13 +254,15 @@ struct Task {
 }
 
 /// Connect, send run-task, and wait for task-started. Audio can be sent only after the returned
-/// Task exists.
+/// Task exists. Each step is bounded: a connect timeout is unreachable, a run-task write timeout
+/// or a missing task-started is a provider timeout.
 async fn start_task(
     url: &str,
     workspace: &str,
     config: &AsrProviderConfig,
     sample_rate: u32,
     hotwords: &[String],
+    bounds: &WsBounds,
 ) -> Result<Task, String> {
     if config.api_key.trim().is_empty() {
         return Err(diag::fail_code(
@@ -302,16 +305,26 @@ async fn start_task(
         }
     }
 
-    let (mut ws, response) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| {
-            diag::fail_websocket(
-                SCOPE,
-                "connect",
-                &e,
-                format!("WebSocket connection failed: {}", e),
-            )
-        })?;
+    let connected = ws_bounds::with_limit(
+        bounds.connect,
+        SCOPE,
+        "connect_timeout",
+        ErrorCode::ProviderUnreachable,
+        format!(
+            "Qwen Audio WebSocket connection timed out after {}ms",
+            bounds.connect.as_millis()
+        ),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await?;
+    let (mut ws, response) = connected.map_err(|e| {
+        diag::fail_websocket(
+            SCOPE,
+            "connect",
+            &e,
+            format!("WebSocket connection failed: {}", e),
+        )
+    })?;
 
     let task_id = uuid::Uuid::new_v4().to_string();
     diag::log(
@@ -331,22 +344,36 @@ async fn start_task(
     );
 
     let payload = run_task_payload(&task_id, sample_rate, hotwords);
-    ws.send(tungstenite::Message::Text(
-        serde_json::to_string(&payload).unwrap().into(),
-    ))
+    match ws_bounds::send_bounded(
+        &mut ws,
+        tungstenite::Message::Text(serde_json::to_string(&payload).unwrap().into()),
+        bounds.write,
+    )
     .await
-    .map_err(|e| {
-        diag::fail_code(
-            SCOPE,
-            "send_run_task",
-            diag::websocket_code(&e),
-            format!("Failed to send run-task: {}", e),
-        )
-    })?;
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::TimedOut) => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending run-task".to_string(),
+            ));
+        }
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "send_run_task",
+                diag::websocket_code(&e),
+                format!("Failed to send run-task: {}", e),
+            ));
+        }
+    }
 
-    // 必须等到 task-started 才算就绪。额度耗尽 / 模型未开通时服务端回 task-failed
-    // 或直接关连接，都要在这里变成 Err，让上层回退到别的路径而不是空转。
-    let deadline = Duration::from_secs(15);
+    // Ready only after task-started. When the quota is exhausted or the model is not enabled,
+    // the server answers task-failed or closes the connection; both must become Err here so the
+    // caller falls back to another path instead of spinning.
+    let deadline = bounds.first_reply;
     let started = tokio::time::timeout(deadline, async {
         while let Some(msg) = ws.next().await {
             let msg = msg.map_err(|e| {
@@ -417,8 +444,20 @@ async fn start_task(
     Ok(Task { ws, task_id })
 }
 
-/// 把 PCM 切成 100ms 的二进制帧发出去。
-async fn send_frames<S>(sink: &mut S, pcm: &[u8], stage: &'static str) -> Result<(), String>
+/// Why a frame upload stopped. A timed-out write ends a streaming session; the one-shot path
+/// fails either way, so both variants carry the finished failure envelope.
+enum FrameWriteError {
+    TimedOut(String),
+    Failed(String),
+}
+
+/// Split PCM into 100 ms frames and send each one under the write limit.
+async fn send_frames<S>(
+    sink: &mut S,
+    pcm: &[u8],
+    stage: &'static str,
+    bounds: &WsBounds,
+) -> Result<(), FrameWriteError>
 where
     S: Sink<tungstenite::Message, Error = tungstenite::Error> + Unpin,
 {
@@ -427,16 +466,31 @@ where
     // one-shot path is not changed to send the whole recording as one large frame,
     // because that shape has not been verified, while this one has.
     for frame in pcm.chunks(pcm_stream::FRAME_BYTES) {
-        sink.send(tungstenite::Message::Binary(frame.to_vec().into()))
-            .await
-            .map_err(|e| {
-                diag::fail_code(
+        match ws_bounds::send_bounded(
+            sink,
+            tungstenite::Message::Binary(frame.to_vec().into()),
+            bounds.write,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(ws_bounds::WriteError::TimedOut) => {
+                return Err(FrameWriteError::TimedOut(diag::fail_code(
+                    SCOPE,
+                    "send_timeout",
+                    ErrorCode::ProviderTimeout,
+                    "Timed out sending audio".to_string(),
+                )));
+            }
+            Err(ws_bounds::WriteError::Failed(e)) => {
+                return Err(FrameWriteError::Failed(diag::fail_code(
                     SCOPE,
                     stage,
                     diag::websocket_code(&e),
                     format!("Failed to send audio: {}", e),
-                )
-            })?;
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -466,11 +520,14 @@ pub async fn transcribe(
         sample_rate,
         config,
         hotwords,
+        &WsBounds::PRODUCTION,
     )
     .await
 }
 
-/// `url` is the prepared inference endpoint; tests pass a loopback fixture URL.
+/// `url` is the prepared inference endpoint; tests pass a loopback fixture URL. Every stage is
+/// bounded through `bounds`: connect, run-task, each audio frame, finish-task and close. The
+/// result collection keeps its own budget, which grows with the audio length.
 async fn transcribe_at(
     url: &str,
     workspace: &str,
@@ -478,6 +535,7 @@ async fn transcribe_at(
     sample_rate: u32,
     config: &AsrProviderConfig,
     hotwords: &[String],
+    bounds: &WsBounds,
 ) -> Result<AsrResult, String> {
     let pcm = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64)
         .map_err(|e| {
@@ -511,22 +569,42 @@ async fn transcribe_at(
 
     let start = Instant::now();
     let Task { mut ws, task_id } =
-        start_task(url, workspace, config, sample_rate, hotwords).await?;
-    send_frames(&mut ws, &pcm, "send_audio").await?;
-    ws.send(tungstenite::Message::Text(
-        serde_json::to_string(&finish_task_payload(&task_id))
-            .unwrap()
-            .into(),
-    ))
+        start_task(url, workspace, config, sample_rate, hotwords, bounds).await?;
+    match send_frames(&mut ws, &pcm, "send_audio", bounds).await {
+        Ok(()) => {}
+        Err(FrameWriteError::TimedOut(error) | FrameWriteError::Failed(error)) => {
+            return Err(error);
+        }
+    }
+    match ws_bounds::send_bounded(
+        &mut ws,
+        tungstenite::Message::Text(
+            serde_json::to_string(&finish_task_payload(&task_id))
+                .unwrap()
+                .into(),
+        ),
+        bounds.write,
+    )
     .await
-    .map_err(|e| {
-        diag::fail_code(
-            SCOPE,
-            "send_finish",
-            diag::websocket_code(&e),
-            format!("Failed to send finish-task: {}", e),
-        )
-    })?;
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::TimedOut) => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "finish_send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending finish-task".to_string(),
+            ));
+        }
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "send_finish",
+                diag::websocket_code(&e),
+                format!("Failed to send finish-task: {}", e),
+            ));
+        }
+    }
 
     let mut transcript = Transcript::default();
     // The historical 3.0 probe collected a 10.84-second clip in 2.6 seconds.
@@ -598,7 +676,7 @@ async fn transcribe_at(
         )
     })??;
 
-    let _ = ws.close(None).await;
+    ws_bounds::close_ws(&mut ws, SCOPE, bounds.close).await;
     let text = transcript.display().trim().to_string();
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
@@ -639,16 +717,27 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let url = ws_url(workspace);
-        let Task { mut ws, task_id } =
-            start_task(&url, workspace, config, pcm_stream::SAMPLE_RATE, &[]).await?;
-        let _ = ws
-            .send(tungstenite::Message::Text(
+        let bounds = WsBounds::PRODUCTION;
+        let Task { mut ws, task_id } = start_task(
+            &url,
+            workspace,
+            config,
+            pcm_stream::SAMPLE_RATE,
+            &[],
+            &bounds,
+        )
+        .await?;
+        let _ = ws_bounds::send_bounded(
+            &mut ws,
+            tungstenite::Message::Text(
                 serde_json::to_string(&finish_task_payload(&task_id))
                     .unwrap()
                     .into(),
-            ))
-            .await;
-        let _ = ws.close(None).await;
+            ),
+            bounds.write,
+        )
+        .await;
+        ws_bounds::close_ws(&mut ws, SCOPE, bounds.close).await;
         Ok::<(), String>(())
     }
     .await;
@@ -703,6 +792,7 @@ pub async fn qwen_audio_stream_open(
         hotwords.unwrap_or_default(),
         realtime.unwrap_or(false),
         emitter,
+        &WsBounds::PRODUCTION,
     )
     .await
 }
@@ -714,11 +804,19 @@ async fn open_stream(
     hotwords: Vec<String>,
     realtime: bool,
     emitter: EventEmitter,
+    bounds: &WsBounds,
 ) -> Result<(), String> {
-    cleanup().await;
+    cleanup(bounds).await;
 
-    let Task { ws, task_id } =
-        start_task(url, workspace, &config, pcm_stream::SAMPLE_RATE, &hotwords).await?;
+    let Task { ws, task_id } = start_task(
+        url,
+        workspace,
+        &config,
+        pcm_stream::SAMPLE_RATE,
+        &hotwords,
+        bounds,
+    )
+    .await?;
 
     let (sink, stream) = ws.split();
     *STATE.lock().await = Transcript::default();
@@ -817,10 +915,13 @@ async fn run_reader(
     );
 }
 
-async fn cleanup() {
+async fn cleanup(bounds: &WsBounds) {
     ACTIVE.store(false, Ordering::SeqCst);
-    if let Some(mut sink) = SINK.lock().await.take() {
-        let _ = sink.close().await;
+    // Take the send half out of the lock before closing it, so the closing handshake does not
+    // block a concurrent send. The close is bounded and only logged on a timeout.
+    let half = SINK.lock().await.take();
+    if let Some(mut sink) = half {
+        ws_bounds::close_split(&mut sink, SCOPE, bounds.close).await;
     }
     // Take the handle first so the READER lock is not held while the reader winds down.
     let reader = READER.lock().await.take();
@@ -833,6 +934,12 @@ async fn cleanup() {
     TASK_ID.lock().await.clear();
 }
 
+/// Sends recorded audio as 100 ms frames.
+///
+/// A write that times out ends the session: the send half is dropped without a closing
+/// handshake, the reader is aborted and the session is marked inactive, so the next send and
+/// finish fail at once with "Session is not open" instead of waiting again. Other write
+/// failures keep the previous behavior.
 #[tauri::command]
 pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
     if !ACTIVE.load(Ordering::SeqCst) {
@@ -852,6 +959,7 @@ pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
                 format!("Failed to decode base64 audio: {}", e),
             )
         })?;
+    let bounds = WsBounds::PRODUCTION;
     let mut sink = SINK.lock().await;
     let s = sink.as_mut().ok_or_else(|| {
         diag::reject(
@@ -861,17 +969,35 @@ pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
             "Session is not open".to_string(),
         )
     })?;
-    send_frames(s, &pcm, "send_audio").await
+    match send_frames(s, &pcm, "send_audio", &bounds).await {
+        Ok(()) => Ok(()),
+        Err(FrameWriteError::Failed(error)) => Err(error),
+        Err(FrameWriteError::TimedOut(error)) => {
+            // `s` is not used after `send_frames`, so the option can be taken now.
+            drop(sink.take());
+            if let Some(handle) = READER.lock().await.take() {
+                handle.abort();
+            }
+            ACTIVE.store(false, Ordering::SeqCst);
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn qwen_audio_stream_finish() -> Result<String, String> {
-    finish_stream(Duration::from_secs(20)).await
+    finish_stream(Duration::from_secs(20), &WsBounds::PRODUCTION).await
 }
 
 /// Waits for task-finished and returns the final transcript. `finish_timeout` keeps the test seam
 /// short without waiting the production 20 seconds.
-async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
+///
+/// The whole command runs under one deadline from its start: taking the send lock, sending
+/// finish-task and waiting for task-finished all share it. The send itself is limited to the
+/// smaller of the write limit and the remaining time, and its timeout returns at once. Cleanup
+/// closes the socket under its own close limit, so the worst case is the finish deadline plus
+/// one close limit.
+async fn finish_stream(finish_timeout: Duration, bounds: &WsBounds) -> Result<String, String> {
     if !ACTIVE.load(Ordering::SeqCst) {
         return Err(diag::reject(
             SCOPE,
@@ -880,32 +1006,67 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
             "Session is not open".to_string(),
         ));
     }
+    let deadline = Instant::now() + finish_timeout;
     let task_id = TASK_ID.lock().await.clone();
-    {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        cleanup(bounds).await;
+        return Err(diag::fail_code(
+            SCOPE,
+            "finish_send_timeout",
+            ErrorCode::ProviderTimeout,
+            "Timed out sending finish-task".to_string(),
+        ));
+    }
+    let write_limit = bounds.write.min(remaining);
+    let outcome = tokio::time::timeout(remaining, async {
         let mut sink = SINK.lock().await;
-        let s = sink.as_mut().ok_or_else(|| {
-            diag::reject(
+        let Some(s) = sink.as_mut() else {
+            return FinishWrite::NotOpen;
+        };
+        // A failed send is not fatal: task-finished may already have arrived, so keep reading for
+        // the final verdict.
+        match ws_bounds::send_bounded(
+            s,
+            tungstenite::Message::Text(
+                serde_json::to_string(&finish_task_payload(&task_id))
+                    .unwrap()
+                    .into(),
+            ),
+            write_limit,
+        )
+        .await
+        {
+            Ok(()) => FinishWrite::Sent,
+            Err(ws_bounds::WriteError::TimedOut) => FinishWrite::TimedOut,
+            Err(ws_bounds::WriteError::Failed(e)) => FinishWrite::Failed(e),
+        }
+    })
+    .await;
+    match outcome {
+        Ok(FinishWrite::Sent) => {}
+        Ok(FinishWrite::NotOpen) => {
+            return Err(diag::reject(
                 SCOPE,
                 "finish_without_session",
                 ErrorCode::ConnectFailed,
                 "Session is not open".to_string(),
-            )
-        })?;
-        // A failed send is not fatal: task-finished may already have arrived, so keep reading for
-        // the final verdict.
-        if let Err(e) = s
-            .send(tungstenite::Message::Text(
-                serde_json::to_string(&finish_task_payload(&task_id))
-                    .unwrap()
-                    .into(),
-            ))
-            .await
-        {
+            ));
+        }
+        Ok(FinishWrite::Failed(e)) => {
             diag::log(SCOPE, "finish_send_err_ignored", &e.to_string());
+        }
+        Ok(FinishWrite::TimedOut) | Err(_) => {
+            cleanup(bounds).await;
+            return Err(diag::fail_code(
+                SCOPE,
+                "finish_send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending finish-task".to_string(),
+            ));
         }
     }
 
-    let deadline = Instant::now() + finish_timeout;
     loop {
         let outcome = {
             let st = STATE.lock().await;
@@ -928,7 +1089,7 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
             }
         };
         if let Some((error, text, events, finished)) = outcome {
-            cleanup().await;
+            cleanup(bounds).await;
             // A recorded failure is an error even when text was already recognized: keeping only
             // that text would present a cut-off transcript as a complete dictation.
             if let Some((code, err)) = error {
@@ -969,13 +1130,14 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn qwen_audio_stream_close() -> Result<(), String> {
-    cleanup().await;
+    cleanup(&WsBounds::PRODUCTION).await;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::SinkExt;
 
     /// 没配业务空间也要能工作：设置页的识别测试就不传它。
     #[test]
@@ -1250,7 +1412,15 @@ mod tests {
     ) -> Result<(), String> {
         tokio::time::timeout(
             Duration::from_secs(5),
-            open_stream(url, "", test_config(), Vec::new(), realtime, emitter),
+            open_stream(
+                url,
+                "",
+                test_config(),
+                Vec::new(),
+                realtime,
+                emitter,
+                &WsBounds::PRODUCTION,
+            ),
         )
         .await
         .expect("the fixture must answer task-started")
@@ -1279,7 +1449,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a failed task must not return partial text");
         assert_eq!(
@@ -1296,7 +1466,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a close before task-finished must not return partial text");
         assert_eq!(
@@ -1318,7 +1488,7 @@ mod tests {
         assert_eq!(event, "asr-partial");
         assert_eq!(payload["text"], "hello");
 
-        let error = finish_stream(Duration::from_millis(200))
+        let error = finish_stream(Duration::from_millis(200), &WsBounds::PRODUCTION)
             .await
             .expect_err("a finish timeout must not return partial text");
         assert_eq!(
@@ -1335,7 +1505,9 @@ mod tests {
             .await
             .unwrap();
 
-        let text = finish_stream(Duration::from_secs(2)).await.unwrap();
+        let text = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
+            .await
+            .unwrap();
         assert_eq!(text, "hello");
     }
 
@@ -1347,7 +1519,9 @@ mod tests {
             .await
             .unwrap();
 
-        let text = finish_stream(Duration::from_secs(2)).await.unwrap();
+        let text = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
+            .await
+            .unwrap();
         assert_eq!(text, "");
     }
 
@@ -1358,7 +1532,15 @@ mod tests {
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pcm);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            transcribe_at(&url, "", &b64, pcm_stream::SAMPLE_RATE, &test_config(), &[]),
+            transcribe_at(
+                &url,
+                "",
+                &b64,
+                pcm_stream::SAMPLE_RATE,
+                &test_config(),
+                &[],
+                &WsBounds::PRODUCTION,
+            ),
         )
         .await
         .expect("the fixture must complete the exchange");
@@ -1367,6 +1549,102 @@ mod tests {
         assert_eq!(
             decode_error_code(&error),
             Some("provider_no_model".to_string())
+        );
+    }
+
+    /// A TCP listener that accepts connections and never answers the WebSocket upgrade.
+    async fn spawn_silent_upgrade_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        format!("ws://{}/api-ws/v1/inference", address)
+    }
+
+    /// A server that answers the WebSocket upgrade and then never sends a frame.
+    async fn spawn_silent_ws_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(ws);
+        });
+        format!("ws://{}/api-ws/v1/inference", address)
+    }
+
+    /// The upgrade never completes: the connect limit must end the open with the unreachable
+    /// code instead of waiting forever like the old code did.
+    #[tokio::test]
+    async fn open_reports_an_unreachable_provider_when_the_handshake_times_out() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_silent_upgrade_server().await;
+        let bounds = WsBounds::test_limits(150, 150, 100, 100);
+        let start = std::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            open_stream(
+                &url,
+                "",
+                test_config(),
+                Vec::new(),
+                false,
+                Arc::new(|_, _| {}),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the connect limit must fire")
+        .expect_err("a silent upgrade must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(550),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_unreachable".to_string())
+        );
+    }
+
+    /// The socket opens but task-started never arrives: the first-reply limit must end the open
+    /// with a timeout instead of waiting forever.
+    #[tokio::test]
+    async fn open_reports_a_timeout_when_task_started_never_arrives() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_silent_ws_server().await;
+        let bounds = WsBounds::test_limits(300, 150, 100, 100);
+        let start = std::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            open_stream(
+                &url,
+                "",
+                test_config(),
+                Vec::new(),
+                false,
+                Arc::new(|_, _| {}),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the first-reply limit must fire")
+        .expect_err("a missing task-started must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(550),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_timeout".to_string())
         );
     }
 }

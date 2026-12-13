@@ -35,6 +35,7 @@ pub mod reasoning;
 pub mod registry;
 pub mod types;
 pub mod wav;
+pub mod ws_bounds;
 
 use crate::error_protocol::ErrorCode;
 
