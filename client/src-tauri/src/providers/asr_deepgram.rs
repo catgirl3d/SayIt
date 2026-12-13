@@ -1280,12 +1280,18 @@ async fn run_realtime_reader(
                         (Some(s.transcript.display()), false)
                     }
                 }
+                // `finished` is set under the same lock as the verdict inputs (`saw_metadata`,
+                // `error`), so `finish` never sees them without it. A deadline that fell
+                // between this lock and the end of the reader would otherwise report a
+                // timeout for an answer Deepgram did give: an empty recognition or an error.
                 ServerEvent::Metadata => {
                     s.saw_metadata = true;
+                    s.finished = true;
                     (None, true)
                 }
                 ServerEvent::Error(message) => {
                     s.error = Some(message.clone());
+                    s.finished = true;
                     (None, true)
                 }
                 ServerEvent::Other => (None, false),
@@ -1677,6 +1683,13 @@ fn realtime_finish_result(state: &RtState) -> Result<String, RealtimeFailure> {
 /// Finish the session: send CloseStream, wait for the final transcript.
 #[tauri::command]
 pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String, String> {
+    finish_stream(session_id, FINISH_TIMEOUT).await
+}
+
+async fn finish_stream(
+    session_id: Option<String>,
+    finish_timeout: Duration,
+) -> Result<String, String> {
     let mut lifecycle = RT_LIFECYCLE.lock().await;
     let (state, sink, active) = {
         let current = RT_SESSION.lock().await;
@@ -1733,48 +1746,75 @@ pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String
         }
     }
 
-    let deadline = Instant::now() + FINISH_TIMEOUT;
+    enum FinishVerdict {
+        Finished(Result<String, RealtimeFailure>),
+        TimedOut(String),
+    }
+
+    let deadline = Instant::now() + finish_timeout;
     let verdict = loop {
-        let verdict = {
+        // The verdict and the timeout snapshot are taken under one state lock, so a result
+        // that lands at the deadline is either finished or part of the timeout text.
+        let outcome = {
             let state = state.lock().await;
             if state.finished {
-                Some(realtime_finish_result(&state))
+                Some(FinishVerdict::Finished(realtime_finish_result(&state)))
+            } else if Instant::now() >= deadline {
+                Some(FinishVerdict::TimedOut(state.transcript.display()))
             } else {
                 None
             }
         };
-        if let Some(verdict) = verdict {
-            break Some(verdict);
+        match outcome {
+            Some(FinishVerdict::Finished(Ok(text))) => break Ok(text),
+            Some(FinishVerdict::Finished(Err(RealtimeFailure::Recognition(message)))) => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "recognition_error",
+                    ErrorCode::ConnectFailed,
+                    format!("Recognition error: {}", message),
+                ));
+            }
+            Some(FinishVerdict::Finished(Err(RealtimeFailure::Transport(code, message)))) => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "recv",
+                    code,
+                    format!("Failed to receive result: {}", message),
+                ));
+            }
+            Some(FinishVerdict::Finished(Err(RealtimeFailure::ClosedBeforeResult))) => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "closed_before_result",
+                    ErrorCode::ConnectFailed,
+                    "Deepgram closed the connection before recognition completed".to_string(),
+                ));
+            }
+            Some(FinishVerdict::TimedOut(text)) if text.is_empty() => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "finish_timeout",
+                    ErrorCode::ProviderTimeout,
+                    format!(
+                        "Timed out waiting for the final result within {}ms",
+                        finish_timeout.as_millis()
+                    ),
+                ));
+            }
+            Some(FinishVerdict::TimedOut(text)) => {
+                diag::log(
+                    SCOPE,
+                    "finish_timeout",
+                    "Timed out waiting for the final result; returning the partial transcript without the end-of-stream marker",
+                );
+                break Ok(text);
+            }
+            None => tokio::time::sleep(Duration::from_millis(30)).await,
         }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
-    let text = match verdict {
-        Some(Ok(text)) => Ok(text),
-        Some(Err(RealtimeFailure::Recognition(message))) => Err(diag::fail_code(
-            SCOPE,
-            "recognition_error",
-            ErrorCode::ConnectFailed,
-            format!("Recognition error: {}", message),
-        )),
-        Some(Err(RealtimeFailure::Transport(code, message))) => Err(diag::fail_code(
-            SCOPE,
-            "recv",
-            code,
-            format!("Failed to receive result: {}", message),
-        )),
-        Some(Err(RealtimeFailure::ClosedBeforeResult)) => Err(diag::fail_code(
-            SCOPE,
-            "closed_before_result",
-            ErrorCode::ConnectFailed,
-            "Deepgram closed the connection before recognition completed".to_string(),
-        )),
-        None => Ok(state.lock().await.transcript.display()),
     };
     let cleanup = cleanup_realtime(&mut lifecycle).await.into_result();
-    let text = text?;
+    let text = verdict?;
     cleanup?;
     Ok(text)
 }
@@ -2161,6 +2201,40 @@ mod tests {
                                 .await
                                 .unwrap();
                         }
+                    }
+                    tungstenite::Message::Close(_) => {
+                        let _ = ws.close(None).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            received
+        });
+        (format!("ws://{}/v1/listen", address), server)
+    }
+
+    /// Answers the client's Close frame but never answers CloseStream, so a finish
+    /// deadline elapses while the reader can still retire. `initial_message` delivers a
+    /// final result before the wait starts.
+    async fn spawn_finish_timeout_fixture(
+        initial_message: Option<&'static str>,
+    ) -> (String, JoinHandle<Vec<serde_json::Value>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            if let Some(message) = initial_message {
+                ws.send(tungstenite::Message::Text(message.into()))
+                    .await
+                    .unwrap();
+            }
+            let mut received = Vec::new();
+            while let Some(message) = ws.next().await {
+                match message.unwrap() {
+                    tungstenite::Message::Text(text) => {
+                        received.push(serde_json::from_str(&text).unwrap());
                     }
                     tungstenite::Message::Close(_) => {
                         let _ = ws.close(None).await;
@@ -3140,6 +3214,88 @@ mod tests {
             vec![serde_json::json!({ "type": "CloseStream" })]
         );
         assert!(RT_SESSION.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn finish_timeout_without_text_is_a_provider_timeout() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, server) = spawn_finish_timeout_fixture(None).await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            emitter,
+        )
+        .await
+        .unwrap();
+
+        let error = finish_stream(None, Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        let (code, detail) = crate::error_protocol::decode(&error).unwrap();
+        assert_eq!(code, "provider_timeout", "{error}");
+        assert!(
+            detail.contains("Timed out waiting for the final result"),
+            "detail={detail}"
+        );
+        assert!(RT_SESSION.lock().await.is_none());
+        let received = server.await.unwrap();
+        assert!(
+            received.iter().any(|value| value["type"] == "CloseStream"),
+            "received={received:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_timeout_keeps_the_partial_text() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, server) = spawn_finish_timeout_fixture(Some(
+            r#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"partial microphone text"}]}}"#,
+        ))
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            emitter,
+        )
+        .await
+        .unwrap();
+
+        let partial = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (event, payload) = rx.recv().await.unwrap();
+                if event == "asr-partial" {
+                    return payload["text"].as_str().unwrap().to_string();
+                }
+            }
+        })
+        .await
+        .expect("the final result must be emitted before finish");
+        assert_eq!(partial, "partial microphone text");
+
+        let text = finish_stream(None, Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert_eq!(text, "partial microphone text");
+        assert!(RT_SESSION.lock().await.is_none());
+        let received = server.await.unwrap();
+        assert!(
+            received.iter().any(|value| value["type"] == "CloseStream"),
+            "received={received:?}"
+        );
     }
 
     // Exercise the same collector used by buffered session finish and connection probes.
