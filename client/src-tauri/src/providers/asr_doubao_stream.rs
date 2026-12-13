@@ -1,25 +1,41 @@
-// 豆包流式语音识别 2.0 — 使用流式输入模式（bigmodel_nostream）
-// 录完后一次性发送 PCM 音频，等最终结果返回
+// Doubao streaming speech recognition 2.0: streaming input mode (bigmodel_nostream).
+// Sends the whole PCM audio once the recording ends and waits for the final result.
+//
+// This path is also the buffered fallback after a failed doubao_v2 stream, the settings-page
+// recognition test, and file transcription, so every stage here is bounded as well: bounding the
+// live stream alone would only move a hang into this fallback.
 
 use super::diag;
 use super::doubao_auth::{self, DoubaoAuth};
 use super::doubao_protocol;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
+use super::ws_bounds::{self, WsBounds};
 use crate::error_protocol::ErrorCode;
-use futures_util::{SinkExt, StreamExt};
-use std::time::Instant;
+use futures_util::StreamExt;
+use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite;
 
 const WS_URL: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream";
 const SCOPE: &str = "doubao/nostream";
 
-/// 建立 nostream 连接：按「小时版 → 并发版」依次试资源 ID。
+/// Fixed part of the one-shot result budget: the audio send and the result wait share
+/// `20 s + min(audio duration, 300 s)`, the same shape as the Qwen Audio collector, because the
+/// audio goes out as one frame and long recordings take proportionally longer to recognize.
+const RESULT_BUDGET_BASE: Duration = Duration::from_secs(20);
+const RESULT_BUDGET_AUDIO_CAP_SECS: f64 = 300.0;
+
+/// Establish a nostream connection: try the resource IDs in order, hourly edition first.
 ///
-/// 之前这里写死小时版，而双向流式路径早就在两者间兜底了 —— 于是只开通并发版的账号
-/// 出现「实时字幕能用、普通录音识别连不上」这种自相矛盾的现象。两条路径口径统一。
+/// This used to be hard-coded to the hourly edition even though the bidirectional path already
+/// fell back between both editions, so an account with only the concurrent edition saw the
+/// contradictory "live captions work, ordinary recording does not connect". Both paths now use
+/// the same candidates. All attempts share one budget of twice the connect limit; each attempt is
+/// limited to the smaller of the connect limit and the remaining budget.
 async fn connect(
+    url: &str,
     auth: &DoubaoAuth<'_>,
     scope: &str,
+    bounds: &WsBounds,
 ) -> Result<
     (
         tokio_tungstenite::WebSocketStream<
@@ -29,10 +45,18 @@ async fn connect(
     ),
     String,
 > {
+    let budget = bounds.connect.saturating_mul(2);
+    let deadline = Instant::now() + budget;
+    let mut attempts = 0usize;
     let mut failures: Vec<tungstenite::Error> = Vec::new();
+    let mut last_attempt_timed_out = false;
     for resource_id in doubao_auth::SAUC_RESOURCE_CANDIDATES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
         let mut builder = tungstenite::http::Request::builder()
-            .uri(WS_URL)
+            .uri(url)
             .header("Host", "openspeech.bytedance.com")
             .header("X-Api-Resource-Id", *resource_id)
             .header("X-Api-Connect-Id", uuid::Uuid::new_v4().to_string())
@@ -55,8 +79,10 @@ async fn connect(
             )
         })?;
 
-        match tokio_tungstenite::connect_async(request).await {
-            Ok((ws, response)) => {
+        attempts += 1;
+        let attempt_limit = bounds.connect.min(remaining);
+        match tokio::time::timeout(attempt_limit, tokio_tungstenite::connect_async(request)).await {
+            Ok(Ok((ws, response))) => {
                 doubao_auth::log_ws_logid(
                     &format!(
                         "{} resourceId={} auth={}",
@@ -68,7 +94,7 @@ async fn connect(
                 );
                 return Ok((ws, resource_id));
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let text = e.to_string();
                 // Log every resource attempt: an account that has only the concurrent edition
                 // enabled fails once on the hourly-edition attempt and then succeeds. This line
@@ -85,8 +111,36 @@ async fn connect(
                     ),
                 );
                 failures.push(e);
+                last_attempt_timed_out = false;
+            }
+            Err(_) => {
+                diag::log(
+                    scope,
+                    "connect_attempt_timeout",
+                    &format!(
+                        "resourceId={} attempt={} limit={}ms",
+                        resource_id,
+                        attempts,
+                        attempt_limit.as_millis()
+                    ),
+                );
+                last_attempt_timed_out = true;
             }
         }
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if last_attempt_timed_out || remaining.is_zero() {
+        return Err(diag::fail_code(
+            scope,
+            "connect_timeout",
+            ErrorCode::ProviderUnreachable,
+            format!(
+                "Doubao WebSocket connection timed out after {} attempt(s) within {}ms",
+                attempts,
+                budget.as_millis()
+            ),
+        ));
     }
     Err(final_connect_failure(scope, &failures))
 }
@@ -138,6 +192,32 @@ pub async fn transcribe(
     config: &AsrProviderConfig,
     hotwords: &[String],
 ) -> Result<AsrResult, String> {
+    transcribe_at(
+        WS_URL,
+        audio_pcm_b64,
+        sample_rate,
+        config,
+        hotwords,
+        RESULT_BUDGET_BASE,
+        &WsBounds::PRODUCTION,
+    )
+    .await
+}
+
+/// One-shot recognition over `url`; tests pass a loopback fixture URL. `result_budget_base` is
+/// the fixed part of the result budget (20 s in production); the audio duration adds up to
+/// `RESULT_BUDGET_AUDIO_CAP_SECS` seconds on top. Both the one-frame audio send and the result
+/// wait share that budget, because the write limit alone cannot fit a 5-minute recording sent as
+/// one frame.
+async fn transcribe_at(
+    url: &str,
+    audio_pcm_b64: &str,
+    sample_rate: u32,
+    config: &AsrProviderConfig,
+    hotwords: &[String],
+    result_budget_base: Duration,
+    bounds: &WsBounds,
+) -> Result<AsrResult, String> {
     let pcm_data =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, audio_pcm_b64).map_err(
             |e| {
@@ -169,8 +249,9 @@ pub async fn transcribe(
     }
     let uid = auth.uid().to_string();
 
-    // 进门先记「送出去的是什么」：音频多长、采样率、几个热词、哪套鉴权。
-    // 长音频失败而短音频正常这类问题，第一步要确认的就是客户端确实把整段音频发了出去。
+    // Log what is being sent first: audio length, sample rate, hotword count and the
+    // authentication mode. For a long recording that fails while a short one works, the first
+    // thing to confirm is that the client really sent the whole recording.
     let audio_sec = pcm_data.len() as f64 / (sample_rate.max(1) as f64 * 2.0);
     diag::log(
         SCOPE,
@@ -187,9 +268,9 @@ pub async fn transcribe(
 
     let start = Instant::now();
 
-    let (mut ws, resource_id) = connect(&auth, SCOPE).await?;
+    let (mut ws, resource_id) = connect(url, &auth, SCOPE, bounds).await?;
 
-    // 1. 发送 full client request
+    // 1. Send the full client request.
     let mut request_params = serde_json::json!({
         "model_name": "bigmodel",
         "enable_itn": true,
@@ -197,7 +278,8 @@ pub async fn transcribe(
         "result_type": "full",
         "show_utterances": true
     });
-    // 注入热词（如果有）：流式接口热词须放在 request.corpus.context
+    // Inject hotwords (when present): the streaming endpoints require them under
+    // request.corpus.context.
     if let Some(ctx) = doubao_protocol::build_hotword_context(hotwords) {
         request_params["corpus"] = serde_json::json!({ "context": ctx });
     }
@@ -216,67 +298,163 @@ pub async fn transcribe(
     let request_frame = doubao_protocol::build_full_client_request(
         &serde_json::to_string(&client_request).unwrap(),
     );
-    ws.send(tungstenite::Message::Binary(request_frame.into()))
-        .await
-        .map_err(|e| {
-            diag::fail_code(
+    match ws_bounds::send_bounded(
+        &mut ws,
+        tungstenite::Message::Binary(request_frame.into()),
+        bounds.write,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::TimedOut) => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending the request".to_string(),
+            ));
+        }
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
                 SCOPE,
                 "send_request",
                 diag::websocket_code(&e),
                 format!("Failed to send request: {}", e),
-            )
-        })?;
-
-    // Wait for the server acknowledgement.
-    if let Some(msg) = ws.next().await {
-        let msg = msg.map_err(|e| {
-            diag::fail_code(
-                SCOPE,
-                "recv_ack",
-                diag::websocket_code(&e),
-                format!("Failed to receive acknowledgement: {}", e),
-            )
-        })?;
-        if let tungstenite::Message::Binary(data) = msg {
-            let resp = doubao_protocol::parse_server_response(&data)
-                .map_err(|e| diag::fail_code(SCOPE, "parse_ack", ErrorCode::ConnectFailed, e))?;
-            if resp.is_error {
-                // The payload here is the server's error description (quota/resource/auth), not
-                // recognized text.
-                return Err(server_error_failure(
-                    "server_error_on_ack",
-                    "Server error",
-                    &resp,
-                ));
-            }
+            ));
         }
     }
 
-    // 2. 发送音频数据（直接发 PCM，不转 WAV）
-    // nostream 模式下服务端等最后一包才处理，一次性发完最快
+    // Wait for the server acknowledgement: the first binary frame within the first-reply limit.
+    // Text, ping and pong frames keep the same deadline; a close or the end of the stream before
+    // any binary frame is a failed connection, not a successful open.
+    let ack = ws_bounds::with_limit(
+        bounds.first_reply,
+        SCOPE,
+        "ack_timeout",
+        ErrorCode::ProviderTimeout,
+        "Timed out waiting for the server acknowledgement".to_string(),
+        async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(tungstenite::Message::Binary(data))) => return Ok(data),
+                    Some(Ok(tungstenite::Message::Close(frame))) => {
+                        let reason = frame
+                            .map(|f| {
+                                format!("code={} reason={}", f.code, diag::truncate(&f.reason, 200))
+                            })
+                            .unwrap_or_else(|| "No details".to_string());
+                        return Err(diag::fail_code(
+                            SCOPE,
+                            "closed_before_ack",
+                            ErrorCode::ConnectFailed,
+                            format!(
+                                "Doubao closed the connection before the server acknowledgement ({})",
+                                reason
+                            ),
+                        ));
+                    }
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => {
+                        return Err(diag::fail_code(
+                            SCOPE,
+                            "recv_ack",
+                            diag::websocket_code(&e),
+                            format!("Failed to receive acknowledgement: {}", e),
+                        ));
+                    }
+                    None => {
+                        return Err(diag::fail_code(
+                            SCOPE,
+                            "closed_before_ack",
+                            ErrorCode::ConnectFailed,
+                            "The connection ended before the server acknowledgement".to_string(),
+                        ));
+                    }
+                }
+            }
+        },
+    )
+    .await??;
+
+    let resp = doubao_protocol::parse_server_response(&ack)
+        .map_err(|e| diag::fail_code(SCOPE, "parse_ack", ErrorCode::ConnectFailed, e))?;
+    if resp.is_error {
+        // The payload here is the server's error description (quota/resource/auth), not
+        // recognized text.
+        return Err(server_error_failure(
+            "server_error_on_ack",
+            "Server error",
+            &resp,
+        ));
+    }
+
+    // 2. Send the audio as one frame (raw PCM, no WAV). In nostream mode the server processes it
+    // only after the last packet, so sending everything at once is fastest.
+    let result_deadline = Instant::now()
+        + result_budget_base
+        + Duration::from_secs_f64(audio_sec.min(RESULT_BUDGET_AUDIO_CAP_SECS));
     let audio_frame = doubao_protocol::build_audio_request(&pcm_data, true);
-    ws.send(tungstenite::Message::Binary(audio_frame.into()))
-        .await
-        .map_err(|e| {
-            diag::fail_code(
+    match ws_bounds::send_bounded(
+        &mut ws,
+        tungstenite::Message::Binary(audio_frame.into()),
+        result_deadline.saturating_duration_since(Instant::now()),
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
                 SCOPE,
                 "send_audio",
                 diag::websocket_code(&e),
                 format!("Failed to send audio: {}", e),
-            )
-        })?;
+            ));
+        }
+        Err(ws_bounds::WriteError::TimedOut) => {
+            return Err(diag::fail_code(
+                SCOPE,
+                "result_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending the audio".to_string(),
+            ));
+        }
+    }
 
-    // 3. 接收结果（bigmodel_async 双向流式：每包输入对应一包返回，取最终结果）
+    // 3. Receive the result. bigmodel_async answers every input packet with a packet; the final
+    // result is the one flagged as the last packet. The audio send above and this wait share the
+    // same budget.
     let mut final_text = String::new();
-    // 有没有收到「最后一包」标记。这个标记是区分下面两种情况的唯一依据：
-    //   收到了 + 文本为空 = 服务端确实没听出内容（用户可能真的没说话）
-    //   没收到 + 文本为空 = 这次调用失败了，服务端在给结果前就断开
-    // 以前两种都返回 Ok(空文本)，于是失败被显示成「未检测到有效声音」，
-    // 日志里一个字都没有 —— 排查一次要来回问用户好几轮。
+    // Whether the "last packet" flag arrived. That flag is the only way to tell these apart:
+    //   flag received + empty text = the server genuinely heard nothing (the user may be silent)
+    //   no flag + empty text = the call failed, and the server disconnected before any result
+    // Both used to return Ok with an empty transcript, so a failure was shown as "no valid speech
+    // detected" with nothing at all in the log, and troubleshooting one such case took several
+    // rounds of questions to the user.
     let mut saw_last = false;
     let mut last_payload_desc = String::from("(no result packet received)");
 
-    while let Some(msg) = ws.next().await {
+    loop {
+        let remaining = result_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(diag::fail_code(
+                SCOPE,
+                "result_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out waiting for the recognition result".to_string(),
+            ));
+        }
+        let msg = match tokio::time::timeout(remaining, ws.next()).await {
+            Ok(Some(msg)) => msg,
+            Ok(None) => break,
+            Err(_) => {
+                return Err(diag::fail_code(
+                    SCOPE,
+                    "result_timeout",
+                    ErrorCode::ProviderTimeout,
+                    "Timed out waiting for the recognition result".to_string(),
+                ));
+            }
+        };
         let msg = msg.map_err(|e| {
             diag::fail_code(
                 SCOPE,
@@ -300,7 +478,7 @@ pub async fn transcribe(
 
                 last_payload_desc = diag::describe_json(&resp.payload);
 
-                // 解析 JSON 结果，持续更新 final_text
+                // Parse the JSON result and keep updating the final text.
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&resp.payload) {
                     if let Some(text) = json
                         .get("result")
@@ -323,7 +501,7 @@ pub async fn transcribe(
                     .map(|f| format!("code={} reason={}", f.code, diag::truncate(&f.reason, 200)))
                     .unwrap_or_else(|| "No details".to_string());
                 if !saw_last {
-                    let _ = ws.close(None).await;
+                    ws_bounds::close_ws(&mut ws, SCOPE, bounds.close).await;
                     // The server closed the connection without a final result: an exhausted
                     // quota, a resource that is not enabled, and an exceeded limit all look like
                     // this. It must be an error, not a fake success with no text.
@@ -344,8 +522,8 @@ pub async fn transcribe(
         }
     }
 
-    // 关闭连接
-    let _ = ws.close(None).await;
+    // Close the connection.
+    ws_bounds::close_ws(&mut ws, SCOPE, bounds.close).await;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
@@ -393,10 +571,11 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     }
 
     let start = Instant::now();
+    let bounds = WsBounds::PRODUCTION;
 
-    match connect(&auth, "doubao/nostream-test").await {
+    match connect(WS_URL, &auth, "doubao/nostream-test", &bounds).await {
         Ok((mut ws, resource_id)) => {
-            let _ = ws.close(None).await;
+            ws_bounds::close_ws(&mut ws, "doubao/nostream-test", bounds.close).await;
             let elapsed_ms = start.elapsed().as_millis() as u64;
             // The resource ID decides billing (duration vs concurrency); report which one matched.
             super::connection::success_result(elapsed_ms, format!("Resource: {}", resource_id))
@@ -416,6 +595,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::SinkExt;
 
     fn http_error(status: u16) -> tungstenite::Error {
         let response = tungstenite::http::Response::builder()
@@ -507,5 +687,252 @@ mod tests {
             doubao_auth::response_error_code(&resp),
             ErrorCode::ProviderInvalidAudio
         );
+    }
+
+    fn test_bounds() -> WsBounds {
+        WsBounds::test_limits(200, 150, 100, 100)
+    }
+
+    fn test_config() -> AsrProviderConfig {
+        AsrProviderConfig {
+            provider: "doubao_v2".to_string(),
+            api_key: "test-key".to_string(),
+            app_id: String::new(),
+            extra: serde_json::Value::Null,
+        }
+    }
+
+    fn decode_error_code(error: &str) -> Option<String> {
+        crate::error_protocol::decode(error).map(|(code, _)| code.to_string())
+    }
+
+    /// 0.2 seconds of 16 kHz mono 16-bit silence.
+    fn test_audio_b64() -> String {
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![0u8; 6_400])
+    }
+
+    /// A server response frame: version/header byte, message type 0x90 with no flags, JSON
+    /// serialization without compression, then the payload size and the payload.
+    fn server_response_frame(payload: &str) -> Vec<u8> {
+        let mut frame = vec![0x11, 0x90, 0x10, 0x00];
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(payload.as_bytes());
+        frame
+    }
+
+    /// A TCP listener that accepts connections and never answers the WebSocket upgrade.
+    async fn spawn_silent_upgrade_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        format!("ws://{}/", address)
+    }
+
+    /// A server that answers the WebSocket upgrade and then never sends a frame.
+    async fn spawn_silent_ws_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(ws);
+        });
+        format!("ws://{}/", address)
+    }
+
+    enum DoubaoServer {
+        AckThenSilent,
+        CloseBeforeAck,
+    }
+
+    /// Loopback Doubao server: either closes right after the upgrade, or acknowledges the client
+    /// request with one valid binary frame and then stays silent.
+    async fn spawn_doubao_server(behavior: DoubaoServer) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            if matches!(behavior, DoubaoServer::CloseBeforeAck) {
+                // Read the client request first, so the client is waiting for the reply when the
+                // close arrives instead of racing it with the request write.
+                let _ = ws.next().await;
+                let _ = ws
+                    .send(tungstenite::Message::Close(Some(
+                        tungstenite::protocol::CloseFrame {
+                            code: 1000.into(),
+                            reason: "bye".into(),
+                        },
+                    )))
+                    .await;
+                return;
+            }
+            let mut acked = false;
+            while let Some(message) = ws.next().await {
+                let Ok(message) = message else { break };
+                match message {
+                    tungstenite::Message::Binary(_) if !acked => {
+                        acked = true;
+                        ws.send(tungstenite::Message::Binary(
+                            server_response_frame(r#"{"result":{"text":""}}"#).into(),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                    tungstenite::Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        });
+        format!("ws://{}/", address)
+    }
+
+    /// The upgrade never completes: every resource attempt must give up at the connect limit and
+    /// the call must end with the unreachable code. The old code had no limit and would hang.
+    #[tokio::test]
+    async fn transcribe_reports_an_unreachable_provider_when_the_handshake_times_out() {
+        let url = spawn_silent_upgrade_server().await;
+        let bounds = test_bounds();
+        let audio = test_audio_b64();
+        let start = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            transcribe_at(
+                &url,
+                &audio,
+                16_000,
+                &test_config(),
+                &[],
+                Duration::from_millis(150),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the connect budget must fire");
+        let error = result.expect_err("a silent upgrade must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(650),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_unreachable".to_string())
+        );
+        let (_, detail) = crate::error_protocol::decode(&error).expect("envelope");
+        assert!(detail.contains("2 attempt(s)"), "{detail}");
+    }
+
+    /// The upgrade succeeds but the acknowledgement never arrives: the first-reply limit must end
+    /// the call with a timeout instead of waiting forever.
+    #[tokio::test]
+    async fn transcribe_reports_a_timeout_when_the_acknowledgement_never_arrives() {
+        let url = spawn_silent_ws_server().await;
+        let bounds = test_bounds();
+        let audio = test_audio_b64();
+        let start = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            transcribe_at(
+                &url,
+                &audio,
+                16_000,
+                &test_config(),
+                &[],
+                Duration::from_millis(150),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the first-reply limit must fire");
+        let error = result.expect_err("a missing acknowledgement must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(550),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_timeout".to_string())
+        );
+    }
+
+    /// The server closes the connection before any acknowledgement. It must fail at the
+    /// acknowledgement stage, not continue to the audio send.
+    #[tokio::test]
+    async fn transcribe_fails_when_the_server_closes_before_the_acknowledgement() {
+        let url = spawn_doubao_server(DoubaoServer::CloseBeforeAck).await;
+        let bounds = test_bounds();
+        let audio = test_audio_b64();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            transcribe_at(
+                &url,
+                &audio,
+                16_000,
+                &test_config(),
+                &[],
+                Duration::from_millis(150),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the close must be observed");
+        let error = result.expect_err("a close before the acknowledgement must fail");
+
+        assert_eq!(
+            decode_error_code(&error),
+            Some("connect_failed".to_string())
+        );
+        let (_, detail) = crate::error_protocol::decode(&error).expect("envelope");
+        assert!(
+            detail.contains("before the server acknowledgement"),
+            "{detail}"
+        );
+    }
+
+    /// The server acknowledges the request, the audio is sent, and no result ever arrives: the
+    /// shared result budget must end the call within its limit.
+    #[tokio::test]
+    async fn transcribe_reports_a_result_timeout_when_no_result_arrives() {
+        let url = spawn_doubao_server(DoubaoServer::AckThenSilent).await;
+        let bounds = test_bounds();
+        let audio = test_audio_b64();
+        let start = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            transcribe_at(
+                &url,
+                &audio,
+                16_000,
+                &test_config(),
+                &[],
+                Duration::from_millis(150),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the result budget must fire");
+        let error = result.expect_err("a missing result must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(1000),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_timeout".to_string())
+        );
+        let (_, detail) = crate::error_protocol::decode(&error).expect("envelope");
+        assert!(detail.contains("recognition result"), "{detail}");
     }
 }
