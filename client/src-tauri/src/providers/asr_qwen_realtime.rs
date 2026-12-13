@@ -9,6 +9,7 @@
 //  - One-shot path (`transcribe`): record first, then send the audio in one session.
 
 use super::{
+    asr_deepgram_live::EventEmitter,
     dashscope, diag,
     types::{AsrProviderConfig, AsrResult, TestResult},
 };
@@ -53,7 +54,8 @@ struct RtState {
     committed: String,
     partial: String,
     finished: bool,
-    /// Failure reported by the server, with the code resolved where the event was read.
+    /// The first failure the reader saw, with the code resolved where it was read: a server
+    /// error event, or a connection that ended before session.finished.
     error: Option<(ErrorCode, String)>,
 }
 
@@ -130,13 +132,13 @@ fn build_oneshot_session_update(
     update
 }
 
-/// Open the WebSocket and authenticate with the Bearer key.
+/// The realtime endpoint for a workspace.
 ///
 /// Real-time recognition needs the region-and-workspace endpoint (Beijing). When no WorkspaceId is
 /// given, the generic endpoint is used instead (normally only for non-realtime use and tests).
-async fn open_socket(api_key: &str, workspace: &str) -> Result<WsStream, String> {
+fn realtime_url(workspace: &str) -> String {
     let workspace = workspace.trim();
-    let url = if workspace.is_empty() {
+    if workspace.is_empty() {
         format!(
             "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model={}",
             MODEL
@@ -146,9 +148,12 @@ async fn open_socket(api_key: &str, workspace: &str) -> Result<WsStream, String>
             "wss://{}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model={}",
             workspace, MODEL
         )
-    };
+    }
+}
 
-    let mut request = url.as_str().into_client_request().map_err(|e| {
+/// Open the WebSocket and authenticate with the Bearer key.
+async fn open_socket(url: &str, api_key: &str) -> Result<WsStream, String> {
+    let mut request = url.into_client_request().map_err(|e| {
         diag::fail_code(
             "qwen/realtime",
             "build_request",
@@ -282,6 +287,15 @@ fn event_error_code(data: &serde_json::Value) -> &str {
         .unwrap_or("")
 }
 
+/// The stable code and the provider's message of a
+/// `conversation.item.input_audio_transcription.failed` event.
+fn segment_failure(data: &serde_json::Value) -> (ErrorCode, String) {
+    (
+        dashscope::error_code(event_error_code(data)),
+        event_error_message(data),
+    )
+}
+
 /// One append event carries at most one second of 16 kHz mono 16-bit PCM; at another sample rate
 /// the same size is a fixed byte cap. The frame size does not change the upload pacing (measured on
 /// Omni); it only changes how many events are sent.
@@ -341,7 +355,13 @@ pub async fn transcribe(
     );
 
     let start = Instant::now();
-    let exchange = oneshot_exchange(&pcm, sample_rate, config, hotwords, audio_sec);
+    let workspace = config
+        .extra
+        .get("workspaceId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let url = realtime_url(workspace);
+    let exchange = oneshot_exchange(&url, &pcm, sample_rate, config, hotwords, audio_sec);
     let text = match request_timeout {
         Some(limit) => tokio::time::timeout(limit, exchange).await.map_err(|_| {
             diag::fail_code(
@@ -370,8 +390,10 @@ pub async fn transcribe(
 }
 
 /// One connection for `transcribe`: connect and configure under the connect budget, upload the
-/// audio while reading events, commit once, and collect the transcript.
+/// audio while reading events, commit once, and collect the transcript. `url` is the prepared
+/// realtime endpoint; tests pass a loopback fixture URL.
 async fn oneshot_exchange(
+    url: &str,
     pcm: &[u8],
     sample_rate: u32,
     config: &AsrProviderConfig,
@@ -381,15 +403,10 @@ async fn oneshot_exchange(
     use base64::Engine;
     use futures_util::FutureExt;
 
-    let workspace = config
-        .extra
-        .get("workspaceId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
     let language = config.extra.get("language").and_then(|v| v.as_str());
 
     let mut ws = tokio::time::timeout(super::connection::TEST_TIMEOUT, async {
-        let mut ws = open_socket(&config.api_key, workspace).await?;
+        let mut ws = open_socket(url, &config.api_key).await?;
         configure_session(
             &mut ws,
             build_oneshot_session_update(language, Some(hotwords), sample_rate),
@@ -464,6 +481,18 @@ async fn oneshot_exchange(
                                 total_chunks,
                                 event_error_message(&data)
                             ),
+                        ));
+                    }
+                    if data.get("type").and_then(|t| t.as_str())
+                        == Some("conversation.item.input_audio_transcription.failed")
+                    {
+                        let (code, message) = segment_failure(&data);
+                        let _ = ws.close(None).await;
+                        return Err(diag::fail_code(
+                            "qwen/realtime",
+                            "segment_failed",
+                            code,
+                            format!("Recognition segment failed: {}", message),
                         ));
                     }
                 }
@@ -560,6 +589,17 @@ async fn oneshot_exchange(
                                 .trim()
                                 .to_string());
                         }
+                        // Turn detection is off here, so the commit produces one item: a failed
+                        // segment means the recording was not recognized.
+                        "conversation.item.input_audio_transcription.failed" => {
+                            let (code, message) = segment_failure(&data);
+                            return Err(diag::fail_code(
+                                "qwen/realtime",
+                                "segment_failed",
+                                code,
+                                format!("Recognition segment failed: {}", message),
+                            ));
+                        }
                         "error" => {
                             return Err(diag::fail_code(
                                 "qwen/realtime",
@@ -641,7 +681,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let language = config.extra.get("language").and_then(|v| v.as_str());
     let start = Instant::now();
     let result = tokio::time::timeout(super::connection::TEST_TIMEOUT, async {
-        let mut ws = open_socket(&config.api_key, workspace).await?;
+        let mut ws = open_socket(&realtime_url(workspace), &config.api_key).await?;
         configure_session(
             &mut ws,
             build_oneshot_session_update(language, None, 16_000),
@@ -685,8 +725,30 @@ pub async fn qwen_stream_open(
     workspace_id: Option<String>,
     language: Option<String>,
 ) -> Result<(), String> {
-    let realtime = realtime.unwrap_or(false);
+    let emitter: EventEmitter = Arc::new(move |event, payload| {
+        let _ = app.emit(event, payload);
+    });
+    let workspace = workspace_id.unwrap_or_default();
+    let url = realtime_url(&workspace);
+    open_stream(
+        &url,
+        config,
+        hotwords,
+        realtime.unwrap_or(false),
+        language,
+        emitter,
+    )
+    .await
+}
 
+async fn open_stream(
+    url: &str,
+    config: AsrProviderConfig,
+    hotwords: Option<Vec<String>>,
+    realtime: bool,
+    language: Option<String>,
+    emitter: EventEmitter,
+) -> Result<(), String> {
     // Close any session left over from a previous run
     cleanup_realtime().await;
     {
@@ -696,8 +758,7 @@ pub async fn qwen_stream_open(
         }
     }
 
-    let workspace = workspace_id.unwrap_or_default();
-    let mut ws = open_socket(&config.api_key, &workspace).await?;
+    let mut ws = open_socket(url, &config.api_key).await?;
     crate::logging::write_log_line(&format!("[RUST] [qwen_stream] realtime={}", realtime));
 
     // Send the session.update configuration.
@@ -712,7 +773,7 @@ pub async fn qwen_stream_open(
             *st = RtState::default();
         }
         *RT_SINK.lock().await = Some(sink);
-        let handle = tokio::spawn(run_realtime_reader(stream, app.clone(), RT_STATE.clone()));
+        let handle = tokio::spawn(run_realtime_reader(stream, emitter, RT_STATE.clone()));
         *RT_READER.lock().await = Some(handle);
         RT_ACTIVE.store(true, Ordering::SeqCst);
     } else {
@@ -723,32 +784,38 @@ pub async fn qwen_stream_open(
     Ok(())
 }
 
-/// 后台 reader：读取识别事件，累积文本并上抛中间结果。
+/// Background reader: reads recognition events, accumulates text, and emits interim results.
 async fn run_realtime_reader(
     mut stream: SplitStream<WsStream>,
-    app: AppHandle,
+    emitter: EventEmitter,
     state: Arc<Mutex<RtState>>,
 ) {
     crate::logging::write_log_line("[RUST] [qwen_stream] realtime reader spawned");
     let mut emit_count = 0usize;
+    let mut finished_by_server = false;
+    let mut close_code: Option<ErrorCode> = None;
+    let mut close_reason = String::new();
     while let Some(msg) = stream.next().await {
-        let msg = match msg {
-            Ok(m) => m,
-            Err(_) => {
-                let mut s = state.lock().await;
-                s.finished = true;
-                break;
-            }
-        };
-
         let text = match msg {
-            tungstenite::Message::Text(t) => t,
-            tungstenite::Message::Close(_) => {
-                let mut s = state.lock().await;
-                s.finished = true;
+            Ok(tungstenite::Message::Text(text)) => text,
+            Ok(tungstenite::Message::Close(frame)) => {
+                close_code = Some(
+                    frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed),
+                );
+                close_reason = frame
+                    .map(|f| f.reason.to_string())
+                    .unwrap_or_else(|| "no reason".to_string());
                 break;
             }
-            _ => continue,
+            Err(error) => {
+                close_code = Some(diag::websocket_code(&error));
+                close_reason = error.to_string();
+                break;
+            }
+            Ok(_) => continue,
         };
 
         let data = match serde_json::from_str::<serde_json::Value>(&text) {
@@ -758,15 +825,16 @@ async fn run_realtime_reader(
         let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
         match event_type {
-            // Qwen 实时中间结果：text 为当前句到目前为止的识别文本，stash 为不稳定的预测尾巴。
-            // 这是 qwen3-asr-flash-realtime 实际使用的增量事件（非 OpenAI 风格的 .delta）。
+            // Qwen realtime interim result: `text` is the current sentence so far and `stash` is
+            // the unstable prediction tail. This is the incremental event that
+            // qwen3-asr-flash-realtime actually uses (not an OpenAI-style `.delta`).
             "conversation.item.input_audio_transcription.text" => {
                 let cur = data.get("text").and_then(|t| t.as_str()).unwrap_or("");
                 let stash = data.get("stash").and_then(|t| t.as_str()).unwrap_or("");
                 if !cur.is_empty() || !stash.is_empty() {
                     let display = {
                         let mut s = state.lock().await;
-                        // text 是"当前句"的全量文本（非增量），直接覆盖 partial
+                        // `text` is the full current sentence (not a delta), so it replaces `partial`.
                         s.partial = format!("{}{}", cur, stash);
                         s.display()
                     };
@@ -776,13 +844,13 @@ async fn run_realtime_reader(
                             "[RUST] [qwen_stream] emitted first asr-partial (text)",
                         );
                     }
-                    let _ = app.emit(
+                    emitter(
                         "asr-partial",
                         serde_json::json!({ "text": display, "provider": "qwen" }),
                     );
                 }
             }
-            // 兼容 OpenAI 风格的增量事件（部分快照/模型可能使用）
+            // OpenAI-style incremental events (some snapshots or models may use them).
             "conversation.item.input_audio_transcription.delta" => {
                 if let Some(delta) = data.get("delta").and_then(|t| t.as_str()) {
                     if !delta.is_empty() {
@@ -791,14 +859,14 @@ async fn run_realtime_reader(
                             s.partial.push_str(delta);
                             s.display()
                         };
-                        let _ = app.emit(
+                        emitter(
                             "asr-partial",
                             serde_json::json!({ "text": display, "provider": "qwen" }),
                         );
                     }
                 }
             }
-            // 分句确定：并入 committed，清空 partial，并上抛
+            // A completed sentence: append it to `committed`, clear `partial`, and emit.
             "conversation.item.input_audio_transcription.completed" => {
                 if let Some(transcript) = data.get("transcript").and_then(|t| t.as_str()) {
                     if !transcript.is_empty() {
@@ -811,16 +879,31 @@ async fn run_realtime_reader(
                             s.partial.clear();
                             s.display()
                         };
-                        let _ = app.emit(
+                        emitter(
                             "asr-partial",
                             serde_json::json!({ "text": display, "provider": "qwen" }),
                         );
                     }
                 }
             }
-            "session.finished" => {
+            // Log every failed segment, record the first one, and keep reading: session.finished is
+            // still the end of the protocol, and finish reports the recorded failure once. The log
+            // is a plain line, not a FAILED line, or the support bundle would count the same
+            // failure twice.
+            "conversation.item.input_audio_transcription.failed" => {
+                let (code, message) = segment_failure(&data);
+                diag::log(
+                    "qwen/realtime",
+                    "segment_failed",
+                    &format!("code={} {}", code.as_str(), diag::truncate(&message, 200)),
+                );
                 let mut s = state.lock().await;
-                s.finished = true;
+                if s.error.is_none() {
+                    s.error = Some((code, message));
+                }
+            }
+            "session.finished" => {
+                finished_by_server = true;
                 break;
             }
             "error" => {
@@ -832,19 +915,36 @@ async fn run_realtime_reader(
                     .to_string();
                 let code = dashscope::error_code(event_error_code(&data));
                 let mut s = state.lock().await;
-                s.error = Some((code, err_msg));
-                s.finished = true;
+                if s.error.is_none() {
+                    s.error = Some((code, err_msg));
+                }
                 break;
             }
             _ => {}
         }
     }
+    {
+        let mut s = state.lock().await;
+        // Record a disconnect before the protocol finished, unless a more specific failure was
+        // already recorded. Finish reports this as an error even when text has arrived, so a
+        // dropped connection cannot look like a complete recognition.
+        if !finished_by_server && s.error.is_none() {
+            let reason = if close_reason.is_empty() {
+                "the stream ended".to_string()
+            } else {
+                diag::truncate(&close_reason, 200)
+            };
+            s.error = Some((
+                close_code.unwrap_or(ErrorCode::ConnectFailed),
+                format!("connection closed before session.finished: {}", reason),
+            ));
+        }
+        s.finished = true;
+    }
     crate::logging::write_log_line(&format!(
         "[RUST] [qwen_stream] reader stopped emits={}",
         emit_count
     ));
-    let mut s = state.lock().await;
-    s.finished = true;
 }
 
 async fn cleanup_realtime() {
@@ -852,8 +952,12 @@ async fn cleanup_realtime() {
     if let Some(mut sink) = RT_SINK.lock().await.take() {
         let _ = sink.close().await;
     }
-    if let Some(handle) = RT_READER.lock().await.take() {
+    // Take the handle first so the RT_READER lock is not held while the reader winds down.
+    let reader = RT_READER.lock().await.take();
+    if let Some(handle) = reader {
         handle.abort();
+        // Wait for the reader to stop so it cannot write into the state of the next session.
+        let _ = handle.await;
     }
     let mut st = RT_STATE.lock().await;
     *st = RtState::default();
@@ -919,6 +1023,12 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
 /// Ends the session and waits for the final result.
 #[tauri::command]
 pub async fn qwen_stream_finish() -> Result<String, String> {
+    finish_stream(Duration::from_secs(15)).await
+}
+
+/// Waits for the final result. `finish_timeout` keeps the test seam short without waiting the
+/// production 15 seconds.
+async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
     let finish_event = serde_json::json!({
         "event_id": "finish",
         "type": "session.finish"
@@ -949,7 +1059,7 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
                 })?;
         }
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + finish_timeout;
         loop {
             {
                 let st = RT_STATE.lock().await;
@@ -964,22 +1074,34 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
                             format!("Recognition error: {}", err),
                         ));
                     }
-                    // display() = 已确定分句 + 尚未 completed 的当前句，避免丢掉最后一句
+                    // display() = committed sentences plus the current sentence that has not
+                    // completed yet, so the last sentence is not lost.
                     let text = st.display();
                     drop(st);
                     cleanup_realtime().await;
                     return Ok(text);
                 }
-            }
-            if Instant::now() >= deadline {
-                break;
+                if Instant::now() >= deadline {
+                    let error = st.error.clone();
+                    let partial_chars = st.display().chars().count();
+                    drop(st);
+                    cleanup_realtime().await;
+                    // A failure the reader already recorded (a failed segment or a dropped
+                    // connection) keeps its code; otherwise the finish itself timed out.
+                    let (code, reason) = error.unwrap_or((
+                        ErrorCode::ProviderTimeout,
+                        "Timed out waiting for the recognition result".to_string(),
+                    ));
+                    return Err(diag::fail_code(
+                        "qwen/realtime",
+                        "finish_timeout",
+                        code,
+                        format!("{} (partial_chars={})", reason, partial_chars),
+                    ));
+                }
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-
-        let text = RT_STATE.lock().await.display();
-        cleanup_realtime().await;
-        return Ok(text);
     }
 
     // Normal mode: collect the result of the whole session synchronously.
@@ -1006,6 +1128,9 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
 
     let mut final_text = String::new();
     let mut completed_count = 0usize;
+    let mut session_finished = false;
+    let mut close_code: Option<ErrorCode> = None;
+    let mut close_reason = String::new();
 
     while let Some(msg) = ws.next().await {
         let msg = msg.map_err(|e| {
@@ -1016,45 +1141,92 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
                 format!("Failed to receive result: {}", e),
             )
         })?;
-        if let tungstenite::Message::Text(text) = msg {
-            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
-                let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match msg {
+            tungstenite::Message::Text(text) => {
+                if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
-                match event_type {
-                    "conversation.item.input_audio_transcription.completed" => {
-                        if let Some(transcript) = data.get("transcript").and_then(|t| t.as_str()) {
-                            if !transcript.is_empty() {
-                                completed_count += 1;
-                                if !final_text.is_empty() {
-                                    final_text.push_str("，");
+                    match event_type {
+                        "conversation.item.input_audio_transcription.completed" => {
+                            if let Some(transcript) =
+                                data.get("transcript").and_then(|t| t.as_str())
+                            {
+                                if !transcript.is_empty() {
+                                    completed_count += 1;
+                                    if !final_text.is_empty() {
+                                        final_text.push_str("，");
+                                    }
+                                    final_text.push_str(transcript);
                                 }
-                                final_text.push_str(transcript);
                             }
                         }
+                        "session.finished" => {
+                            session_finished = true;
+                            break;
+                        }
+                        "conversation.item.input_audio_transcription.failed" => {
+                            let (code, message) = segment_failure(&data);
+                            let _ = ws.close(None).await;
+                            *session = None;
+                            return Err(diag::fail_code(
+                                "qwen/realtime",
+                                "segment_failed",
+                                code,
+                                format!("Recognition segment failed: {}", message),
+                            ));
+                        }
+                        "error" => {
+                            let err_msg = data
+                                .get("error")
+                                .and_then(|e| e.get("message"))
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("Unknown error");
+                            let code = dashscope::error_code(event_error_code(&data));
+                            let _ = ws.close(None).await;
+                            *session = None;
+                            return Err(diag::fail_code(
+                                "qwen/realtime",
+                                "recognition_error",
+                                code,
+                                format!("Recognition error: {}", err_msg),
+                            ));
+                        }
+                        _ => {}
                     }
-                    "session.finished" => {
-                        break;
-                    }
-                    "error" => {
-                        let err_msg = data
-                            .get("error")
-                            .and_then(|e| e.get("message"))
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("Unknown error");
-                        let code = dashscope::error_code(event_error_code(&data));
-                        let _ = ws.close(None).await;
-                        *session = None;
-                        return Err(diag::fail_code(
-                            "qwen/realtime",
-                            "recognition_error",
-                            code,
-                            format!("Recognition error: {}", err_msg),
-                        ));
-                    }
-                    _ => {}
                 }
             }
+            // The server closed the session before session.finished: this is an error even when
+            // completed segments have already arrived.
+            tungstenite::Message::Close(frame) => {
+                close_code = Some(
+                    frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed),
+                );
+                close_reason = dashscope::close_frame_reason(frame);
+                break;
+            }
+            _ => {}
         }
+    }
+
+    let _ = ws.close(None).await;
+    *session = None;
+
+    if !session_finished {
+        let code = close_code.unwrap_or(ErrorCode::ConnectFailed);
+        let reason = if close_reason.is_empty() {
+            "the stream ended".to_string()
+        } else {
+            diag::truncate(&close_reason, 200)
+        };
+        return Err(diag::fail_code(
+            "qwen/realtime",
+            "closed_before_finished",
+            code,
+            format!("connection closed before session.finished: {}", reason),
+        ));
     }
 
     crate::logging::write_log_line(&format!(
@@ -1063,8 +1235,6 @@ pub async fn qwen_stream_finish() -> Result<String, String> {
         final_text.len(),
         final_text.encode_utf16().count()
     ));
-    let _ = ws.close(None).await;
-    *session = None;
 
     Ok(final_text)
 }
@@ -1086,12 +1256,17 @@ pub async fn qwen_stream_close() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MODEL, build_oneshot_session_update, build_session_update, event_error_code, transcribe,
+        EventEmitter, MODEL, build_oneshot_session_update, build_session_update, event_error_code,
+        finish_stream, oneshot_exchange, open_stream, transcribe,
     };
     use crate::error_protocol::ErrorCode;
     use crate::providers::dashscope;
     use crate::providers::types::AsrProviderConfig;
     use base64::Engine;
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite;
 
     #[test]
     fn session_update_uses_the_explicit_language() {
@@ -1248,5 +1423,477 @@ mod tests {
         }
         let result = result.expect("long audio must transcribe");
         assert!(!result.text.trim().is_empty());
+    }
+
+    static REALTIME_TEST_LOCK: once_cell::sync::Lazy<std::sync::Mutex<()>> =
+        once_cell::sync::Lazy::new(|| std::sync::Mutex::new(()));
+
+    fn test_config() -> AsrProviderConfig {
+        AsrProviderConfig {
+            provider: "qwen_realtime".to_string(),
+            api_key: "test-key".to_string(),
+            app_id: String::new(),
+            extra: serde_json::json!({}),
+        }
+    }
+
+    fn text_event(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "conversation.item.input_audio_transcription.text",
+            "text": text,
+            "stash": ""
+        })
+    }
+
+    fn completed_event(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "transcript": text
+        })
+    }
+
+    fn failed_event(code: &str, message: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "conversation.item.input_audio_transcription.failed",
+            "item_id": "item-1",
+            "content_index": 0,
+            "error": { "code": code, "message": message, "param": null }
+        })
+    }
+
+    enum RealtimeTerminal {
+        Hold,
+        Close,
+        DropSocket,
+    }
+
+    /// Loopback Qwen realtime fixture: answers session.update with session.updated and sends
+    /// `events` right away. When the client asks for the finish, the terminal decides what the
+    /// server does next: hold the socket open, close it with a DashScope close code, or drop TCP.
+    async fn spawn_realtime_fixture(
+        events: Vec<serde_json::Value>,
+        terminal: RealtimeTerminal,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut sent = false;
+            while let Some(message) = ws.next().await {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                let text = match message {
+                    tungstenite::Message::Text(text) => text,
+                    tungstenite::Message::Close(_) => break,
+                    _ => continue,
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                match value.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "session.update" => {
+                        ws.send(tungstenite::Message::Text(
+                            serde_json::json!({ "type": "session.updated" })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        if !sent {
+                            sent = true;
+                            for event in &events {
+                                ws.send(tungstenite::Message::Text(event.to_string().into()))
+                                    .await
+                                    .unwrap();
+                            }
+                        }
+                    }
+                    "session.finish" => match terminal {
+                        RealtimeTerminal::Hold => {}
+                        RealtimeTerminal::Close => {
+                            let _ = ws
+                                .send(tungstenite::Message::Close(Some(
+                                    tungstenite::protocol::CloseFrame {
+                                        code: 1007.into(),
+                                        reason: "Model not found".into(),
+                                    },
+                                )))
+                                .await;
+                            break;
+                        }
+                        RealtimeTerminal::DropSocket => {
+                            drop(ws);
+                            return;
+                        }
+                    },
+                    _ => {}
+                }
+            }
+        });
+        format!("ws://{}/api-ws/v1/realtime", address)
+    }
+
+    /// Loopback one-shot fixture: answers session.update with session.updated and sends
+    /// `on_update` events, then answers input_audio_buffer.commit with `on_commit` events. Sends
+    /// after the first failure event are best-effort because the client closes as soon as it
+    /// reads the failed segment.
+    async fn spawn_oneshot_fixture(
+        on_update: Vec<serde_json::Value>,
+        on_commit: Vec<serde_json::Value>,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(message) = ws.next().await {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                let text = match message {
+                    tungstenite::Message::Text(text) => text,
+                    tungstenite::Message::Close(_) => break,
+                    _ => continue,
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                match value.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "session.update" => {
+                        ws.send(tungstenite::Message::Text(
+                            serde_json::json!({ "type": "session.updated" })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        for event in &on_update {
+                            let _ = ws
+                                .send(tungstenite::Message::Text(event.to_string().into()))
+                                .await;
+                        }
+                    }
+                    "input_audio_buffer.commit" => {
+                        for event in &on_commit {
+                            let _ = ws
+                                .send(tungstenite::Message::Text(event.to_string().into()))
+                                .await;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        format!("ws://{}/api-ws/v1/realtime", address)
+    }
+
+    async fn open_test_session(
+        url: &str,
+        realtime: bool,
+        emitter: EventEmitter,
+    ) -> Result<(), String> {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            open_stream(url, test_config(), None, realtime, None, emitter),
+        )
+        .await
+        .expect("the fixture must answer session.update")
+    }
+
+    fn partial_emitter() -> (
+        EventEmitter,
+        tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        (emitter, rx)
+    }
+
+    fn decode_error_code(error: &str) -> Option<String> {
+        crate::error_protocol::decode(error).map(|(code, _)| code.to_string())
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_reports_a_timeout_instead_of_partial_text() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(vec![text_event("hello")], RealtimeTerminal::Hold).await;
+        let (emitter, mut rx) = partial_emitter();
+        open_test_session(&url, true, emitter).await.unwrap();
+        let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the partial must arrive before finish")
+            .expect("the emitter channel must stay open");
+        assert_eq!(event, "asr-partial");
+        assert_eq!(payload["text"], "hello");
+
+        let error = finish_stream(Duration::from_millis(200))
+            .await
+            .expect_err("a finish timeout must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_timeout".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_returns_the_transcript_after_session_finished() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                text_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let text = finish_stream(Duration::from_secs(2)).await.unwrap();
+        assert_eq!(text, "hello");
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_with_the_transport_code_when_the_socket_drops() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url =
+            spawn_realtime_fixture(vec![text_event("hello")], RealtimeTerminal::DropSocket).await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a dropped connection must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_unreachable".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_with_the_close_code_before_session_finished() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(vec![text_event("hello")], RealtimeTerminal::Close).await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before session.finished must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_before_session_finished_without_text() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(Vec::new(), RealtimeTerminal::Close).await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before session.finished must not return an empty success");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn normal_mode_finish_fails_when_the_server_closes_before_session_finished() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url =
+            spawn_realtime_fixture(vec![completed_event("hello")], RealtimeTerminal::Close).await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before session.finished must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
+    }
+
+    fn oneshot_pcm() -> Vec<u8> {
+        vec![0u8; 6_400]
+    }
+
+    /// The failed segment arrives before the commit. The upload loop catches it when it is
+    /// already buffered at a drain, otherwise the result loop does; either way it is an error.
+    #[tokio::test]
+    async fn oneshot_transcription_fails_on_a_failed_segment_sent_before_the_commit() {
+        let url = spawn_oneshot_fixture(
+            vec![failed_event("InvalidParameter", "bad segment")],
+            vec![
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+        )
+        .await;
+        let pcm = oneshot_pcm();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            oneshot_exchange(&url, &pcm, 16_000, &test_config(), &[], 0.2),
+        )
+        .await
+        .expect("the fixture must answer the upload and the commit");
+
+        let error = result.expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn oneshot_transcription_fails_on_a_failed_segment() {
+        let url = spawn_oneshot_fixture(
+            Vec::new(),
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+        )
+        .await;
+        let pcm = oneshot_pcm();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            oneshot_exchange(&url, &pcm, 16_000, &test_config(), &[], 0.2),
+        )
+        .await
+        .expect("the fixture must answer the upload and the commit");
+
+        let error = result.expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_with_the_segment_code_after_a_failed_segment() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        let (emitter, mut rx) = partial_emitter();
+        open_test_session(&url, true, emitter).await.unwrap();
+        // The completed segment proves the reader kept going after the failed one.
+        let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the completed segment must be emitted")
+            .expect("the emitter channel must stay open");
+        assert_eq!(event, "asr-partial");
+        assert_eq!(payload["text"], "hello");
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_keeps_the_first_segment_failure() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "first failure"),
+                failed_event("Arrearage", "second failure"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        let (emitter, mut rx) = partial_emitter();
+        open_test_session(&url, true, emitter).await.unwrap();
+        let (_, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the completed segment must be emitted")
+            .expect("the emitter channel must stay open");
+        assert_eq!(payload["text"], "hello");
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_when_only_the_segment_failure_arrives() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return an empty success");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn normal_mode_finish_fails_on_a_failed_segment() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
     }
 }
