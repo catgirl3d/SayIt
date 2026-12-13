@@ -54,7 +54,8 @@ struct RtState {
     committed: String,
     partial: String,
     finished: bool,
-    /// Failure reported by the server, with the code resolved where the event was read.
+    /// The first failure the reader saw, with the code resolved where it was read: a server
+    /// error event, or a connection that ended before session.finished.
     error: Option<(ErrorCode, String)>,
 }
 
@@ -759,24 +760,30 @@ async fn run_realtime_reader(
 ) {
     crate::logging::write_log_line("[RUST] [qwen_stream] realtime reader spawned");
     let mut emit_count = 0usize;
+    let mut finished_by_server = false;
+    let mut close_code: Option<ErrorCode> = None;
+    let mut close_reason = String::new();
     while let Some(msg) = stream.next().await {
-        let msg = match msg {
-            Ok(m) => m,
-            Err(_) => {
-                let mut s = state.lock().await;
-                s.finished = true;
-                break;
-            }
-        };
-
         let text = match msg {
-            tungstenite::Message::Text(t) => t,
-            tungstenite::Message::Close(_) => {
-                let mut s = state.lock().await;
-                s.finished = true;
+            Ok(tungstenite::Message::Text(text)) => text,
+            Ok(tungstenite::Message::Close(frame)) => {
+                close_code = Some(
+                    frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed),
+                );
+                close_reason = frame
+                    .map(|f| f.reason.to_string())
+                    .unwrap_or_else(|| "no reason".to_string());
                 break;
             }
-            _ => continue,
+            Err(error) => {
+                close_code = Some(diag::websocket_code(&error));
+                close_reason = error.to_string();
+                break;
+            }
+            Ok(_) => continue,
         };
 
         let data = match serde_json::from_str::<serde_json::Value>(&text) {
@@ -847,8 +854,7 @@ async fn run_realtime_reader(
                 }
             }
             "session.finished" => {
-                let mut s = state.lock().await;
-                s.finished = true;
+                finished_by_server = true;
                 break;
             }
             "error" => {
@@ -860,19 +866,36 @@ async fn run_realtime_reader(
                     .to_string();
                 let code = dashscope::error_code(event_error_code(&data));
                 let mut s = state.lock().await;
-                s.error = Some((code, err_msg));
-                s.finished = true;
+                if s.error.is_none() {
+                    s.error = Some((code, err_msg));
+                }
                 break;
             }
             _ => {}
         }
     }
+    {
+        let mut s = state.lock().await;
+        // Record a disconnect before the protocol finished, unless a more specific failure was
+        // already recorded. Finish reports this as an error even when text has arrived, so a
+        // dropped connection cannot look like a complete recognition.
+        if !finished_by_server && s.error.is_none() {
+            let reason = if close_reason.is_empty() {
+                "the stream ended".to_string()
+            } else {
+                diag::truncate(&close_reason, 200)
+            };
+            s.error = Some((
+                close_code.unwrap_or(ErrorCode::ConnectFailed),
+                format!("connection closed before session.finished: {}", reason),
+            ));
+        }
+        s.finished = true;
+    }
     crate::logging::write_log_line(&format!(
         "[RUST] [qwen_stream] reader stopped emits={}",
         emit_count
     ));
-    let mut s = state.lock().await;
-    s.finished = true;
 }
 
 async fn cleanup_realtime() {
@@ -1002,7 +1025,8 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
                             format!("Recognition error: {}", err),
                         ));
                     }
-                    // display() = 已确定分句 + 尚未 completed 的当前句，避免丢掉最后一句
+                    // display() = committed sentences plus the current sentence that has not
+                    // completed yet, so the last sentence is not lost.
                     let text = st.display();
                     drop(st);
                     cleanup_realtime().await;
@@ -1055,6 +1079,9 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
 
     let mut final_text = String::new();
     let mut completed_count = 0usize;
+    let mut session_finished = false;
+    let mut close_code: Option<ErrorCode> = None;
+    let mut close_reason = String::new();
 
     while let Some(msg) = ws.next().await {
         let msg = msg.map_err(|e| {
@@ -1065,45 +1092,81 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
                 format!("Failed to receive result: {}", e),
             )
         })?;
-        if let tungstenite::Message::Text(text) = msg {
-            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
-                let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match msg {
+            tungstenite::Message::Text(text) => {
+                if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
-                match event_type {
-                    "conversation.item.input_audio_transcription.completed" => {
-                        if let Some(transcript) = data.get("transcript").and_then(|t| t.as_str()) {
-                            if !transcript.is_empty() {
-                                completed_count += 1;
-                                if !final_text.is_empty() {
-                                    final_text.push_str("，");
+                    match event_type {
+                        "conversation.item.input_audio_transcription.completed" => {
+                            if let Some(transcript) =
+                                data.get("transcript").and_then(|t| t.as_str())
+                            {
+                                if !transcript.is_empty() {
+                                    completed_count += 1;
+                                    if !final_text.is_empty() {
+                                        final_text.push_str("，");
+                                    }
+                                    final_text.push_str(transcript);
                                 }
-                                final_text.push_str(transcript);
                             }
                         }
+                        "session.finished" => {
+                            session_finished = true;
+                            break;
+                        }
+                        "error" => {
+                            let err_msg = data
+                                .get("error")
+                                .and_then(|e| e.get("message"))
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("Unknown error");
+                            let code = dashscope::error_code(event_error_code(&data));
+                            let _ = ws.close(None).await;
+                            *session = None;
+                            return Err(diag::fail_code(
+                                "qwen/realtime",
+                                "recognition_error",
+                                code,
+                                format!("Recognition error: {}", err_msg),
+                            ));
+                        }
+                        _ => {}
                     }
-                    "session.finished" => {
-                        break;
-                    }
-                    "error" => {
-                        let err_msg = data
-                            .get("error")
-                            .and_then(|e| e.get("message"))
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("Unknown error");
-                        let code = dashscope::error_code(event_error_code(&data));
-                        let _ = ws.close(None).await;
-                        *session = None;
-                        return Err(diag::fail_code(
-                            "qwen/realtime",
-                            "recognition_error",
-                            code,
-                            format!("Recognition error: {}", err_msg),
-                        ));
-                    }
-                    _ => {}
                 }
             }
+            // The server closed the session before session.finished: this is an error even when
+            // completed segments have already arrived.
+            tungstenite::Message::Close(frame) => {
+                close_code = Some(
+                    frame
+                        .as_ref()
+                        .map(dashscope::close_code)
+                        .unwrap_or(ErrorCode::ConnectFailed),
+                );
+                close_reason = dashscope::close_frame_reason(frame);
+                break;
+            }
+            _ => {}
         }
+    }
+
+    let _ = ws.close(None).await;
+    *session = None;
+
+    if !session_finished {
+        let code = close_code.unwrap_or(ErrorCode::ConnectFailed);
+        let reason = if close_reason.is_empty() {
+            "the stream ended".to_string()
+        } else {
+            diag::truncate(&close_reason, 200)
+        };
+        return Err(diag::fail_code(
+            "qwen/realtime",
+            "closed_before_finished",
+            code,
+            format!("connection closed before session.finished: {}", reason),
+        ));
     }
 
     crate::logging::write_log_line(&format!(
@@ -1112,8 +1175,6 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
         final_text.len(),
         final_text.encode_utf16().count()
     ));
-    let _ = ws.close(None).await;
-    *session = None;
 
     Ok(final_text)
 }
@@ -1324,9 +1385,26 @@ mod tests {
         })
     }
 
-    /// Loopback Qwen realtime fixture: answers session.update with session.updated, sends `events`
-    /// right away, then keeps the socket open until the client closes it.
-    async fn spawn_realtime_fixture(events: Vec<serde_json::Value>) -> String {
+    fn completed_event(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "transcript": text
+        })
+    }
+
+    enum RealtimeTerminal {
+        Hold,
+        Close,
+        DropSocket,
+    }
+
+    /// Loopback Qwen realtime fixture: answers session.update with session.updated and sends
+    /// `events` right away. When the client asks for the finish, the terminal decides what the
+    /// server does next: hold the socket open, close it with a DashScope close code, or drop TCP.
+    async fn spawn_realtime_fixture(
+        events: Vec<serde_json::Value>,
+        terminal: RealtimeTerminal,
+    ) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1346,22 +1424,43 @@ mod tests {
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                     continue;
                 };
-                if value.get("type").and_then(|t| t.as_str()) == Some("session.update") {
-                    ws.send(tungstenite::Message::Text(
-                        serde_json::json!({ "type": "session.updated" })
-                            .to_string()
-                            .into(),
-                    ))
-                    .await
-                    .unwrap();
-                    if !sent {
-                        sent = true;
-                        for event in &events {
-                            ws.send(tungstenite::Message::Text(event.to_string().into()))
-                                .await
-                                .unwrap();
+                match value.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "session.update" => {
+                        ws.send(tungstenite::Message::Text(
+                            serde_json::json!({ "type": "session.updated" })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        if !sent {
+                            sent = true;
+                            for event in &events {
+                                ws.send(tungstenite::Message::Text(event.to_string().into()))
+                                    .await
+                                    .unwrap();
+                            }
                         }
                     }
+                    "session.finish" => match terminal {
+                        RealtimeTerminal::Hold => {}
+                        RealtimeTerminal::Close => {
+                            let _ = ws
+                                .send(tungstenite::Message::Close(Some(
+                                    tungstenite::protocol::CloseFrame {
+                                        code: 1007.into(),
+                                        reason: "Model not found".into(),
+                                    },
+                                )))
+                                .await;
+                            break;
+                        }
+                        RealtimeTerminal::DropSocket => {
+                            drop(ws);
+                            return;
+                        }
+                    },
+                    _ => {}
                 }
             }
         });
@@ -1399,7 +1498,7 @@ mod tests {
     #[tokio::test]
     async fn realtime_finish_reports_a_timeout_instead_of_partial_text() {
         let _guard = REALTIME_TEST_LOCK.lock().unwrap();
-        let url = spawn_realtime_fixture(vec![text_event("hello")]).await;
+        let url = spawn_realtime_fixture(vec![text_event("hello")], RealtimeTerminal::Hold).await;
         let (emitter, mut rx) = partial_emitter();
         open_test_session(&url, true, emitter).await.unwrap();
         let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -1421,10 +1520,13 @@ mod tests {
     #[tokio::test]
     async fn realtime_finish_returns_the_transcript_after_session_finished() {
         let _guard = REALTIME_TEST_LOCK.lock().unwrap();
-        let url = spawn_realtime_fixture(vec![
-            text_event("hello"),
-            serde_json::json!({ "type": "session.finished" }),
-        ])
+        let url = spawn_realtime_fixture(
+            vec![
+                text_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
         .await;
         open_test_session(&url, true, Arc::new(|_, _| {}))
             .await
@@ -1432,5 +1534,75 @@ mod tests {
 
         let text = finish_stream(Duration::from_secs(2)).await.unwrap();
         assert_eq!(text, "hello");
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_with_the_transport_code_when_the_socket_drops() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url =
+            spawn_realtime_fixture(vec![text_event("hello")], RealtimeTerminal::DropSocket).await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a dropped connection must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_unreachable".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_with_the_close_code_before_session_finished() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(vec![text_event("hello")], RealtimeTerminal::Close).await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before session.finished must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_before_session_finished_without_text() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(Vec::new(), RealtimeTerminal::Close).await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before session.finished must not return an empty success");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn normal_mode_finish_fails_when_the_server_closes_before_session_finished() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url =
+            spawn_realtime_fixture(vec![completed_event("hello")], RealtimeTerminal::Close).await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before session.finished must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
     }
 }
