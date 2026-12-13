@@ -17,7 +17,7 @@ import { reconnectProvider } from '@/services/recorder'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import { setEngineDraftDirty } from '@/stores/engineDraft'
-import { describeServerError } from '@/lib/errorMessages'
+import { describeServerError, ServerRequestError } from '@/lib/errorMessages'
 import { useT } from '@/i18n/useT'
 
 interface ServiceResult {
@@ -65,10 +65,24 @@ export default function ServerSection({ speechLanguage }: { speechLanguage: Spee
     llm?: boolean
   }
 
-  /** Probe /healthz once. On success returns the ASR/LLM switches and model info the backend reports; on failure throws the original error. */
+  /**
+   * Probe /healthz once. On success returns the ASR/LLM switches and model info the backend
+   * reports; on failure throws a ServerRequestError carrying the kind, so the UI does not have
+   * to classify the text. A body that is not valid JSON is thrown as-is, not wrapped.
+   */
   async function probeHealth(url: string): Promise<HealthPayload> {
-    const response = await fetch(`${url}/healthz`, { cache: 'no-store' })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    let response: Response
+    try {
+      response = await fetch(`${url}/healthz`, { cache: 'no-store' })
+    } catch (error) {
+      throw new ServerRequestError(
+        'unreachable',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!response.ok) {
+      throw new ServerRequestError('http', `HTTP ${response.status}`, response.status)
+    }
     return await response.json() as HealthPayload
   }
 

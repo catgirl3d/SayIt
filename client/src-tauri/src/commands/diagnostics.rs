@@ -514,11 +514,6 @@ fn public_events_from_bytes(
             error_code: parsed.error_code,
         });
     }
-    // Lines are chronological, so the newest events sit at the end; drop the oldest overflow.
-    if events.len() > MAX_EVENTS {
-        let excess = events.len() - MAX_EVENTS;
-        events.drain(..excess);
-    }
     events
 }
 
@@ -581,30 +576,35 @@ fn parse_public_line(line: &str) -> Option<PublicLine> {
     })
 }
 
-/// Combines per-file event lists into the newest `MAX_EVENTS` events in chronological order.
+/// Combines per-file event lists into one chronological list of at most `MAX_EVENTS` events.
 ///
-/// `per_file` arrives newest file first and every inner list is chronological. Truncating the
-/// concatenation would keep the oldest lines of the boundary file, because that concatenation
-/// is ordered newest file first; instead each file contributes its newest events, and the
-/// result is reversed to put the oldest kept file first.
-fn newest_public_events(per_file: Vec<Vec<PublicEvent>>) -> Vec<PublicEvent> {
-    let mut kept: Vec<Vec<PublicEvent>> = Vec::new();
-    let mut remaining = MAX_EVENTS;
-    for mut events in per_file {
-        if remaining == 0 {
-            break;
-        }
-        let start = events.len().saturating_sub(remaining);
-        remaining -= events.len() - start;
-        events.drain(..start);
-        kept.push(events);
+/// `per_file` arrives newest file first and every inner list is chronological. When the window
+/// overflows, the oldest `info` events are dropped first: recorder and push-to-talk progress
+/// must not push errors, warnings and provider failures (which carry `error` severity) out of
+/// the bundle. Only then are the oldest of the remaining events dropped. The surviving timeline
+/// keeps its chronological order.
+fn bounded_public_events(per_file: Vec<Vec<PublicEvent>>) -> Vec<PublicEvent> {
+    let mut events: Vec<PublicEvent> = per_file.into_iter().rev().flatten().collect();
+    if events.len() <= MAX_EVENTS {
+        return events;
     }
-    kept.into_iter().rev().flatten().collect()
+    let mut excess = events.len() - MAX_EVENTS;
+    events.retain(|event| {
+        if excess > 0 && event.severity == "info" {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    if excess > 0 {
+        events.drain(..excess);
+    }
+    events
 }
 
 fn read_public_events(occurrence: &str) -> (Vec<PublicEvent>, usize) {
     let mut per_file: Vec<Vec<PublicEvent>> = Vec::new();
-    let mut collected = 0;
     let mut files_scanned = 0;
     let now = chrono::Local::now();
     for filename in ["sayit.log", "sayit.1.log", "sayit.2.log", "sayit.3.log"] {
@@ -630,14 +630,9 @@ fn read_public_events(occurrence: &str) -> (Vec<PublicEvent>, usize) {
             .take(MAX_LOG_BYTES as u64)
             .read_to_end(&mut bytes)
             .ok();
-        let events = public_events_from_bytes(&bytes, occurrence, now);
-        collected += events.len();
-        per_file.push(events);
-        if collected >= MAX_EVENTS {
-            break;
-        }
+        per_file.push(public_events_from_bytes(&bytes, occurrence, now));
     }
-    (newest_public_events(per_file), files_scanned)
+    (bounded_public_events(per_file), files_scanned)
 }
 
 fn write_json_entry<W: Write + Seek>(
@@ -1219,10 +1214,8 @@ mod tests {
             now.format("%Y-%m-%d %H:%M:%S")
         );
         let input = line.repeat(MAX_LINES + 100);
-        assert_eq!(
-            public_events_from_bytes(input.as_bytes(), "older", now).len(),
-            MAX_EVENTS
-        );
+        let events = public_events_from_bytes(input.as_bytes(), "older", now);
+        assert_eq!(bounded_public_events(vec![events]).len(), MAX_EVENTS);
     }
 
     /// When the window holds more events than the bundle keeps, the newest events survive in
@@ -1241,16 +1234,17 @@ mod tests {
             ));
         }
         let events = public_events_from_bytes(input.as_bytes(), "older", now);
+        let events = bounded_public_events(vec![events]);
         assert_eq!(events.len(), MAX_EVENTS);
         assert_eq!(events.first().unwrap().age_minutes, 499);
         assert_eq!(events.last().unwrap().age_minutes, 0);
     }
 
-    /// Across rotated files the limit keeps the newest events of each file, so the boundary
-    /// file contributes the events directly before the rotation, not its oldest lines, and the
-    /// combined timeline stays chronological.
+    /// Across rotated files an overflow of info events drops the oldest events overall: the older
+    /// file keeps only the events directly before the rotation, and the combined timeline stays
+    /// chronological.
     #[test]
-    fn newest_public_events_keeps_the_newest_across_file_boundaries() {
+    fn bounded_public_events_keeps_the_newest_across_file_boundaries() {
         fn event(age_minutes: u64) -> PublicEvent {
             PublicEvent {
                 age_minutes,
@@ -1265,7 +1259,7 @@ mod tests {
         let older: Vec<PublicEvent> = (0..1000u64).map(|index| event(10_000 - index)).collect();
         let newest: Vec<PublicEvent> = (0..100u64).map(|index| event(500 - index)).collect();
 
-        let events = newest_public_events(vec![newest, older]);
+        let events = bounded_public_events(vec![newest, older]);
 
         assert_eq!(events.len(), MAX_EVENTS);
         // The newest 400 events of the old file (index 600..999) plus the whole newest file.
@@ -1276,6 +1270,96 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].age_minutes >= pair[1].age_minutes),
             "the combined timeline must be chronological"
+        );
+    }
+
+    /// The oldest errors and warnings survive a window full of newer info events: important
+    /// events are never pushed out of the bundle by recorder or hotkey progress.
+    #[test]
+    fn bounded_public_events_keeps_old_errors_and_warnings_over_newer_info() {
+        fn event(age_minutes: u64, severity: &'static str) -> PublicEvent {
+            PublicEvent {
+                age_minutes,
+                severity,
+                category: "system",
+                event_kind: "log_event",
+                error_code: None,
+            }
+        }
+
+        // Old file, oldest first: the four important events are the oldest events overall,
+        // followed by info progress; the newest file holds 600 info events.
+        let mut old_file = vec![
+            event(2000, "error"),
+            event(1999, "error"),
+            event(1998, "error"),
+            event(1997, "warning"),
+        ];
+        for age in (1500..1997).rev() {
+            old_file.push(event(age, "info"));
+        }
+        let newest_file: Vec<PublicEvent> =
+            (0..600u64).rev().map(|age| event(age, "info")).collect();
+
+        let events = bounded_public_events(vec![newest_file, old_file]);
+
+        assert_eq!(events.len(), MAX_EVENTS);
+        let important: Vec<&PublicEvent> = events
+            .iter()
+            .filter(|event| event.severity != "info")
+            .collect();
+        assert_eq!(important.len(), 4);
+        assert_eq!(important[0].severity, "error");
+        assert_eq!(important[0].age_minutes, 2000);
+        assert_eq!(important[3].severity, "warning");
+        assert_eq!(important[3].age_minutes, 1997);
+        assert!(
+            events
+                .windows(2)
+                .all(|pair| pair[0].age_minutes >= pair[1].age_minutes),
+            "the combined timeline must be chronological"
+        );
+        assert!(!events.iter().any(|event| event.age_minutes == 1996));
+        assert!(!events.iter().any(|event| event.age_minutes == 599));
+    }
+
+    /// When every info event is gone and the window is still too large, the oldest of the
+    /// remaining errors and warnings are dropped, so the newest important events survive. The
+    /// info events are the newest here, so a plain oldest-first trim would keep them.
+    #[test]
+    fn bounded_public_events_drops_all_info_before_the_oldest_important_events() {
+        fn event(age_minutes: u64, severity: &'static str) -> PublicEvent {
+            PublicEvent {
+                age_minutes,
+                severity,
+                category: "system",
+                event_kind: "log_event",
+                error_code: None,
+            }
+        }
+
+        let mut per_file = Vec::new();
+        for (index, age) in (101..=700u64).rev().enumerate() {
+            per_file.push(event(age, if index % 2 == 0 { "error" } else { "warning" }));
+        }
+        for age in (1..=100).rev() {
+            per_file.push(event(age, "info"));
+        }
+
+        let events = bounded_public_events(vec![per_file]);
+
+        assert_eq!(events.len(), MAX_EVENTS);
+        assert!(
+            events.iter().all(|event| event.severity != "info"),
+            "all info events must be dropped before any important event"
+        );
+        assert_eq!(events.first().unwrap().age_minutes, 600);
+        assert_eq!(events.last().unwrap().age_minutes, 101);
+        assert!(
+            events
+                .windows(2)
+                .all(|pair| pair[0].age_minutes >= pair[1].age_minutes),
+            "the surviving timeline must be chronological"
         );
     }
 

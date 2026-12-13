@@ -40,7 +40,8 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - When live recognition for computer subtitles fails during the session, or fails to start with a specific provider error, the subtitles window now shows a clear, translated explanation, such as a rejected API key, an unreachable provider or a timeout, instead of the provider's raw technical message or a generic "not ready" message.
 
 #### Desktop Client
-- The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, a long log keeps its most recent events, and events from the recording hotkey, connections, updates, WebDAV sync, local recognition and history are no longer left out.
+- The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, a long log keeps its most recent events without routine events pushing out older errors and warnings, and events from the recording hotkey, connections, updates, WebDAV sync, local recognition and history are no longer left out.
+- In server mode, the speech recognition test now reports a server that does not answer in time as a timeout in every interface language, and a WebSocket connection that fails as an unreachable server, instead of "Connection failed."
 
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.

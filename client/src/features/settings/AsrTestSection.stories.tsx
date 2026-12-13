@@ -151,3 +151,102 @@ export const ServerQuotaFailure: Story = {
     })
   },
 }
+
+/** Fails the connection before the server answers, as an unreachable server does. */
+class ServerErrorWebSocket {
+  binaryType = ''
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: (() => void) | null = null
+  onclose: (() => void) | null = null
+
+  constructor(_url: string) {
+    queueMicrotask(() => {
+      this.onerror?.()
+    })
+  }
+
+  send(): void {}
+  close(): void {}
+}
+
+export const ServerUnreachable: Story = {
+  args: { workMode: 'server', speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      commands: {
+        get_test_audio_b64: () => testAudioBase64,
+      },
+    },
+  },
+  beforeEach: async () => {
+    originalWebSocket = globalThis.WebSocket
+    setGlobalWebSocket(ServerErrorWebSocket)
+    await setBackendBaseUrl('https://storybook.invalid')
+  },
+  afterEach: async () => {
+    setGlobalWebSocket(originalWebSocket)
+    await resetBackendBaseUrl()
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
+    await waitFor(() => {
+      expect(canvas.getByText(t('asrTest.failed', { message: t('err.server.unreachable') })))
+        .toBeInTheDocument()
+    })
+  },
+}
+
+/** Rejects with the Worker's `timeout` code, as the server does when its provider times out. */
+class ServerTimeoutErrorWebSocket {
+  binaryType = ''
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: (() => void) | null = null
+  onclose: (() => void) | null = null
+
+  constructor(_url: string) {
+    queueMicrotask(() => {
+      this.onopen?.()
+      this.onmessage?.({
+        data: JSON.stringify({
+          type: 'error',
+          code: 'timeout',
+          message: 'Recognition timed out. Please try again.',
+        }),
+      })
+    })
+  }
+
+  send(): void {}
+  close(): void {}
+}
+
+export const ServerTimeout: Story = {
+  args: { workMode: 'server', speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      commands: {
+        get_test_audio_b64: () => testAudioBase64,
+      },
+    },
+  },
+  beforeEach: async () => {
+    originalWebSocket = globalThis.WebSocket
+    setGlobalWebSocket(ServerTimeoutErrorWebSocket)
+    await setBackendBaseUrl('https://storybook.invalid')
+  },
+  afterEach: async () => {
+    setGlobalWebSocket(originalWebSocket)
+    await resetBackendBaseUrl()
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
+    await waitFor(() => {
+      expect(canvas.getByText(t('asrTest.failed', { message: t('err.server.timeout') })))
+        .toBeInTheDocument()
+    })
+  },
+}

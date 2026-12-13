@@ -14,7 +14,7 @@ import { REASONING_EFFORT_OPTIONS } from '@/services/settings/aiProviderCatalog'
 
 export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'retry' | 'none'
 
-/** Error codes produced only by text classification here; they never arrive in the envelope. */
+/** Error codes produced only by the client-side classification here; they never arrive in the envelope. */
 export const CLASSIFIED_ERROR_CODES = [
   'server_timeout',
   'server_unreachable',
@@ -88,8 +88,9 @@ function encodeErrorProtocol(code: EnvelopeErrorCode, detail: string): string {
 
 /**
  * Tag a SayIt server error with its stable client code when the table has one.
- * Every other error, including one without a string code, keeps its plain text for the
- * legacy text classifiers.
+ * Every other error, including one without a string code, keeps its plain text. The recorder
+ * passes it to `describeProviderError`, which may still classify that text; `describeServerError`
+ * treats it as a failed connection.
  */
 export function tagServerError(code: unknown, message: string): string {
   const tagged = TAGGED_SERVER_ERRORS.find((entry) => entry.serverCode === code)
@@ -201,6 +202,24 @@ function isTimeout(text: string): boolean {
 }
 
 /**
+ * A server-address failure raised by the frontend itself, tagged with its kind so
+ * `describeServerError` does not have to guess from the message text. The message stays the
+ * original text and becomes the friendly error's detail.
+ */
+export class ServerRequestError extends Error {
+  readonly kind: 'timeout' | 'unreachable' | 'http'
+  /** HTTP status for `kind: 'http'`; undefined otherwise. */
+  readonly status?: number
+
+  constructor(kind: 'timeout' | 'unreachable' | 'http', message: string, status?: number) {
+    super(message)
+    this.name = 'ServerRequestError'
+    this.kind = kind
+    this.status = status
+  }
+}
+
+/**
  * Server-address errors (health checks, WebSocket connections).
  * `hasCustomUrl` controls whether the caller may offer a reset action: restoring the
  * build's default address, or clearing the saved one when the build has no default.
@@ -211,9 +230,16 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
   const taggedServerFailure = describeTaggedServerError(stableCode, text)
   if (taggedServerFailure) return taggedServerFailure
 
-  const status = extractHttpStatus(text)
+  if (!(error instanceof ServerRequestError)) {
+    return {
+      code: 'connect_failed',
+      message: t('err.connectFailed'),
+      detail: text,
+      action: hasCustomUrl ? 'reset_url' : 'retry',
+    }
+  }
 
-  if (isTimeout(text)) {
+  if (error.kind === 'timeout') {
     return {
       code: 'server_timeout',
       message: t('err.server.timeout'),
@@ -221,7 +247,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: 'retry',
     }
   }
-  if (isNetworkFailure(text)) {
+  if (error.kind === 'unreachable') {
     return {
       code: 'server_unreachable',
       message: t('err.server.unreachable'),
@@ -229,15 +255,15 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: hasCustomUrl ? 'reset_url' : 'retry',
     }
   }
-  if (status === 401 || status === 403) {
+  if (error.status === 401 || error.status === 403) {
     return {
       code: 'server_forbidden',
-      message: t('err.server.forbidden', { status: String(status) }),
+      message: t('err.server.forbidden', { status: String(error.status) }),
       detail: text,
       action: 'retry',
     }
   }
-  if (status === 404) {
+  if (error.status === 404) {
     return {
       code: 'server_not_sayit',
       message: t('err.server.notSayIt'),
@@ -245,10 +271,10 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
       action: hasCustomUrl ? 'reset_url' : 'retry',
     }
   }
-  if (status && status >= 500) {
+  if (error.status !== undefined && error.status >= 500) {
     return {
       code: 'server_internal',
-      message: t('err.server.internal', { status: String(status) }),
+      message: t('err.server.internal', { status: String(error.status) }),
       detail: text,
       action: 'retry',
     }
