@@ -184,6 +184,61 @@ pub(crate) mod test_support {
         }
     }
 
+    /// Answers one request with a 307 redirect to a second loopback origin, so tests can
+    /// assert that a client never forwards credentials or a body to the redirect target.
+    /// The first handle returns the request the source received; the second returns the
+    /// request the destination received, or `None` when the redirect was not followed.
+    pub fn spawn_redirect_fixture() -> (
+        String,
+        std::thread::JoinHandle<Vec<u8>>,
+        std::thread::JoinHandle<Option<Vec<u8>>>,
+    ) {
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let destination_address = destination.local_addr().unwrap();
+        let destination_thread = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            loop {
+                match destination.accept() {
+                    Ok((mut stream, _)) => {
+                        let request = read_request(&mut stream).unwrap();
+                        stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .unwrap();
+                        return Some(request);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("redirect receiver failed: {}", error),
+                }
+            }
+        });
+
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let source_address = source.local_addr().unwrap();
+        let source_thread = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            let request = read_request(&mut stream).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                destination_address
+            )
+            .unwrap();
+            request
+        });
+
+        (
+            format!("http://{}/provider", source_address),
+            source_thread,
+            destination_thread,
+        )
+    }
+
     pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut request = Vec::new();
@@ -223,18 +278,18 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use std::net::TcpListener;
-    use std::time::{Duration, Instant};
 
     #[tokio::test]
     async fn no_redirect_client_does_not_forward_credentials_or_audio_on_redirect() {
-        let (url, source, destination) = spawn_redirect_fixture();
+        let (url, source, destination) = test_support::spawn_redirect_fixture();
         let client = shared_no_redirect().unwrap();
         let request = client
             .post(url)
             .header("x-goog-api-key", "gemini-key-marker")
             .header("Authorization", "Bearer openrouter-key-marker")
+            .header("api-key", "mimo-key-marker")
+            .header("X-Api-App-Key", "doubao-app-key-marker")
+            .header("X-Api-Access-Key", "doubao-access-key-marker")
             .json(&serde_json::json!({
                 "input_audio": { "data": "private-audio-marker", "format": "wav" }
             }))
@@ -254,58 +309,10 @@ mod tests {
         let source_request = String::from_utf8_lossy(&source_request);
         assert!(source_request.contains("gemini-key-marker"));
         assert!(source_request.contains("openrouter-key-marker"));
+        assert!(source_request.contains("mimo-key-marker"));
+        assert!(source_request.contains("doubao-app-key-marker"));
+        assert!(source_request.contains("doubao-access-key-marker"));
         assert!(source_request.contains("private-audio-marker"));
         assert!(source_request.contains(USER_AGENT));
-    }
-
-    fn spawn_redirect_fixture() -> (
-        String,
-        std::thread::JoinHandle<Vec<u8>>,
-        std::thread::JoinHandle<Option<Vec<u8>>>,
-    ) {
-        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
-        destination.set_nonblocking(true).unwrap();
-        let destination_address = destination.local_addr().unwrap();
-        let destination_thread = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_millis(500);
-            loop {
-                match destination.accept() {
-                    Ok((mut stream, _)) => {
-                        let request = super::test_support::read_request(&mut stream).unwrap();
-                        stream
-                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                            .unwrap();
-                        return Some(request);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        if Instant::now() >= deadline {
-                            return None;
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("redirect receiver failed: {}", error),
-                }
-            }
-        });
-
-        let source = TcpListener::bind("127.0.0.1:0").unwrap();
-        let source_address = source.local_addr().unwrap();
-        let source_thread = std::thread::spawn(move || {
-            let (mut stream, _) = source.accept().unwrap();
-            let request = super::test_support::read_request(&mut stream).unwrap();
-            write!(
-                stream,
-                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                destination_address
-            )
-            .unwrap();
-            request
-        });
-
-        (
-            format!("http://{}/provider", source_address),
-            source_thread,
-            destination_thread,
-        )
     }
 }
