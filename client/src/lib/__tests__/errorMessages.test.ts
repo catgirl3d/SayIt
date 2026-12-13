@@ -7,6 +7,7 @@ import {
   describeProviderError,
   describeServerError,
   hasErrorCode,
+  ServerRequestError,
   TAGGED_SERVER_ERRORS,
   tagServerError,
 } from '../errorMessages'
@@ -29,7 +30,7 @@ describe('error code sources', () => {
 
   it('treats a classified-only code in the envelope like an unknown code', () => {
     expect(describeServerError('sayit_error:server_timeout:boom', false).code).toBe('connect_failed')
-    expect(describeServerError('sayit_error:server_timeout:Request timed out', false).code).toBe('server_timeout')
+    expect(describeServerError('sayit_error:server_timeout:Request timed out', false).code).toBe('connect_failed')
     expect(describeProviderError('sayit_error:provider_reasoning_effort_invalid:boom').code).toBe('connect_failed')
   })
 })
@@ -71,8 +72,8 @@ describe('describeServerError', () => {
     },
   )
 
-  it('把 Failed to fetch 翻译成可行动的提示，并建议恢复默认地址', () => {
-    const result = describeServerError(new TypeError('Failed to fetch'), true)
+  it('turns an unreachable server into an actionable hint and suggests restoring the default address', () => {
+    const result = describeServerError(new ServerRequestError('unreachable', 'Failed to fetch'), true)
     expect(result.message).not.toContain('Failed to fetch')
     expect(result.message).toContain("Couldn't reach that address")
     expect(result.detail).toBe('Failed to fetch')
@@ -80,26 +81,53 @@ describe('describeServerError', () => {
     expect(result.code).toBe('server_unreachable')
   })
 
-  it('地址本来就是默认值时不提议恢复默认', () => {
-    expect(describeServerError(new TypeError('Failed to fetch'), false).action).toBe('retry')
+  it('does not suggest restoring the default when the address is already the default', () => {
+    expect(describeServerError(new ServerRequestError('unreachable', 'Failed to fetch'), false).action).toBe('retry')
   })
 
-  it('401/403 说清是权限问题而不是网络问题', () => {
-    const result = describeServerError(new Error('HTTP 403'), true)
+  it('reports 401/403 as a permission problem rather than a network problem', () => {
+    const result = describeServerError(new ServerRequestError('http', 'HTTP 403', 403), true)
     expect(result.message).toContain('refused')
     expect(result.message).toContain('403')
   })
 
-  it('404 指出这里要填服务根地址', () => {
-    expect(describeServerError(new Error('HTTP 404'), true).message).toContain('service root')
+  it('points to the service root on 404', () => {
+    expect(describeServerError(new ServerRequestError('http', 'HTTP 404', 404), true).message).toContain('service root')
   })
 
-  it('5xx 把责任指向服务端', () => {
-    expect(describeServerError(new Error('HTTP 502'), true).message).toContain('server')
+  it('blames the server on 5xx', () => {
+    expect(describeServerError(new ServerRequestError('http', 'HTTP 502', 502), true).message).toContain('server')
   })
 
-  it('超时单独成一类', () => {
-    expect(describeServerError(new Error('超时'), true).message).toContain('too long')
+  it('reports a timeout as its own category', () => {
+    expect(describeServerError(new ServerRequestError('timeout', '超时'), true).message).toContain('too long')
+  })
+
+  it('classifies an untagged failure as connect_failed instead of reading its text', () => {
+    expect(describeServerError(new Error('timed out'), false).code).toBe('connect_failed')
+    expect(describeServerError(new TypeError('Failed to fetch'), true).code).toBe('connect_failed')
+    expect(describeServerError(new Error('HTTP 403'), true).code).toBe('connect_failed')
+  })
+
+  it('classifies a translated timeout message by kind', () => {
+    const result = describeServerError(new ServerRequestError('timeout', 'час очікування вичерпано'), true)
+    expect(result.code).toBe('server_timeout')
+    expect(result.detail).toBe('час очікування вичерпано')
+  })
+
+  it('classifies a WebSocket failure as an unreachable server', () => {
+    const result = describeServerError(
+      new ServerRequestError('unreachable', 'WebSocket connection failed'),
+      true,
+    )
+    expect(result.code).toBe('server_unreachable')
+    expect(result.action).toBe('reset_url')
+  })
+
+  it('falls back to connect_failed for an HTTP status without its own category', () => {
+    const result = describeServerError(new ServerRequestError('http', 'HTTP 418', 418), false)
+    expect(result.code).toBe('connect_failed')
+    expect(result.detail).toBe('HTTP 418')
   })
 
   it('认不出来的错误也不把原文当主文案', () => {

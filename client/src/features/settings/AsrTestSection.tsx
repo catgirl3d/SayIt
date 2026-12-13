@@ -11,7 +11,7 @@ import { getEngineDraftDirty, subscribeEngineDraft } from '@/stores/engineDraft'
 import { resolveAsrDisplayModel, resolveQwenOmniModel } from '@/lib/asrModels'
 import { findAsrProvider } from '@/services/settings/asrProviderCatalog'
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
-import { describeProviderError, describeServerError, tagServerError } from '@/lib/errorMessages'
+import { describeProviderError, describeServerError, ServerRequestError, tagServerError } from '@/lib/errorMessages'
 import type { WorkMode } from '@/services/transcription'
 import { useT } from '@/i18n/useT'
 import { type SpeechInputLanguage } from '@/services/speechInputLanguage'
@@ -128,7 +128,7 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
         const r = await new Promise<{ text: string; asrMs: number }>((resolve, reject) => {
           const timeout = setTimeout(() => {
             try { sock.close() } catch { /* Ignore cleanup failures after timeout. */ }
-            reject(new Error(t('asrTest.timeout')))
+            reject(new ServerRequestError('timeout', t('asrTest.timeout')))
           }, 30000)
           const sock = new WebSocket(wsUrl)
           sock.binaryType = 'arraybuffer'
@@ -151,12 +151,19 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
                 sock.close()
               } else if (msg.type === 'error') {
                 clearTimeout(timeout)
-                reject(new Error(tagServerError(msg.code, msg.message || t('asrTest.serverError'))))
+                const message = msg.message || t('asrTest.serverError')
+                // The server reports a provider timeout with its own `timeout` code.
+                reject(msg.code === 'timeout'
+                  ? new ServerRequestError('timeout', message)
+                  : new Error(tagServerError(msg.code, message)))
                 sock.close()
               }
             } catch { /* Ignore malformed WebSocket messages and keep waiting. */ }
           }
-          sock.onerror = () => { clearTimeout(timeout); reject(new Error(t('asrTest.wsFailed'))) }
+          sock.onerror = () => {
+            clearTimeout(timeout)
+            reject(new ServerRequestError('unreachable', t('asrTest.wsFailed')))
+          }
         })
 
         setResult({ text: r.text, asrMs: r.asrMs, mode: 'server', model: '', audioDurationSec })

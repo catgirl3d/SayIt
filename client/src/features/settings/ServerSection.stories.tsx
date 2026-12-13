@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import { t } from '@/i18n'
 import { initRuntimeConfig, resetBackendBaseUrl, setBackendBaseUrl } from '@/services/runtimeConfig'
 import { getTauriJournal } from '@/storybook/tauriMock'
 import ServerSection from './ServerSection'
@@ -13,6 +14,34 @@ function makeHealthProbe() {
 
 const healthProbe = makeHealthProbe()
 const legacyHealthProbe = makeHealthProbe()
+const unreachableHealthProbe = fn((_request: Request): Response => {
+  throw new TypeError('Failed to fetch')
+})
+
+/** Fails the connection in the error phase, which cancels the handshake timeout without scheduling a reconnect. */
+class FailingWebSocket {
+  binaryType = ''
+  readyState = 0
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: ((event: { type: string }) => void) | null = null
+  onclose: (() => void) | null = null
+
+  constructor(_url: string) {
+    queueMicrotask(() => {
+      this.onerror?.({ type: 'error' })
+    })
+  }
+
+  send(): void {}
+  close(): void {}
+}
+
+function setGlobalWebSocket(value: unknown): void {
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value })
+}
+
+let originalWebSocket: typeof WebSocket | undefined
 
 const meta = {
   title: 'settings/ServerSection',
@@ -119,5 +148,38 @@ export const NoBuiltinDefaultSaved: Story = {
     await waitFor(() => expect(input).toHaveValue(''))
     await expect(await canvas.findByText('Address cleared. Server mode needs an address to work.')).toBeVisible()
     await expect(healthProbe).not.toHaveBeenCalled()
+  },
+}
+
+/** The address is saved, but the health probe cannot reach it. */
+export const HealthProbeUnreachable: Story = {
+  args: { speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      settings: {
+        backendBaseUrl: 'https://server.example',
+      },
+    },
+    network: {
+      'https://server.example/healthz': unreachableHealthProbe,
+    },
+  },
+  beforeEach: async () => {
+    originalWebSocket = globalThis.WebSocket
+    setGlobalWebSocket(FailingWebSocket)
+    await initRuntimeConfig()
+  },
+  afterEach: async () => {
+    setGlobalWebSocket(originalWebSocket)
+    await resetBackendBaseUrl()
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByRole('button', { name: 'Save and test' }))
+    await waitFor(() => {
+      expect(canvas.getByText(
+        t('server.savedButUnreachable', { message: t('err.server.unreachable') }),
+      )).toBeVisible()
+    })
   },
 }
