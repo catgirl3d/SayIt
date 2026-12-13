@@ -287,6 +287,15 @@ fn event_error_code(data: &serde_json::Value) -> &str {
         .unwrap_or("")
 }
 
+/// The stable code and the provider's message of a
+/// `conversation.item.input_audio_transcription.failed` event.
+fn segment_failure(data: &serde_json::Value) -> (ErrorCode, String) {
+    (
+        dashscope::error_code(event_error_code(data)),
+        event_error_message(data),
+    )
+}
+
 /// One append event carries at most one second of 16 kHz mono 16-bit PCM; at another sample rate
 /// the same size is a fixed byte cap. The frame size does not change the upload pacing (measured on
 /// Omni); it only changes how many events are sent.
@@ -474,6 +483,18 @@ async fn oneshot_exchange(
                             ),
                         ));
                     }
+                    if data.get("type").and_then(|t| t.as_str())
+                        == Some("conversation.item.input_audio_transcription.failed")
+                    {
+                        let (code, message) = segment_failure(&data);
+                        let _ = ws.close(None).await;
+                        return Err(diag::fail_code(
+                            "qwen/realtime",
+                            "segment_failed",
+                            code,
+                            format!("Recognition segment failed: {}", message),
+                        ));
+                    }
                 }
                 Ok(tungstenite::Message::Close(close_frame)) => {
                     let code = close_frame
@@ -567,6 +588,17 @@ async fn oneshot_exchange(
                                 .unwrap_or("")
                                 .trim()
                                 .to_string());
+                        }
+                        // Turn detection is off here, so the commit produces one item: a failed
+                        // segment means the recording was not recognized.
+                        "conversation.item.input_audio_transcription.failed" => {
+                            let (code, message) = segment_failure(&data);
+                            return Err(diag::fail_code(
+                                "qwen/realtime",
+                                "segment_failed",
+                                code,
+                                format!("Recognition segment failed: {}", message),
+                            ));
                         }
                         "error" => {
                             return Err(diag::fail_code(
@@ -793,15 +825,16 @@ async fn run_realtime_reader(
         let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
         match event_type {
-            // Qwen 实时中间结果：text 为当前句到目前为止的识别文本，stash 为不稳定的预测尾巴。
-            // 这是 qwen3-asr-flash-realtime 实际使用的增量事件（非 OpenAI 风格的 .delta）。
+            // Qwen realtime interim result: `text` is the current sentence so far and `stash` is
+            // the unstable prediction tail. This is the incremental event that
+            // qwen3-asr-flash-realtime actually uses (not an OpenAI-style `.delta`).
             "conversation.item.input_audio_transcription.text" => {
                 let cur = data.get("text").and_then(|t| t.as_str()).unwrap_or("");
                 let stash = data.get("stash").and_then(|t| t.as_str()).unwrap_or("");
                 if !cur.is_empty() || !stash.is_empty() {
                     let display = {
                         let mut s = state.lock().await;
-                        // text 是"当前句"的全量文本（非增量），直接覆盖 partial
+                        // `text` is the full current sentence (not a delta), so it replaces `partial`.
                         s.partial = format!("{}{}", cur, stash);
                         s.display()
                     };
@@ -817,7 +850,7 @@ async fn run_realtime_reader(
                     );
                 }
             }
-            // 兼容 OpenAI 风格的增量事件（部分快照/模型可能使用）
+            // OpenAI-style incremental events (some snapshots or models may use them).
             "conversation.item.input_audio_transcription.delta" => {
                 if let Some(delta) = data.get("delta").and_then(|t| t.as_str()) {
                     if !delta.is_empty() {
@@ -833,7 +866,7 @@ async fn run_realtime_reader(
                     }
                 }
             }
-            // 分句确定：并入 committed，清空 partial，并上抛
+            // A completed sentence: append it to `committed`, clear `partial`, and emit.
             "conversation.item.input_audio_transcription.completed" => {
                 if let Some(transcript) = data.get("transcript").and_then(|t| t.as_str()) {
                     if !transcript.is_empty() {
@@ -851,6 +884,22 @@ async fn run_realtime_reader(
                             serde_json::json!({ "text": display, "provider": "qwen" }),
                         );
                     }
+                }
+            }
+            // Log every failed segment, record the first one, and keep reading: session.finished is
+            // still the end of the protocol, and finish reports the recorded failure once. The log
+            // is a plain line, not a FAILED line, or the support bundle would count the same
+            // failure twice.
+            "conversation.item.input_audio_transcription.failed" => {
+                let (code, message) = segment_failure(&data);
+                diag::log(
+                    "qwen/realtime",
+                    "segment_failed",
+                    &format!("code={} {}", code.as_str(), diag::truncate(&message, 200)),
+                );
+                let mut s = state.lock().await;
+                if s.error.is_none() {
+                    s.error = Some((code, message));
                 }
             }
             "session.finished" => {
@@ -1115,6 +1164,17 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
                             session_finished = true;
                             break;
                         }
+                        "conversation.item.input_audio_transcription.failed" => {
+                            let (code, message) = segment_failure(&data);
+                            let _ = ws.close(None).await;
+                            *session = None;
+                            return Err(diag::fail_code(
+                                "qwen/realtime",
+                                "segment_failed",
+                                code,
+                                format!("Recognition segment failed: {}", message),
+                            ));
+                        }
                         "error" => {
                             let err_msg = data
                                 .get("error")
@@ -1197,7 +1257,7 @@ pub async fn qwen_stream_close() -> Result<(), String> {
 mod tests {
     use super::{
         EventEmitter, MODEL, build_oneshot_session_update, build_session_update, event_error_code,
-        finish_stream, open_stream, transcribe,
+        finish_stream, oneshot_exchange, open_stream, transcribe,
     };
     use crate::error_protocol::ErrorCode;
     use crate::providers::dashscope;
@@ -1392,6 +1452,15 @@ mod tests {
         })
     }
 
+    fn failed_event(code: &str, message: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "conversation.item.input_audio_transcription.failed",
+            "item_id": "item-1",
+            "content_index": 0,
+            "error": { "code": code, "message": message, "param": null }
+        })
+    }
+
     enum RealtimeTerminal {
         Hold,
         Close,
@@ -1460,6 +1529,61 @@ mod tests {
                             return;
                         }
                     },
+                    _ => {}
+                }
+            }
+        });
+        format!("ws://{}/api-ws/v1/realtime", address)
+    }
+
+    /// Loopback one-shot fixture: answers session.update with session.updated and sends
+    /// `on_update` events, then answers input_audio_buffer.commit with `on_commit` events. Sends
+    /// after the first failure event are best-effort because the client closes as soon as it
+    /// reads the failed segment.
+    async fn spawn_oneshot_fixture(
+        on_update: Vec<serde_json::Value>,
+        on_commit: Vec<serde_json::Value>,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(message) = ws.next().await {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                let text = match message {
+                    tungstenite::Message::Text(text) => text,
+                    tungstenite::Message::Close(_) => break,
+                    _ => continue,
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                match value.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "session.update" => {
+                        ws.send(tungstenite::Message::Text(
+                            serde_json::json!({ "type": "session.updated" })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        for event in &on_update {
+                            let _ = ws
+                                .send(tungstenite::Message::Text(event.to_string().into()))
+                                .await;
+                        }
+                    }
+                    "input_audio_buffer.commit" => {
+                        for event in &on_commit {
+                            let _ = ws
+                                .send(tungstenite::Message::Text(event.to_string().into()))
+                                .await;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1603,6 +1727,173 @@ mod tests {
         assert_eq!(
             decode_error_code(&error),
             Some("provider_no_model".to_string())
+        );
+    }
+
+    fn oneshot_pcm() -> Vec<u8> {
+        vec![0u8; 6_400]
+    }
+
+    /// The failed segment arrives before the commit. The upload loop catches it when it is
+    /// already buffered at a drain, otherwise the result loop does; either way it is an error.
+    #[tokio::test]
+    async fn oneshot_transcription_fails_on_a_failed_segment_sent_before_the_commit() {
+        let url = spawn_oneshot_fixture(
+            vec![failed_event("InvalidParameter", "bad segment")],
+            vec![
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+        )
+        .await;
+        let pcm = oneshot_pcm();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            oneshot_exchange(&url, &pcm, 16_000, &test_config(), &[], 0.2),
+        )
+        .await
+        .expect("the fixture must answer the upload and the commit");
+
+        let error = result.expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn oneshot_transcription_fails_on_a_failed_segment() {
+        let url = spawn_oneshot_fixture(
+            Vec::new(),
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+        )
+        .await;
+        let pcm = oneshot_pcm();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            oneshot_exchange(&url, &pcm, 16_000, &test_config(), &[], 0.2),
+        )
+        .await
+        .expect("the fixture must answer the upload and the commit");
+
+        let error = result.expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_with_the_segment_code_after_a_failed_segment() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        let (emitter, mut rx) = partial_emitter();
+        open_test_session(&url, true, emitter).await.unwrap();
+        // The completed segment proves the reader kept going after the failed one.
+        let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the completed segment must be emitted")
+            .expect("the emitter channel must stay open");
+        assert_eq!(event, "asr-partial");
+        assert_eq!(payload["text"], "hello");
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_keeps_the_first_segment_failure() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "first failure"),
+                failed_event("Arrearage", "second failure"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        let (emitter, mut rx) = partial_emitter();
+        open_test_session(&url, true, emitter).await.unwrap();
+        let (_, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the completed segment must be emitted")
+            .expect("the emitter channel must stay open");
+        assert_eq!(payload["text"], "hello");
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_finish_fails_when_only_the_segment_failure_arrives() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        open_test_session(&url, true, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return an empty success");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn normal_mode_finish_fails_on_a_failed_segment() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_realtime_fixture(
+            vec![
+                failed_event("InvalidParameter", "bad segment"),
+                completed_event("hello"),
+                serde_json::json!({ "type": "session.finished" }),
+            ],
+            RealtimeTerminal::Hold,
+        )
+        .await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed segment must not return completed text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_bad_request".to_string())
         );
     }
 }
