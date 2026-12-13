@@ -8,14 +8,16 @@
 //    accumulated final text.
 //  - One-shot path (`transcribe`): record first, then send the audio in one session.
 
+use super::ws_bounds::FinishWrite;
 use super::{
     asr_deepgram_live::EventEmitter,
     dashscope, diag,
     types::{AsrProviderConfig, AsrResult, TestResult},
+    ws_bounds::{self, WsBounds},
 };
 use crate::error_protocol::ErrorCode;
+use futures_util::StreamExt;
 use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -151,8 +153,9 @@ fn realtime_url(workspace: &str) -> String {
     }
 }
 
-/// Open the WebSocket and authenticate with the Bearer key.
-async fn open_socket(url: &str, api_key: &str) -> Result<WsStream, String> {
+/// Open the WebSocket and authenticate with the Bearer key. A connect timeout means the host
+/// never answered, so it is reported as unreachable and a later retry may help.
+async fn open_socket(url: &str, api_key: &str, bounds: &WsBounds) -> Result<WsStream, String> {
     let mut request = url.into_client_request().map_err(|e| {
         diag::fail_code(
             "qwen/realtime",
@@ -177,16 +180,26 @@ async fn open_socket(url: &str, api_key: &str) -> Result<WsStream, String> {
         HeaderValue::from_static(concat!("SayIt/", env!("CARGO_PKG_VERSION"))),
     );
 
-    let (ws, response) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| {
-            diag::fail_websocket(
-                "qwen/realtime",
-                "connect",
-                &e,
-                format!("WebSocket connection failed: {}", e),
-            )
-        })?;
+    let connected = ws_bounds::with_limit(
+        bounds.connect,
+        "qwen/realtime",
+        "connect_timeout",
+        ErrorCode::ProviderUnreachable,
+        format!(
+            "Qwen realtime WebSocket connection timed out after {}ms",
+            bounds.connect.as_millis()
+        ),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await?;
+    let (ws, response) = connected.map_err(|e| {
+        diag::fail_websocket(
+            "qwen/realtime",
+            "connect",
+            &e,
+            format!("WebSocket connection failed: {}", e),
+        )
+    })?;
     crate::logging::write_log_line(&format!(
         "[RUST] [qwen_stream] connected status={} model={}",
         response.status(),
@@ -196,78 +209,109 @@ async fn open_socket(url: &str, api_key: &str) -> Result<WsStream, String> {
 }
 
 /// Send `session.update` and wait for `session.updated`, which means the configuration was
-/// accepted and the model is usable.
+/// accepted and the model is usable. The write and the wait are each bounded: a server that
+/// accepts the connection and then goes silent must not leave the command pending.
 ///
 /// If the quota is exhausted or access is denied, the server closes the connection right after
 /// `session.created` and gives the reason. The loop then never sees `session.updated` and returns
 /// an error; the streaming caller falls back to one-shot recognition.
-async fn configure_session(ws: &mut WsStream, update: serde_json::Value) -> Result<(), String> {
-    ws.send(tungstenite::Message::Text(
-        serde_json::to_string(&update).unwrap().into(),
-    ))
+async fn configure_session(
+    ws: &mut WsStream,
+    update: serde_json::Value,
+    bounds: &WsBounds,
+) -> Result<(), String> {
+    match ws_bounds::send_bounded(
+        ws,
+        tungstenite::Message::Text(serde_json::to_string(&update).unwrap().into()),
+        bounds.write,
+    )
     .await
-    .map_err(|e| {
-        diag::fail_code(
-            "qwen/realtime",
-            "send_session_update",
-            diag::websocket_code(&e),
-            format!("Failed to send session.update: {}", e),
-        )
-    })?;
-
-    while let Some(msg) = ws.next().await {
-        let msg = msg.map_err(|e| {
-            diag::fail_code(
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::TimedOut) => {
+            return Err(diag::fail_code(
                 "qwen/realtime",
-                "recv_ack",
+                "send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending session.update".to_string(),
+            ));
+        }
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
+                "qwen/realtime",
+                "send_session_update",
                 diag::websocket_code(&e),
-                format!("Failed to receive acknowledgement: {}", e),
-            )
-        })?;
-        match msg {
-            tungstenite::Message::Text(text) => {
-                if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
-                    let event_type = data.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                    if event_type == "session.updated" {
-                        crate::logging::write_log_line("[RUST] [qwen_stream] session updated");
-                        return Ok(());
-                    }
-                    if event_type == "error" {
-                        return Err(diag::fail_code(
-                            "qwen/realtime",
-                            "server_error",
-                            dashscope::error_code(event_error_code(&data)),
-                            format!("Server error: {}", event_error_message(&data)),
-                        ));
-                    }
-                }
-            }
-            tungstenite::Message::Close(frame) => {
-                let code = frame
-                    .as_ref()
-                    .map(dashscope::close_code)
-                    .unwrap_or(ErrorCode::ConnectFailed);
-                let reason = dashscope::close_frame_reason(frame);
-                crate::logging::write_log_line(&format!(
-                    "[RUST] [qwen_stream] closed before ready: {}",
-                    reason
-                ));
-                return Err(diag::fail_code(
-                    "qwen/realtime",
-                    "closed_before_ready",
-                    code,
-                    format!("Server closed the session: {}", reason),
-                ));
-            }
-            _ => {}
+                format!("Failed to send session.update: {}", e),
+            ));
         }
     }
-    Err(diag::fail_code(
+
+    ws_bounds::with_limit(
+        bounds.first_reply,
         "qwen/realtime",
-        "closed_before_ready",
-        ErrorCode::ConnectFailed,
-        "WebSocket closed before the session became ready".to_string(),
-    ))
+        "session_updated_timeout",
+        ErrorCode::ProviderTimeout,
+        "Timed out waiting for session.updated".to_string(),
+        async {
+            while let Some(msg) = ws.next().await {
+                let msg = msg.map_err(|e| {
+                    diag::fail_code(
+                        "qwen/realtime",
+                        "recv_ack",
+                        diag::websocket_code(&e),
+                        format!("Failed to receive acknowledgement: {}", e),
+                    )
+                })?;
+                match msg {
+                    tungstenite::Message::Text(text) => {
+                        if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
+                            let event_type =
+                                data.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                            if event_type == "session.updated" {
+                                crate::logging::write_log_line(
+                                    "[RUST] [qwen_stream] session updated",
+                                );
+                                return Ok(());
+                            }
+                            if event_type == "error" {
+                                return Err(diag::fail_code(
+                                    "qwen/realtime",
+                                    "server_error",
+                                    dashscope::error_code(event_error_code(&data)),
+                                    format!("Server error: {}", event_error_message(&data)),
+                                ));
+                            }
+                        }
+                    }
+                    tungstenite::Message::Close(frame) => {
+                        let code = frame
+                            .as_ref()
+                            .map(dashscope::close_code)
+                            .unwrap_or(ErrorCode::ConnectFailed);
+                        let reason = dashscope::close_frame_reason(frame);
+                        crate::logging::write_log_line(&format!(
+                            "[RUST] [qwen_stream] closed before ready: {}",
+                            reason
+                        ));
+                        return Err(diag::fail_code(
+                            "qwen/realtime",
+                            "closed_before_ready",
+                            code,
+                            format!("Server closed the session: {}", reason),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Err(diag::fail_code(
+                "qwen/realtime",
+                "closed_before_ready",
+                ErrorCode::ConnectFailed,
+                "WebSocket closed before the session became ready".to_string(),
+            ))
+        },
+    )
+    .await?
 }
 
 /// The message of a server `error` event, or a placeholder when the server sent none.
@@ -361,7 +405,16 @@ pub async fn transcribe(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let url = realtime_url(workspace);
-    let exchange = oneshot_exchange(&url, &pcm, sample_rate, config, hotwords, audio_sec);
+    let bounds = WsBounds::PRODUCTION;
+    let exchange = oneshot_exchange(
+        &url,
+        &pcm,
+        sample_rate,
+        config,
+        hotwords,
+        audio_sec,
+        &bounds,
+    );
     let text = match request_timeout {
         Some(limit) => tokio::time::timeout(limit, exchange).await.map_err(|_| {
             diag::fail_code(
@@ -391,7 +444,8 @@ pub async fn transcribe(
 
 /// One connection for `transcribe`: connect and configure under the connect budget, upload the
 /// audio while reading events, commit once, and collect the transcript. `url` is the prepared
-/// realtime endpoint; tests pass a loopback fixture URL.
+/// realtime endpoint; tests pass a loopback fixture URL. The outer `TEST_TIMEOUT` stays; each
+/// stage below it also has its own limit, so a silent server cannot hold the command open.
 async fn oneshot_exchange(
     url: &str,
     pcm: &[u8],
@@ -399,6 +453,7 @@ async fn oneshot_exchange(
     config: &AsrProviderConfig,
     hotwords: &[String],
     audio_sec: f64,
+    bounds: &WsBounds,
 ) -> Result<String, String> {
     use base64::Engine;
     use futures_util::FutureExt;
@@ -406,10 +461,11 @@ async fn oneshot_exchange(
     let language = config.extra.get("language").and_then(|v| v.as_str());
 
     let mut ws = tokio::time::timeout(super::connection::TEST_TIMEOUT, async {
-        let mut ws = open_socket(url, &config.api_key).await?;
+        let mut ws = open_socket(url, &config.api_key, bounds).await?;
         configure_session(
             &mut ws,
             build_oneshot_session_update(language, Some(hotwords), sample_rate),
+            bounds,
         )
         .await?;
         Ok::<WsStream, String>(ws)
@@ -418,9 +474,9 @@ async fn oneshot_exchange(
     .map_err(|_| {
         diag::fail_code(
             "qwen/realtime",
-            "connect_timeout",
+            "open_timeout",
             ErrorCode::ProviderTimeout,
-            "Timed out connecting to Qwen realtime".to_string(),
+            "Timed out opening the Qwen realtime session".to_string(),
         )
     })??;
 
@@ -445,10 +501,29 @@ async fn oneshot_exchange(
                 tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
             }
         }
-        ws.send(tungstenite::Message::Text(frame.into()))
-            .await
-            .map_err(|e| {
-                diag::fail_code(
+        match ws_bounds::send_bounded(
+            &mut ws,
+            tungstenite::Message::Text(frame.into()),
+            bounds.write,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(ws_bounds::WriteError::TimedOut) => {
+                return Err(diag::fail_code(
+                    "qwen/realtime",
+                    "send_timeout",
+                    ErrorCode::ProviderTimeout,
+                    format!(
+                        "Timed out sending audio chunk {}/{} (wire_bytes={})",
+                        idx + 1,
+                        total_chunks,
+                        wire_sent
+                    ),
+                ));
+            }
+            Err(ws_bounds::WriteError::Failed(e)) => {
+                return Err(diag::fail_code(
                     "qwen/realtime",
                     "send_audio",
                     diag::websocket_code(&e),
@@ -459,8 +534,9 @@ async fn oneshot_exchange(
                         wire_sent,
                         e
                     ),
-                )
-            })?;
+                ));
+            }
+        }
         wire_sent += frame_len;
 
         while let Some(message) = ws.next().now_or_never().flatten() {
@@ -470,7 +546,7 @@ async fn oneshot_exchange(
                         continue;
                     };
                     if data.get("type").and_then(|t| t.as_str()) == Some("error") {
-                        let _ = ws.close(None).await;
+                        ws_bounds::close_ws(&mut ws, "qwen/realtime", bounds.close).await;
                         return Err(diag::fail_code(
                             "qwen/realtime",
                             "server_error_while_sending",
@@ -487,7 +563,7 @@ async fn oneshot_exchange(
                         == Some("conversation.item.input_audio_transcription.failed")
                     {
                         let (code, message) = segment_failure(&data);
-                        let _ = ws.close(None).await;
+                        ws_bounds::close_ws(&mut ws, "qwen/realtime", bounds.close).await;
                         return Err(diag::fail_code(
                             "qwen/realtime",
                             "segment_failed",
@@ -545,20 +621,35 @@ async fn oneshot_exchange(
         ),
     );
 
-    ws.send(tungstenite::Message::Text(
-        serde_json::json!({ "type": "input_audio_buffer.commit" })
-            .to_string()
-            .into(),
-    ))
+    match ws_bounds::send_bounded(
+        &mut ws,
+        tungstenite::Message::Text(
+            serde_json::json!({ "type": "input_audio_buffer.commit" })
+                .to_string()
+                .into(),
+        ),
+        bounds.write,
+    )
     .await
-    .map_err(|e| {
-        diag::fail_code(
-            "qwen/realtime",
-            "send_commit",
-            diag::websocket_code(&e),
-            format!("Failed to commit audio: {}", e),
-        )
-    })?;
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::TimedOut) => {
+            return Err(diag::fail_code(
+                "qwen/realtime",
+                "send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out committing the audio".to_string(),
+            ));
+        }
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
+                "qwen/realtime",
+                "send_commit",
+                diag::websocket_code(&e),
+                format!("Failed to commit audio: {}", e),
+            ));
+        }
+    }
 
     // The audio duration used in the budget is capped at 600 seconds, so the collection budget is
     // at most 320 seconds (20 + 300). An 89-second recording returned its full text about 1.5
@@ -649,14 +740,17 @@ async fn oneshot_exchange(
     })??;
 
     // The result is already in hand, so a failure while closing does not change this recognition.
-    let _ = ws
-        .send(tungstenite::Message::Text(
+    let _ = ws_bounds::send_bounded(
+        &mut ws,
+        tungstenite::Message::Text(
             serde_json::json!({ "event_id": "finish", "type": "session.finish" })
                 .to_string()
                 .into(),
-        ))
-        .await;
-    let _ = ws.close(None).await;
+        ),
+        bounds.write,
+    )
+    .await;
+    ws_bounds::close_ws(&mut ws, "qwen/realtime", bounds.close).await;
     Ok(text)
 }
 
@@ -679,24 +773,26 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let language = config.extra.get("language").and_then(|v| v.as_str());
+    let bounds = WsBounds::PRODUCTION;
     let start = Instant::now();
     let result = tokio::time::timeout(super::connection::TEST_TIMEOUT, async {
-        let mut ws = open_socket(&realtime_url(workspace), &config.api_key).await?;
+        let mut ws = open_socket(&realtime_url(workspace), &config.api_key, &bounds).await?;
         configure_session(
             &mut ws,
             build_oneshot_session_update(language, None, 16_000),
+            &bounds,
         )
         .await?;
-        let _ = ws.close(None).await;
+        ws_bounds::close_ws(&mut ws, "qwen/realtime", bounds.close).await;
         Ok::<(), String>(())
     })
     .await
     .unwrap_or_else(|_| {
         Err(diag::fail_code(
             "qwen/realtime",
-            "connect_timeout",
+            "open_timeout",
             ErrorCode::ProviderTimeout,
-            "Timed out connecting to Qwen realtime".to_string(),
+            "Timed out opening the Qwen realtime session".to_string(),
         ))
     });
     let elapsed_ms = start.elapsed().as_millis() as u64;
@@ -737,6 +833,7 @@ pub async fn qwen_stream_open(
         realtime.unwrap_or(false),
         language,
         emitter,
+        &WsBounds::PRODUCTION,
     )
     .await
 }
@@ -748,23 +845,24 @@ async fn open_stream(
     realtime: bool,
     language: Option<String>,
     emitter: EventEmitter,
+    bounds: &WsBounds,
 ) -> Result<(), String> {
     // Close any session left over from a previous run
-    cleanup_realtime().await;
+    cleanup_realtime(bounds).await;
     {
         let mut session = SESSION.lock().await;
         if let Some(mut ws) = session.take() {
-            let _ = ws.close(None).await;
+            ws_bounds::close_ws(&mut ws, "qwen/realtime", bounds.close).await;
         }
     }
 
-    let mut ws = open_socket(url, &config.api_key).await?;
+    let mut ws = open_socket(url, &config.api_key, bounds).await?;
     crate::logging::write_log_line(&format!("[RUST] [qwen_stream] realtime={}", realtime));
 
     // Send the session.update configuration.
     // The live stream contract uses 16 kHz audio.
     let session_update = build_session_update(language.as_deref(), hotwords.as_deref(), 16_000);
-    configure_session(&mut ws, session_update).await?;
+    configure_session(&mut ws, session_update, bounds).await?;
 
     if realtime {
         let (sink, stream) = ws.split();
@@ -947,10 +1045,14 @@ async fn run_realtime_reader(
     ));
 }
 
-async fn cleanup_realtime() {
+async fn cleanup_realtime(bounds: &WsBounds) {
     RT_ACTIVE.store(false, Ordering::SeqCst);
-    if let Some(mut sink) = RT_SINK.lock().await.take() {
-        let _ = sink.close().await;
+    // Take the send half out of the lock before closing it, so the closing handshake does not
+    // block a concurrent send. The close itself is bounded and only logged on a timeout: the
+    // recognition outcome is already decided by now.
+    let half = RT_SINK.lock().await.take();
+    if let Some(mut sink) = half {
+        ws_bounds::close_split(&mut sink, "qwen/realtime", bounds.close).await;
     }
     // Take the handle first so the RT_READER lock is not held while the reader winds down.
     let reader = RT_READER.lock().await.take();
@@ -964,6 +1066,11 @@ async fn cleanup_realtime() {
 }
 
 /// Sends audio data.
+///
+/// A write that times out ends the session: the send half is dropped without a closing
+/// handshake, the reader is aborted and the session is marked inactive, so the next send and
+/// finish fail at once with "Session is not open" instead of waiting again. Other write
+/// failures keep the previous behavior.
 #[tauri::command]
 pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
     let event = serde_json::json!({
@@ -984,17 +1091,37 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
                 "Session is not open".to_string(),
             )
         })?;
-        s.send(tungstenite::Message::Text(payload.into()))
-            .await
-            .map_err(|e| {
-                diag::fail_code(
+        match ws_bounds::send_bounded(
+            s,
+            tungstenite::Message::Text(payload.into()),
+            WsBounds::PRODUCTION.write,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(ws_bounds::WriteError::Failed(e)) => {
+                return Err(diag::fail_code(
                     "qwen/realtime",
                     "send_audio",
                     diag::websocket_code(&e),
                     format!("Failed to send audio: {}", e),
-                )
-            })?;
-        return Ok(());
+                ));
+            }
+            Err(ws_bounds::WriteError::TimedOut) => {
+                // `s` is not used after the send, so the option can be taken now.
+                drop(sink.take());
+                if let Some(handle) = RT_READER.lock().await.take() {
+                    handle.abort();
+                }
+                RT_ACTIVE.store(false, Ordering::SeqCst);
+                return Err(diag::fail_code(
+                    "qwen/realtime",
+                    "send_timeout",
+                    ErrorCode::ProviderTimeout,
+                    "Timed out sending audio; the streaming session was closed".to_string(),
+                ));
+            }
+        }
     }
 
     let mut session = SESSION.lock().await;
@@ -1006,67 +1133,136 @@ pub async fn qwen_stream_send(pcm_b64: String) -> Result<(), String> {
             "Session is not open".to_string(),
         )
     })?;
-    ws.send(tungstenite::Message::Text(payload.into()))
-        .await
-        .map_err(|e| {
-            diag::fail_code(
+    match ws_bounds::send_bounded(
+        ws,
+        tungstenite::Message::Text(payload.into()),
+        WsBounds::PRODUCTION.write,
+    )
+    .await
+    {
+        Ok(()) => Ok(()),
+        Err(ws_bounds::WriteError::Failed(e)) => Err(diag::fail_code(
+            "qwen/realtime",
+            "send_audio",
+            diag::websocket_code(&e),
+            format!("Failed to send audio: {}", e),
+        )),
+        Err(ws_bounds::WriteError::TimedOut) => {
+            // Drop the whole socket without a closing handshake so later calls fail at once.
+            *session = None;
+            Err(diag::fail_code(
                 "qwen/realtime",
-                "send_audio",
-                diag::websocket_code(&e),
-                format!("Failed to send audio: {}", e),
-            )
-        })?;
-
-    Ok(())
+                "send_timeout",
+                ErrorCode::ProviderTimeout,
+                "Timed out sending audio; the streaming session was closed".to_string(),
+            ))
+        }
+    }
 }
 
 /// Ends the session and waits for the final result.
 #[tauri::command]
 pub async fn qwen_stream_finish() -> Result<String, String> {
-    finish_stream(Duration::from_secs(15)).await
+    finish_stream(Duration::from_secs(15), &WsBounds::PRODUCTION).await
+}
+
+fn finish_send_timeout(finish_timeout: Duration) -> String {
+    diag::fail_code(
+        "qwen/realtime",
+        "finish_send_timeout",
+        ErrorCode::ProviderTimeout,
+        format!(
+            "Timed out sending the finish event within {}ms",
+            finish_timeout.as_millis()
+        ),
+    )
+}
+
+fn finish_wait_timeout(finish_timeout: Duration) -> String {
+    diag::fail_code(
+        "qwen/realtime",
+        "finish_timeout",
+        ErrorCode::ProviderTimeout,
+        format!(
+            "Timed out waiting for the recognition result within {}ms",
+            finish_timeout.as_millis()
+        ),
+    )
 }
 
 /// Waits for the final result. `finish_timeout` keeps the test seam short without waiting the
 /// production 15 seconds.
-async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
+///
+/// The whole command runs under one deadline from its start: taking the send lock, sending
+/// `session.finish` and waiting for the result all share it. The send itself is limited to the
+/// smaller of the write limit and the remaining time, and its timeout returns at once. Cleanup
+/// closes the socket under its own close limit, so the worst case is the finish deadline plus
+/// one close limit.
+async fn finish_stream(finish_timeout: Duration, bounds: &WsBounds) -> Result<String, String> {
     let finish_event = serde_json::json!({
         "event_id": "finish",
         "type": "session.finish"
     });
     let finish_payload = serde_json::to_string(&finish_event).unwrap();
+    let deadline = Instant::now() + finish_timeout;
 
     // Realtime mode: send finish through the sender and wait for the background reader to wrap up.
     if RT_ACTIVE.load(Ordering::SeqCst) {
-        {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            cleanup_realtime(bounds).await;
+            return Err(finish_send_timeout(finish_timeout));
+        }
+        let write_limit = bounds.write.min(remaining);
+        let outcome = tokio::time::timeout(remaining, async {
             let mut sink = RT_SINK.lock().await;
-            let s = sink.as_mut().ok_or_else(|| {
-                diag::reject(
+            let Some(s) = sink.as_mut() else {
+                return FinishWrite::NotOpen;
+            };
+            match ws_bounds::send_bounded(
+                s,
+                tungstenite::Message::Text(finish_payload.into()),
+                write_limit,
+            )
+            .await
+            {
+                Ok(()) => FinishWrite::Sent,
+                Err(ws_bounds::WriteError::TimedOut) => FinishWrite::TimedOut,
+                Err(ws_bounds::WriteError::Failed(error)) => FinishWrite::Failed(error),
+            }
+        })
+        .await;
+        match outcome {
+            Ok(FinishWrite::Sent) => {}
+            Ok(FinishWrite::NotOpen) => {
+                return Err(diag::reject(
                     "qwen/realtime",
                     "finish_without_session",
                     ErrorCode::ConnectFailed,
                     "Session is not open".to_string(),
-                )
-            })?;
-            s.send(tungstenite::Message::Text(finish_payload.into()))
-                .await
-                .map_err(|e| {
-                    diag::fail_code(
-                        "qwen/realtime",
-                        "send_finish",
-                        diag::websocket_code(&e),
-                        format!("Failed to send finish event: {}", e),
-                    )
-                })?;
+                ));
+            }
+            Ok(FinishWrite::Failed(e)) => {
+                return Err(diag::fail_code(
+                    "qwen/realtime",
+                    "send_finish",
+                    diag::websocket_code(&e),
+                    format!("Failed to send finish event: {}", e),
+                ));
+            }
+            Ok(FinishWrite::TimedOut) | Err(_) => {
+                cleanup_realtime(bounds).await;
+                return Err(finish_send_timeout(finish_timeout));
+            }
         }
 
-        let deadline = Instant::now() + finish_timeout;
         loop {
             {
                 let st = RT_STATE.lock().await;
                 if st.finished {
                     if let Some((code, err)) = st.error.clone() {
                         drop(st);
-                        cleanup_realtime().await;
+                        cleanup_realtime(bounds).await;
                         return Err(diag::fail_code(
                             "qwen/realtime",
                             "recognition_error",
@@ -1078,14 +1274,14 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
                     // completed yet, so the last sentence is not lost.
                     let text = st.display();
                     drop(st);
-                    cleanup_realtime().await;
+                    cleanup_realtime(bounds).await;
                     return Ok(text);
                 }
                 if Instant::now() >= deadline {
                     let error = st.error.clone();
                     let partial_chars = st.display().chars().count();
                     drop(st);
-                    cleanup_realtime().await;
+                    cleanup_realtime(bounds).await;
                     // A failure the reader already recorded (a failed segment or a dropped
                     // connection) keeps its code; otherwise the finish itself timed out.
                     let (code, reason) = error.unwrap_or((
@@ -1104,8 +1300,16 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
         }
     }
 
-    // Normal mode: collect the result of the whole session synchronously.
-    let mut session = SESSION.lock().await;
+    // Normal mode: collect the result of the whole session synchronously. The lock, the finish
+    // send and the read loop share the same deadline as the realtime branch.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(finish_send_timeout(finish_timeout));
+    }
+    let mut session = match tokio::time::timeout(remaining, SESSION.lock()).await {
+        Ok(session) => session,
+        Err(_) => return Err(finish_send_timeout(finish_timeout)),
+    };
     let ws = session.as_mut().ok_or_else(|| {
         diag::reject(
             "qwen/realtime",
@@ -1115,16 +1319,30 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
         )
     })?;
 
-    ws.send(tungstenite::Message::Text(finish_payload.into()))
-        .await
-        .map_err(|e| {
-            diag::fail_code(
+    let write_limit = bounds
+        .write
+        .min(deadline.saturating_duration_since(Instant::now()));
+    match ws_bounds::send_bounded(
+        ws,
+        tungstenite::Message::Text(finish_payload.into()),
+        write_limit,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(ws_bounds::WriteError::TimedOut) => {
+            *session = None;
+            return Err(finish_send_timeout(finish_timeout));
+        }
+        Err(ws_bounds::WriteError::Failed(e)) => {
+            return Err(diag::fail_code(
                 "qwen/realtime",
                 "send_finish",
                 diag::websocket_code(&e),
                 format!("Failed to send finish event: {}", e),
-            )
-        })?;
+            ));
+        }
+    }
 
     let mut final_text = String::new();
     let mut completed_count = 0usize;
@@ -1132,7 +1350,22 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
     let mut close_code: Option<ErrorCode> = None;
     let mut close_reason = String::new();
 
-    while let Some(msg) = ws.next().await {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            ws_bounds::close_ws(ws, "qwen/realtime", bounds.close).await;
+            *session = None;
+            return Err(finish_wait_timeout(finish_timeout));
+        }
+        let msg = match tokio::time::timeout(remaining, ws.next()).await {
+            Ok(Some(msg)) => msg,
+            Ok(None) => break,
+            Err(_) => {
+                ws_bounds::close_ws(ws, "qwen/realtime", bounds.close).await;
+                *session = None;
+                return Err(finish_wait_timeout(finish_timeout));
+            }
+        };
         let msg = msg.map_err(|e| {
             diag::fail_code(
                 "qwen/realtime",
@@ -1166,7 +1399,7 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
                         }
                         "conversation.item.input_audio_transcription.failed" => {
                             let (code, message) = segment_failure(&data);
-                            let _ = ws.close(None).await;
+                            ws_bounds::close_ws(ws, "qwen/realtime", bounds.close).await;
                             *session = None;
                             return Err(diag::fail_code(
                                 "qwen/realtime",
@@ -1182,7 +1415,7 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
                                 .and_then(|m| m.as_str())
                                 .unwrap_or("Unknown error");
                             let code = dashscope::error_code(event_error_code(&data));
-                            let _ = ws.close(None).await;
+                            ws_bounds::close_ws(ws, "qwen/realtime", bounds.close).await;
                             *session = None;
                             return Err(diag::fail_code(
                                 "qwen/realtime",
@@ -1211,7 +1444,7 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
         }
     }
 
-    let _ = ws.close(None).await;
+    ws_bounds::close_ws(ws, "qwen/realtime", bounds.close).await;
     *session = None;
 
     if !session_finished {
@@ -1242,13 +1475,14 @@ async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
 /// Close the session
 #[tauri::command]
 pub async fn qwen_stream_close() -> Result<(), String> {
+    let bounds = WsBounds::PRODUCTION;
     if RT_ACTIVE.load(Ordering::SeqCst) {
-        cleanup_realtime().await;
+        cleanup_realtime(&bounds).await;
         return Ok(());
     }
     let mut session = SESSION.lock().await;
     if let Some(mut ws) = session.take() {
-        let _ = ws.close(None).await;
+        ws_bounds::close_ws(&mut ws, "qwen/realtime", bounds.close).await;
     }
     Ok(())
 }
@@ -1256,8 +1490,8 @@ pub async fn qwen_stream_close() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EventEmitter, MODEL, build_oneshot_session_update, build_session_update, event_error_code,
-        finish_stream, oneshot_exchange, open_stream, transcribe,
+        EventEmitter, MODEL, WsBounds, build_oneshot_session_update, build_session_update,
+        event_error_code, finish_stream, oneshot_exchange, open_stream, transcribe,
     };
     use crate::error_protocol::ErrorCode;
     use crate::providers::dashscope;
@@ -1265,7 +1499,7 @@ mod tests {
     use base64::Engine;
     use futures_util::{SinkExt, StreamExt};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tokio_tungstenite::tungstenite;
 
     #[test]
@@ -1598,7 +1832,15 @@ mod tests {
     ) -> Result<(), String> {
         tokio::time::timeout(
             Duration::from_secs(5),
-            open_stream(url, test_config(), None, realtime, None, emitter),
+            open_stream(
+                url,
+                test_config(),
+                None,
+                realtime,
+                None,
+                emitter,
+                &WsBounds::PRODUCTION,
+            ),
         )
         .await
         .expect("the fixture must answer session.update")
@@ -1632,7 +1874,7 @@ mod tests {
         assert_eq!(event, "asr-partial");
         assert_eq!(payload["text"], "hello");
 
-        let error = finish_stream(Duration::from_millis(200))
+        let error = finish_stream(Duration::from_millis(200), &WsBounds::PRODUCTION)
             .await
             .expect_err("a finish timeout must not return partial text");
         assert_eq!(
@@ -1656,7 +1898,9 @@ mod tests {
             .await
             .unwrap();
 
-        let text = finish_stream(Duration::from_secs(2)).await.unwrap();
+        let text = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
+            .await
+            .unwrap();
         assert_eq!(text, "hello");
     }
 
@@ -1669,7 +1913,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a dropped connection must not return partial text");
         assert_eq!(
@@ -1686,7 +1930,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a close before session.finished must not return partial text");
         assert_eq!(
@@ -1703,7 +1947,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a close before session.finished must not return an empty success");
         assert_eq!(
@@ -1721,7 +1965,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a close before session.finished must not return completed text");
         assert_eq!(
@@ -1749,7 +1993,15 @@ mod tests {
         let pcm = oneshot_pcm();
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            oneshot_exchange(&url, &pcm, 16_000, &test_config(), &[], 0.2),
+            oneshot_exchange(
+                &url,
+                &pcm,
+                16_000,
+                &test_config(),
+                &[],
+                0.2,
+                &WsBounds::PRODUCTION,
+            ),
         )
         .await
         .expect("the fixture must answer the upload and the commit");
@@ -1775,7 +2027,15 @@ mod tests {
         let pcm = oneshot_pcm();
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            oneshot_exchange(&url, &pcm, 16_000, &test_config(), &[], 0.2),
+            oneshot_exchange(
+                &url,
+                &pcm,
+                16_000,
+                &test_config(),
+                &[],
+                0.2,
+                &WsBounds::PRODUCTION,
+            ),
         )
         .await
         .expect("the fixture must answer the upload and the commit");
@@ -1809,7 +2069,7 @@ mod tests {
         assert_eq!(event, "asr-partial");
         assert_eq!(payload["text"], "hello");
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a failed segment must not return completed text");
         assert_eq!(
@@ -1839,7 +2099,7 @@ mod tests {
             .expect("the emitter channel must stay open");
         assert_eq!(payload["text"], "hello");
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a failed segment must not return completed text");
         assert_eq!(
@@ -1863,7 +2123,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a failed segment must not return an empty success");
         assert_eq!(
@@ -1888,12 +2148,109 @@ mod tests {
             .await
             .unwrap();
 
-        let error = finish_stream(Duration::from_secs(2))
+        let error = finish_stream(Duration::from_secs(2), &WsBounds::PRODUCTION)
             .await
             .expect_err("a failed segment must not return completed text");
         assert_eq!(
             decode_error_code(&error),
             Some("provider_bad_request".to_string())
+        );
+    }
+
+    /// A TCP listener that accepts connections and never answers the WebSocket upgrade, so the
+    /// client waits for the handshake response.
+    async fn spawn_silent_upgrade_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        format!("ws://{}/api-ws/v1/realtime", address)
+    }
+
+    /// A server that answers the WebSocket upgrade and then never sends a frame.
+    async fn spawn_silent_realtime_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(ws);
+        });
+        format!("ws://{}/api-ws/v1/realtime", address)
+    }
+
+    /// The upgrade never completes: the connect limit must end the open with the unreachable
+    /// code, not wait forever. The old code had no limit and would hang.
+    #[tokio::test]
+    async fn open_reports_an_unreachable_provider_when_the_handshake_times_out() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_silent_upgrade_server().await;
+        let bounds = WsBounds::test_limits(150, 150, 100, 100);
+        let start = Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            open_stream(
+                &url,
+                test_config(),
+                None,
+                true,
+                None,
+                Arc::new(|_, _| {}),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the connect limit must fire")
+        .expect_err("a silent upgrade must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(550),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_unreachable".to_string())
+        );
+    }
+
+    /// The socket opens but `session.updated` never arrives: the first-reply limit must end the
+    /// open with a timeout. The old code waited without a limit.
+    #[tokio::test]
+    async fn open_reports_a_timeout_when_session_updated_never_arrives() {
+        let _guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let url = spawn_silent_realtime_server().await;
+        let bounds = WsBounds::test_limits(300, 150, 100, 100);
+        let start = Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            open_stream(
+                &url,
+                test_config(),
+                None,
+                true,
+                None,
+                Arc::new(|_, _| {}),
+                &bounds,
+            ),
+        )
+        .await
+        .expect("the first-reply limit must fire")
+        .expect_err("a missing session.updated must fail");
+
+        assert!(
+            start.elapsed() < Duration::from_millis(550),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_timeout".to_string())
         );
     }
 }
