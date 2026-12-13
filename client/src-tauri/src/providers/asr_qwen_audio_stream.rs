@@ -25,6 +25,7 @@
 //     in one batch and returned in 2.6 seconds. The buffered path therefore
 //     does not need sleeps to simulate real-time delivery.
 
+use super::asr_deepgram_live::EventEmitter;
 use super::pcm_stream;
 use super::types::{AsrProviderConfig, AsrResult, TestResult};
 use super::{dashscope, diag};
@@ -251,10 +252,12 @@ struct Task {
     task_id: String,
 }
 
-/// 建连 → 发 run-task → 等 task-started。拿到 Task 才算可以发音频。
+/// Connect, send run-task, and wait for task-started. Audio can be sent only after the returned
+/// Task exists.
 async fn start_task(
-    config: &AsrProviderConfig,
+    url: &str,
     workspace: &str,
+    config: &AsrProviderConfig,
     sample_rate: u32,
     hotwords: &[String],
 ) -> Result<Task, String> {
@@ -267,8 +270,7 @@ async fn start_task(
         ));
     }
 
-    let url = ws_url(workspace);
-    let mut request = url.as_str().into_client_request().map_err(|e| {
+    let mut request = url.into_client_request().map_err(|e| {
         diag::fail_code(
             SCOPE,
             "build_request",
@@ -439,14 +441,39 @@ where
     Ok(())
 }
 
-// ─────────────────────────── 一次性识别 ───────────────────────────
+// ─────────────────────────── one-shot recognition ───────────────────────────
 
-/// 录完再发：整段 PCM 推完 → finish-task → 收全文。
+/// Record first, then send: push the whole PCM, finish-task, and collect the full text.
 ///
 /// The settings-page recognition test and recording with live captions disabled
 /// use this route without a workspace ID. The generic-host fallback was live-
 /// probed with 3.0 only; 3.1 has not been live-tested.
 pub async fn transcribe(
+    audio_pcm_b64: &str,
+    sample_rate: u32,
+    config: &AsrProviderConfig,
+    hotwords: &[String],
+) -> Result<AsrResult, String> {
+    let workspace = config
+        .extra
+        .get("workspaceId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    transcribe_at(
+        &ws_url(workspace),
+        workspace,
+        audio_pcm_b64,
+        sample_rate,
+        config,
+        hotwords,
+    )
+    .await
+}
+
+/// `url` is the prepared inference endpoint; tests pass a loopback fixture URL.
+async fn transcribe_at(
+    url: &str,
+    workspace: &str,
     audio_pcm_b64: &str,
     sample_rate: u32,
     config: &AsrProviderConfig,
@@ -469,11 +496,6 @@ pub async fn transcribe(
         });
     }
 
-    let workspace = config
-        .extra
-        .get("workspaceId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
     let audio_sec = pcm.len() as f64 / (sample_rate.max(1) as f64 * 2.0);
     diag::log(
         SCOPE,
@@ -488,7 +510,8 @@ pub async fn transcribe(
     );
 
     let start = Instant::now();
-    let Task { mut ws, task_id } = start_task(config, workspace, sample_rate, hotwords).await?;
+    let Task { mut ws, task_id } =
+        start_task(url, workspace, config, sample_rate, hotwords).await?;
     send_frames(&mut ws, &pcm, "send_audio").await?;
     ws.send(tungstenite::Message::Text(
         serde_json::to_string(&finish_task_payload(&task_id))
@@ -545,9 +568,10 @@ pub async fn transcribe(
                     }
                 }
                 // The server closed the connection early: the protocol did not finish, so this
-                // must not be reported as a successful empty recognition. Otherwise the real
-                // cause (quota, permissions, a protocol error) would be shown as "no valid speech
-                // detected".
+                // must not be reported as a successful recognition, even when partial text has
+                // already arrived. Otherwise the real cause (quota, permissions, a protocol error)
+                // would be hidden behind a cut-off transcript, or behind "no valid speech
+                // detected" when no text has arrived.
                 tungstenite::Message::Close(frame) => {
                     let code = frame
                         .as_ref()
@@ -578,12 +602,15 @@ pub async fn transcribe(
     let text = transcript.display().trim().to_string();
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
-    if let Some(code) = early_close.filter(|_| text.is_empty()) {
+    if let Some(code) = early_close {
         return Err(diag::fail_code(
             SCOPE,
             "closed_before_finished",
             code,
-            "The server closed the connection before returning a result".to_string(),
+            format!(
+                "The server closed the connection before task-finished (partial_chars={})",
+                text.chars().count()
+            ),
         ));
     }
     if text.is_empty() {
@@ -602,16 +629,18 @@ pub async fn transcribe(
 
 pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let start = Instant::now();
-    // 只握手 + 开任务 + 立刻收尾：能开出任务就说明密钥、模型、地域都对得上。
-    // 不发音频（这个命令只回答"能不能连"，真实转写由设置页的识别测试负责）。
+    // Handshake, start a task, and finish it at once: if a task can be opened, the key, model,
+    // and region all match. No audio is sent (this command only answers "can it connect"; the
+    // settings-page recognition test covers real transcription).
     let result = async {
         let workspace = config
             .extra
             .get("workspaceId")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let url = ws_url(workspace);
         let Task { mut ws, task_id } =
-            start_task(config, workspace, pcm_stream::SAMPLE_RATE, &[]).await?;
+            start_task(&url, workspace, config, pcm_stream::SAMPLE_RATE, &[]).await?;
         let _ = ws
             .send(tungstenite::Message::Text(
                 serde_json::to_string(&finish_task_payload(&task_id))
@@ -636,7 +665,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     }
 }
 
-// ─────────────────────────── 流式会话 ───────────────────────────
+// ─────────────────────────── streaming session ───────────────────────────
 
 static SINK: once_cell::sync::Lazy<Arc<Mutex<Option<WsSink>>>> =
     once_cell::sync::Lazy::new(|| Arc::new(Mutex::new(None)));
@@ -648,11 +677,12 @@ static TASK_ID: once_cell::sync::Lazy<Arc<Mutex<String>>> =
     once_cell::sync::Lazy::new(|| Arc::new(Mutex::new(String::new())));
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// 打开流式会话。
+/// Open a streaming session.
 ///
-/// 与 asr_qwen_realtime 不同，这里**不分「实时 / 普通」两条代码路径**：无论要不要
-/// 上抛中间结果，都必须有后台 reader 一直读。这个协议在发音频期间每 ~100ms 就推一条
-/// result-generated，没人读就会把连接堵死；realtime 只决定要不要 emit。
+/// Unlike asr_qwen_realtime, this provider has no separate live / buffered code paths: whether or
+/// not interim results are emitted, a background reader must always drain the stream. The
+/// protocol pushes a result-generated event about every 100 ms while audio is sent, and an unread
+/// connection stalls; realtime only decides whether events are emitted.
 #[tauri::command]
 pub async fn qwen_audio_stream_open(
     app: AppHandle,
@@ -661,19 +691,40 @@ pub async fn qwen_audio_stream_open(
     realtime: Option<bool>,
     workspace_id: Option<String>,
 ) -> Result<(), String> {
-    let realtime = realtime.unwrap_or(false);
+    let emitter: EventEmitter = Arc::new(move |event, payload| {
+        let _ = app.emit(event, payload);
+    });
+    let workspace = workspace_id.unwrap_or_default();
+    let url = ws_url(&workspace);
+    open_stream(
+        &url,
+        &workspace,
+        config,
+        hotwords.unwrap_or_default(),
+        realtime.unwrap_or(false),
+        emitter,
+    )
+    .await
+}
+
+async fn open_stream(
+    url: &str,
+    workspace: &str,
+    config: AsrProviderConfig,
+    hotwords: Vec<String>,
+    realtime: bool,
+    emitter: EventEmitter,
+) -> Result<(), String> {
     cleanup().await;
 
-    let hotwords = hotwords.unwrap_or_default();
-    let workspace = workspace_id.unwrap_or_default();
     let Task { ws, task_id } =
-        start_task(&config, &workspace, pcm_stream::SAMPLE_RATE, &hotwords).await?;
+        start_task(url, workspace, &config, pcm_stream::SAMPLE_RATE, &hotwords).await?;
 
     let (sink, stream) = ws.split();
     *STATE.lock().await = Transcript::default();
     *TASK_ID.lock().await = task_id;
     *SINK.lock().await = Some(sink);
-    let handle = tokio::spawn(run_reader(stream, app, STATE.clone(), realtime));
+    let handle = tokio::spawn(run_reader(stream, emitter, STATE.clone(), realtime));
     *READER.lock().await = Some(handle);
     ACTIVE.store(true, Ordering::SeqCst);
     diag::log(SCOPE, "stream_open", &format!("realtime={}", realtime));
@@ -682,7 +733,7 @@ pub async fn qwen_audio_stream_open(
 
 async fn run_reader(
     mut stream: SplitStream<WsStream>,
-    app: AppHandle,
+    emitter: EventEmitter,
     state: Arc<Mutex<Transcript>>,
     realtime: bool,
 ) {
@@ -728,7 +779,7 @@ async fn run_reader(
                     if emitted == 1 {
                         diag::log(SCOPE, "first_partial", "");
                     }
-                    let _ = app.emit(
+                    emitter(
                         "asr-partial",
                         serde_json::json!({ "text": display, "provider": "qwen_audio_stream" }),
                     );
@@ -743,10 +794,10 @@ async fn run_reader(
     }
     let mut s = state.lock().await;
     s.finished = true;
-    // Record a disconnect before the protocol finished. Otherwise finish can only return an
-    // empty string, which is shown as "no valid speech detected" and sends the user to check
-    // the microphone, and the real cause (quota, authentication, network) is lost. See
-    // pitfall 15.
+    // Record a disconnect before the protocol finished. Without it, a cut-off stream would look
+    // like a successful result: truncated text, or an empty transcript shown as "no valid speech
+    // detected", which sends the user to check the microphone. The real cause (quota,
+    // authentication, network) would be lost. See pitfall 15.
     if !ended_cleanly && s.error.is_none() {
         s.error = Some((
             close_code.unwrap_or(ErrorCode::ConnectFailed),
@@ -771,8 +822,12 @@ async fn cleanup() {
     if let Some(mut sink) = SINK.lock().await.take() {
         let _ = sink.close().await;
     }
-    if let Some(handle) = READER.lock().await.take() {
+    // Take the handle first so the READER lock is not held while the reader winds down.
+    let reader = READER.lock().await.take();
+    if let Some(handle) = reader {
         handle.abort();
+        // Wait for the reader to stop so it cannot write into the state of the next session.
+        let _ = handle.await;
     }
     *STATE.lock().await = Transcript::default();
     TASK_ID.lock().await.clear();
@@ -811,6 +866,12 @@ pub async fn qwen_audio_stream_send(pcm_b64: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn qwen_audio_stream_finish() -> Result<String, String> {
+    finish_stream(Duration::from_secs(20)).await
+}
+
+/// Waits for task-finished and returns the final transcript. `finish_timeout` keeps the test seam
+/// short without waiting the production 20 seconds.
+async fn finish_stream(finish_timeout: Duration) -> Result<String, String> {
     if !ACTIVE.load(Ordering::SeqCst) {
         return Err(diag::reject(
             SCOPE,
@@ -830,8 +891,8 @@ pub async fn qwen_audio_stream_finish() -> Result<String, String> {
                 "Session is not open".to_string(),
             )
         })?;
-        // A failed send is not fatal: the server may already have finished the task, so keep
-        // reading the text accumulated so far.
+        // A failed send is not fatal: task-finished may already have arrived, so keep reading for
+        // the final verdict.
         if let Err(e) = s
             .send(tungstenite::Message::Text(
                 serde_json::to_string(&finish_task_payload(&task_id))
@@ -844,32 +905,47 @@ pub async fn qwen_audio_stream_finish() -> Result<String, String> {
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + finish_timeout;
     loop {
-        {
+        let outcome = {
             let st = STATE.lock().await;
             if st.finished {
-                let err = st.error.clone();
-                let text = st.display().trim().to_string();
-                let events = st.partial_events;
-                drop(st);
-                cleanup().await;
-                // If text was already recognized, return it even if the connection dropped
-                // while finishing: discarding it would make the user say everything again. The
-                // disconnect reason is still logged.
+                Some((
+                    st.error.clone(),
+                    st.display().trim().to_string(),
+                    st.partial_events,
+                    true,
+                ))
+            } else if Instant::now() >= deadline {
+                Some((
+                    st.error.clone(),
+                    st.display().trim().to_string(),
+                    st.partial_events,
+                    false,
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some((error, text, events, finished)) = outcome {
+            cleanup().await;
+            // A recorded failure is an error even when text was already recognized: keeping only
+            // that text would present a cut-off transcript as a complete dictation.
+            if let Some((code, err)) = error {
+                return Err(diag::fail_code(
+                    SCOPE,
+                    "task_failed",
+                    code,
+                    format!(
+                        "Recognition failed: {} (partial_chars={})",
+                        err,
+                        text.chars().count()
+                    ),
+                ));
+            }
+            if finished {
                 if !text.is_empty() {
-                    if let Some((_, err)) = &err {
-                        diag::log(SCOPE, "finished_with_error", err);
-                    }
                     return Ok(text);
-                }
-                if let Some((code, err)) = err {
-                    return Err(diag::fail_code(
-                        SCOPE,
-                        "task_failed",
-                        code,
-                        format!("Recognition failed: {}", err),
-                    ));
                 }
                 diag::empty_result(
                     SCOPE,
@@ -877,22 +953,18 @@ pub async fn qwen_audio_stream_finish() -> Result<String, String> {
                 );
                 return Ok(String::new());
             }
-        }
-        if Instant::now() >= deadline {
-            break;
+            return Err(diag::fail_code(
+                SCOPE,
+                "finish_timeout",
+                ErrorCode::ProviderTimeout,
+                format!(
+                    "Timed out waiting for a final result (partial_chars={})",
+                    text.chars().count()
+                ),
+            ));
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-
-    // 超时也把已拿到的文本交回去：丢掉它等于让用户白说一遍。
-    let text = STATE.lock().await.display().trim().to_string();
-    diag::log(
-        SCOPE,
-        "finish_timeout",
-        &format!("returning partial chars={}", text.chars().count()),
-    );
-    cleanup().await;
-    Ok(text)
 }
 
 #[tauri::command]
@@ -1063,5 +1135,238 @@ mod tests {
         ));
         assert!(!t.finished);
         assert_eq!(t.display(), "");
+    }
+
+    static AUDIO_TEST_LOCK: once_cell::sync::Lazy<std::sync::Mutex<()>> =
+        once_cell::sync::Lazy::new(|| std::sync::Mutex::new(()));
+
+    fn test_config() -> AsrProviderConfig {
+        AsrProviderConfig {
+            provider: "qwen_audio_stream".to_string(),
+            api_key: "test-key".to_string(),
+            app_id: String::new(),
+            extra: serde_json::json!({}),
+        }
+    }
+
+    enum AudioTerminal {
+        TaskFinished,
+        TaskFailed,
+        Close,
+        Hold,
+    }
+
+    /// Loopback Qwen Audio fixture: answers run-task with task-started and sends `texts`
+    /// immediately, so they precede the terminal event in stream order. On finish-task it sends
+    /// the terminal event the test needs.
+    async fn spawn_audio_fixture(
+        texts: &'static [&'static str],
+        terminal: AudioTerminal,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(message) = ws.next().await {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                let text = match message {
+                    tungstenite::Message::Text(text) => text,
+                    tungstenite::Message::Close(_) => break,
+                    _ => continue,
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                match value["header"]["action"].as_str().unwrap_or("") {
+                    "run-task" => {
+                        ws.send(tungstenite::Message::Text(
+                            serde_json::json!({ "header": { "event": "task-started" } })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        for text in texts {
+                            ws.send(tungstenite::Message::Text(
+                                result_event(text, true).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                    }
+                    "finish-task" => match terminal {
+                        AudioTerminal::TaskFinished => {
+                            ws.send(tungstenite::Message::Text(
+                                serde_json::json!({ "header": { "event": "task-finished" } })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                        AudioTerminal::TaskFailed => {
+                            ws.send(tungstenite::Message::Text(
+                                serde_json::json!({
+                                    "header": {
+                                        "event": "task-failed",
+                                        "error_code": "Arrearage",
+                                        "error_message": "account is overdue"
+                                    }
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                        AudioTerminal::Close => {
+                            ws.send(tungstenite::Message::Close(Some(
+                                tungstenite::protocol::CloseFrame {
+                                    code: 1007.into(),
+                                    reason: "Model not found".into(),
+                                },
+                            )))
+                            .await
+                            .unwrap();
+                            break;
+                        }
+                        AudioTerminal::Hold => {}
+                    },
+                    _ => {}
+                }
+            }
+        });
+        format!("ws://{}/api-ws/v1/inference", address)
+    }
+
+    async fn open_test_session(
+        url: &str,
+        realtime: bool,
+        emitter: EventEmitter,
+    ) -> Result<(), String> {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            open_stream(url, "", test_config(), Vec::new(), realtime, emitter),
+        )
+        .await
+        .expect("the fixture must answer task-started")
+    }
+
+    fn partial_emitter() -> (
+        EventEmitter,
+        tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        (emitter, rx)
+    }
+
+    fn decode_error_code(error: &str) -> Option<String> {
+        crate::error_protocol::decode(error).map(|(code, _)| code.to_string())
+    }
+
+    #[tokio::test]
+    async fn audio_stream_finish_fails_with_the_dashscope_code_after_a_task_failure() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_audio_fixture(&["hello"], AudioTerminal::TaskFailed).await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a failed task must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_insufficient_balance".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn audio_stream_finish_fails_when_the_server_closes_before_task_finished() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_audio_fixture(&["hello"], AudioTerminal::Close).await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let error = finish_stream(Duration::from_secs(2))
+            .await
+            .expect_err("a close before task-finished must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn audio_stream_finish_reports_a_timeout_instead_of_partial_text() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_audio_fixture(&["hello"], AudioTerminal::Hold).await;
+        let (emitter, mut rx) = partial_emitter();
+        open_test_session(&url, true, emitter).await.unwrap();
+        let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the partial must arrive before finish")
+            .expect("the emitter channel must stay open");
+        assert_eq!(event, "asr-partial");
+        assert_eq!(payload["text"], "hello");
+
+        let error = finish_stream(Duration::from_millis(200))
+            .await
+            .expect_err("a finish timeout must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_timeout".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn audio_stream_finish_returns_the_transcript_after_task_finished() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_audio_fixture(&["hello"], AudioTerminal::TaskFinished).await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let text = finish_stream(Duration::from_secs(2)).await.unwrap();
+        assert_eq!(text, "hello");
+    }
+
+    #[tokio::test]
+    async fn audio_stream_finish_returns_empty_text_after_an_empty_task_finished() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap();
+        let url = spawn_audio_fixture(&[], AudioTerminal::TaskFinished).await;
+        open_test_session(&url, false, Arc::new(|_, _| {}))
+            .await
+            .unwrap();
+
+        let text = finish_stream(Duration::from_secs(2)).await.unwrap();
+        assert_eq!(text, "");
+    }
+
+    #[tokio::test]
+    async fn audio_oneshot_fails_when_the_server_closes_before_task_finished() {
+        let url = spawn_audio_fixture(&["hello"], AudioTerminal::Close).await;
+        let pcm = vec![0u8; pcm_stream::FRAME_BYTES];
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pcm);
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            transcribe_at(&url, "", &b64, pcm_stream::SAMPLE_RATE, &test_config(), &[]),
+        )
+        .await
+        .expect("the fixture must complete the exchange");
+
+        let error = result.expect_err("a close before task-finished must not return partial text");
+        assert_eq!(
+            decode_error_code(&error),
+            Some("provider_no_model".to_string())
+        );
     }
 }

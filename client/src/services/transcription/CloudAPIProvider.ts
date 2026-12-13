@@ -1225,8 +1225,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
         // The streaming connection can die mid-recording: the server ends the session early, the connection is
         // reset, or the finish times out. The full recording is still in pcmBuffers, so the buffered upload below
         // runs once for it, the same request as "Transcribe again" in History. If that also fails, the error is
-        // reported as before. The buffered retry covers Doubao, Qwen realtime, and Gemini Live when their finish
-        // fails. Deepgram already falls back on a failed send, but a Deepgram finish failure is not retried.
+        // reported as before. The buffered retry covers Doubao, Qwen realtime, Qwen Audio streaming, and Gemini Live
+        // when their finish fails. Deepgram already falls back on a failed send, but a Deepgram finish failure is not
+        // retried.
         try {
           const text = await this.invokeNativeFinish(runId, entry.commands.finish)
           if (text === undefined || !this.isRunCurrent(runId)) return
