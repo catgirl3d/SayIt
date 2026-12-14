@@ -96,7 +96,7 @@ import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
-import { MAX_RECORDING_SEC, normalizeRecorderAiMinDurationSec } from '../types'
+import { MAX_RECORDING_SEC, normalizeAiMinDurationSec } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
@@ -133,7 +133,7 @@ function prepareRun(
       aiEnabled: Boolean(harness.settings.has('aiEnabled')
         ? harness.settings.get('aiEnabled')
         : getDefault('aiEnabled')),
-      aiMinDurationSec: normalizeRecorderAiMinDurationSec(harness.settings.has('aiMinDurationSec')
+      aiMinDurationSec: normalizeAiMinDurationSec(harness.settings.has('aiMinDurationSec')
         ? harness.settings.get('aiMinDurationSec')
         : getDefault('aiMinDurationSec')),
     }

@@ -50,7 +50,7 @@ import {
 } from '../personalization/store'
 import type { AppPromptRule, PromptResolution, UserStats } from '../personalization/types'
 import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
-import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, normalizeRecorderAiMinDurationSec } from './types'
+import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, normalizeAiMinDurationSec } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
   buildStatsAppId as _buildStatsAppId,
@@ -894,7 +894,7 @@ export class RecorderOrchestrator {
     this.cachedPresets = presets
     this.cachedActivePresetId = activePresetId
     this.cachedAiEnabled = Boolean(aiEnabled)
-    this.cachedAiMinDurationSec = normalizeRecorderAiMinDurationSec(aiMinDurationSec)
+    this.cachedAiMinDurationSec = normalizeAiMinDurationSec(aiMinDurationSec)
     this.cachedContextAwareWriting = Boolean(contextAwareWriting)
     this.cachedContextSelectionEditPrompt = normalizeContextSelectionEditPrompt(contextSelectionEditPrompt)
     this.cachedAppPromptRules = appPromptRules

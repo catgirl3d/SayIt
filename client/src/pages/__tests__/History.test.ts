@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { clearRuntimeEvents, getRuntimeEvents } from '@/services/debugLog'
 import { getDefault } from '@/services/defaults'
+import { PCM_BYTES_PER_SECOND } from '@/services/pcmFormat'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -685,6 +686,26 @@ describe('history cloud ASR reprocessing', () => {
     expect(result).toMatchObject({ llmText: 'cleaned transcript', aiStatus: 'applied' })
   })
 
+  it('runs cleanup for a 300 s recording when the stored minimum exceeds the recording limit', async () => {
+    mockCloudProfile()
+    mockSettings({
+      ...aiSettings('ollama', 'http://127.0.0.1:11434', '', 'qwen2.5:7b'),
+      'aiMinDurationSec': 500,
+    })
+    mocks.invoke.mockImplementation(async (command: string) => (
+      command === 'cloud_polish'
+        ? { text: 'cleaned transcript', elapsed_ms: 7 }
+        : { text: 'raw transcript', elapsed_ms: 18 }
+    ))
+
+    const result = await reprocessViaCloudApi(
+      new ArrayBuffer(PCM_BYTES_PER_SECOND * 300), [], true, undefined, 'en',
+    )
+
+    expect(mocks.invoke).toHaveBeenCalledWith('cloud_polish', expect.anything())
+    expect(result).toMatchObject({ llmText: 'cleaned transcript', aiStatus: 'applied' })
+  })
+
   it('keeps the raw transcript when cleanup exceeds the shared timeout', async () => {
     mockCloudProfile()
     mockSettings(aiSettings('openai_compat', 'https://a.example/v1', 'key-a', 'model-a'))
@@ -996,6 +1017,28 @@ describe('history server reprocessing', () => {
     })
     expect(result.aiProvider).toBeUndefined()
     expect(invokedCommands()).not.toContain('cloud_polish')
+  })
+
+  it('runs the managed cleanup for a 300 s recording when the stored minimum exceeds the recording limit', async () => {
+    mockSettings({ 'server.aiSource': 'managed', 'aiMinDurationSec': 500 })
+    setServerFinal({
+      asr_text: 'raw server transcript',
+      llm_text: 'cleaned server transcript',
+      asr_ms: 10,
+      llm_ms: 42,
+      duration_sec: 300,
+    })
+
+    const result = await reprocessViaServer(
+      new ArrayBuffer(PCM_BYTES_PER_SECOND * 300), [], true, 'Be concise', null, 'en',
+    )
+
+    expect(sentStartMessage()).toMatchObject({ disable_ai: false })
+    expect(result).toMatchObject({
+      llmText: 'cleaned server transcript',
+      aiSource: 'server',
+      aiStatus: 'applied',
+    })
   })
 
   describe('ai.outcome evidence', () => {

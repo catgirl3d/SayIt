@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_RECORDING_SEC, normalizeRecorderAiMinDurationSec } from '../types'
+import { MAX_RECORDING_SEC, normalizeAiMinDurationSec } from '../types'
 
-describe('normalizeRecorderAiMinDurationSec', () => {
+describe('normalizeAiMinDurationSec', () => {
   it.each([
     { name: 'NaN', value: NaN, expected: 0 },
     { name: 'undefined', value: undefined, expected: 0 },
@@ -13,6 +13,6 @@ describe('normalizeRecorderAiMinDurationSec', () => {
     { name: 'the recording limit', value: MAX_RECORDING_SEC, expected: MAX_RECORDING_SEC },
     { name: 'a threshold above the recording limit', value: MAX_RECORDING_SEC + 1, expected: MAX_RECORDING_SEC },
   ])('normalizes $name to $expected', ({ value, expected }) => {
-    expect(normalizeRecorderAiMinDurationSec(value)).toBe(expected)
+    expect(normalizeAiMinDurationSec(value)).toBe(expected)
   })
 })

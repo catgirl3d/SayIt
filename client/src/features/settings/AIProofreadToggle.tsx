@@ -11,7 +11,7 @@ import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { pttShortcutConflictsWithAccelerator } from '@/lib/shortcutKeys'
 import * as bridge from '@/services/bridge'
-import { MAX_RECORDING_SEC } from '@/services/recorder/types'
+import { MAX_RECORDING_SEC, normalizeAiMinDurationSec } from '@/services/recorder/types'
 
 export default function AIProofreadToggle() {
   const t = useT()
@@ -25,7 +25,7 @@ export default function AIProofreadToggle() {
       getSetting<number>('aiMinDurationSec'),
     ]).then(([savedShortcut, savedMinDuration]) => {
       setShortcut(String(savedShortcut || ''))
-      setMinDurationSec(Math.max(0, Math.min(MAX_RECORDING_SEC, Number(savedMinDuration) || 0)))
+      setMinDurationSec(normalizeAiMinDurationSec(savedMinDuration))
     })
   }, [])
 
@@ -54,9 +54,10 @@ export default function AIProofreadToggle() {
   }
 
   const handleMinDurationChange = (value: string, input: HTMLInputElement) => {
-    const next = value === '' ? 0 : Math.max(0, Math.min(MAX_RECORDING_SEC, Math.round(Number(value) || 0)))
-    // 数值不变时 React 会跳过重渲染，浏览器便会保留 `00` 之类的原始输入；
-    // 直接回写规范值，使 0 始终只有一个，也顺便限制在 0–300 内。
+    const next = normalizeAiMinDurationSec(Math.round(Number(value)))
+    // React skips the re-render when the value does not change, and the browser would then
+    // keep raw input such as `00`. Writing the normalized value back keeps a single
+    // spelling of zero and also keeps the field within 0–300.
     input.value = String(next)
     void saveMinDuration(next)
   }

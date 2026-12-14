@@ -11,6 +11,7 @@ import {
 import { loadActiveAsrProfile } from '@/services/settings/asrProfileStore'
 import { uint8ArrayToBase64 } from '@/lib/encoding'
 import { PCM_BYTES_PER_SECOND } from '@/services/pcmFormat'
+import { normalizeAiMinDurationSec } from '@/services/recorder/types'
 import { getWorkMode } from '@/services/transcription'
 import {
   logAiOutcome,
@@ -106,7 +107,7 @@ export async function reprocessViaServer(
     getSetting<number>('aiMinDurationSec'),
   ])
   const audioDurationSec = chunk.byteLength / PCM_BYTES_PER_SECOND
-  const aiMinDurationSec = Math.max(0, Number(rawAiMinDurationSec) || 0)
+  const aiMinDurationSec = normalizeAiMinDurationSec(rawAiMinDurationSec)
   const skipAiForDuration = aiEnabled && aiMinDurationSec > 0 && audioDurationSec < aiMinDurationSec
   const route = resolveAiPolishRoute({ workMode: 'server', serverAiSource, selectionAiChosen: false })
   const useCustomAi = aiEnabled && route === 'client'
@@ -263,7 +264,7 @@ async function polishReprocessed(
   aiEnabled: boolean,
   systemPrompt: string | undefined,
 ): Promise<ClientAiPolishResult> {
-  const aiMinDurationSec = Math.max(0, Number(await getSetting<number>('aiMinDurationSec')) || 0)
+  const aiMinDurationSec = normalizeAiMinDurationSec(await getSetting<number>('aiMinDurationSec'))
   const polish = await polishWithClientAi({
     asrText,
     durationSec,
