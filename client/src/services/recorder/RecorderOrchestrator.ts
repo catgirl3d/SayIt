@@ -71,6 +71,7 @@ import {
   type VolumeEffect,
   type VolumeState,
 } from './volumeMonitor'
+import { StartHandshake } from './startHandshake'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
@@ -245,10 +246,8 @@ export class RecorderOrchestrator {
   private processingCancelable = false
   /** Token of the active dismissible card; rejects dismissal events queued for a replaced card. */
   private activeFallbackToken = 0
-  /** Guard against re-entrant startRecording calls during async setup */
-  private startRecordingLock = false
-  /** PTT up arrived while startRecording was still initializing — stop immediately after setup */
-  private pendingStopWhileStarting = false
+  /** Guards against re-entrant startRecording calls during async setup and latches an early PTT release. */
+  private readonly startHandshake = new StartHandshake()
   private processingTimeoutId: ReturnType<typeof setTimeout> | null = null
   private finalReceivedAt = 0
   private timedOutProcessingContext: TimedOutProcessingContext | null = null
@@ -388,8 +387,8 @@ export class RecorderOrchestrator {
       set osMicMuted(value) { recorder.volume = { ...recorder.volume, systemMuteConfirmed: value } },
       get recordStartPerf() { return recorder.recordStartPerf },
       set recordStartPerf(value) { recorder.recordStartPerf = value },
-      get startRecordingLock() { return recorder.startRecordingLock },
-      set startRecordingLock(value) { recorder.startRecordingLock = value },
+      get startRecordingLock() { return recorder.startHandshake.isStarting() },
+      set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
       get textInsertionInFlight() { return recorder.textInsertionInFlight },
       set textInsertionInFlight(value) { recorder.textInsertionInFlight = value },
       get cachedAiEnabled() { return recorder.cachedAiEnabled },
@@ -415,7 +414,7 @@ export class RecorderOrchestrator {
     const localDictationActive = this.activeRunMode === 'local'
       || (this.activeRunMode === null && mode === 'local' && (
         this.state !== 'idle'
-        || this.startRecordingLock
+        || this.startHandshake.isStarting()
         || this.activeRunId !== 0
         || this.finalizingLateRunId !== 0
         || this.timedOutProcessingContext !== null
@@ -561,7 +560,7 @@ export class RecorderOrchestrator {
 
   async acquireSystemAudio(): Promise<void> {
     const mode = this.provider.mode
-    if (this.subtitleModeActive || this.state !== 'idle' || this.startRecordingLock
+    if (this.subtitleModeActive || this.state !== 'idle' || this.startHandshake.isStarting()
       || this.textInsertionInFlight || this.finalizingLateRunId !== 0
       || this.activeRunId !== 0 || this.timedOutProcessingContext) {
       throw new Error(t('systemAudio.busy'))
@@ -692,9 +691,9 @@ export class RecorderOrchestrator {
         return
       }
       // PTT up arrived while startRecording is still initializing (state is still 'idle')
-      if (this.startRecordingLock) {
+      if (this.startHandshake.isStarting()) {
         addRuntimeEvent('info', 'ptt', 'event:up deferred — startRecording in progress', this.getPTTEventContext(payload))
-        this.pendingStopWhileStarting = true
+        this.startHandshake.requestStop()
         return
       }
       addRuntimeEvent('info', 'ptt', 'event:up ignored', {
@@ -972,7 +971,7 @@ export class RecorderOrchestrator {
     const closeWhenReady = () => {
       this.micMutedAutoCancelId = null
       if (!this.isRunCurrent(runId) || !this.volume.systemMuteConfirmed) return
-      if (this.state === 'idle' && this.startRecordingLock) {
+      if (this.state === 'idle' && this.startHandshake.isStarting()) {
         // Defensive: this timer is scheduled only after an audio frame arrives, so the recorder
         // should already be recording. If a future path schedules it before capture is ready,
         // retry instead of giving up here.
@@ -1045,10 +1044,9 @@ export class RecorderOrchestrator {
     this.overlayService.resetStreamingText()
     // 安全网：若仍处于我们施加的系统静音中，确保恢复
     this.restoreSystemMuteIfNeeded()
-    this.startRecordingLock = false
+    this.startHandshake.reset()
     this.activeRunMode = null
     this.activeRunAiConfig = null
-    this.pendingStopWhileStarting = false
     this.captureAcceptingAudio = false
     this.activeCapture = null
     this.handsFreeMode = false
@@ -1817,9 +1815,9 @@ export class RecorderOrchestrator {
    *
    * startRecordingInner's own try/catch only covers provider connection and audio
    * capture. A throw earlier — context capture, prompt routing, malformed stored
-   * data — previously escaped through `void this.startRecording()` and left
-   * startRecordingLock set forever, so every later PTT press was ignored until
-   * restart. Release the lock and return to idle for any setup failure.
+   * data — previously escaped through `void this.startRecording()` and left the start
+   * handshake set forever, so every later PTT press was ignored until restart.
+   * Release it and return to idle for any setup failure.
    */
   async startRecording() {
     try {
@@ -1831,8 +1829,7 @@ export class RecorderOrchestrator {
         stage: 'setup',
         runId,
       })
-      this.startRecordingLock = false
-      this.pendingStopWhileStarting = false
+      this.startHandshake.reset()
       this.restoreSystemMuteIfNeeded()
       if (runId !== 0) {
         this.finishRun(runId)
@@ -1872,13 +1869,13 @@ export class RecorderOrchestrator {
     if (
       this.subtitleModeActive
       || this.state !== 'idle'
-      || this.startRecordingLock
+      || this.startHandshake.isStarting()
       || this.textInsertionInFlight
       || this.finalizingLateRunId !== 0
     ) {
       addRuntimeEvent('info', 'recorder', 'Ignored start-recording request', {
         state: this.state,
-        locked: this.startRecordingLock,
+        locked: this.startHandshake.isStarting(),
         textInsertionInFlight: this.textInsertionInFlight,
         finalizingLateRunId: this.finalizingLateRunId,
       })
@@ -1914,8 +1911,7 @@ export class RecorderOrchestrator {
     this.activeRunMode = providerMode
     this.activeAsrWarning = null
     this.activeFallbackToken = 0
-    this.startRecordingLock = true
-    this.pendingStopWhileStarting = false
+    this.startHandshake.begin()
     this.captureAcceptingAudio = false
     this.activeCapture = null
     this.timedOutProcessingContext = null
@@ -2221,16 +2217,18 @@ export class RecorderOrchestrator {
       // Audio capture is now active — transition to recording state and show audio bars
       this.recordStartPerf = performance.now()
       if (!this.transition('recording')) {
-        this.startRecordingLock = false
+        this.startHandshake.release()
         provider.cancel()
         this.finishRun(runId)
         this.resetToIdle()
         if (providerMode === 'server') this.ensureConnection()
         return
       }
-      this.startRecordingLock = false
-      // 若本次会走流式实时显示，录音一开始就让气泡显示占位，避免中途弹出+缩放导致的抖动。
-      // 实时读取供应商/WorkspaceId（避免切换供应商后缓存过期，导致非实时模型也弹气泡）。
+      const stopRequested = this.startHandshake.release()
+      // If this run streams live text, show the bubble placeholder as soon as recording starts,
+      // so it does not pop up and resize mid-recording. Read the provider/WorkspaceId live:
+      // otherwise a stale cache after a provider switch would show the bubble for a
+      // non-streaming model too.
       void this.applyStreamingActive()
       this.overlayService.startListeningTicker(runId)
       const avoidedVirtual = captureResult.plan.reason === 'virtual_avoided'
@@ -2264,8 +2262,7 @@ export class RecorderOrchestrator {
       armHandsFreeTimer()
 
       // Check if PTT up arrived while we were initializing
-      if (this.pendingStopWhileStarting) {
-        this.pendingStopWhileStarting = false
+      if (stopRequested) {
         addRuntimeEvent('info', 'recorder', 'PTT released during initialization; stopping immediately')
         void this.stopRecording()
         return
@@ -2275,7 +2272,7 @@ export class RecorderOrchestrator {
       resolveCaptureReady!()
       if (!this.isRunCurrent(runId)) return
       this.captureAcceptingAudio = false
-      this.pendingStopWhileStarting = false
+      this.startHandshake.dropStopRequest()
       // Invalidate the pending route before stopping capture, even if teardown takes time.
       this.finishRun(runId)
       // A failed start must not leave system output muted.
@@ -2377,7 +2374,7 @@ export class RecorderOrchestrator {
       // The later actual-device re-check wins; stale probes, stale runs, and runs where speech
       // was already heard must not raise the alert.
       if (probeSequence !== this.micMuteProbeSequence || !this.isRunCurrent(runId)) return
-      if (this.state !== 'recording' && !(this.state === 'idle' && this.startRecordingLock)) return
+      if (this.state !== 'recording' && !(this.state === 'idle' && this.startHandshake.isStarting())) return
       if (this.volume.hasDetectedVoice || !res.matched) return
 
       // For a muted report, record the clue only, no UI: wait for audio frames to confirm
