@@ -180,6 +180,112 @@ describe('AIProviderSection editor dirty state', () => {
     expect(within(dialog).getByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })).toBeTruthy()
     expect(saveButton().disabled).toBe(false)
   })
+
+  it('does not carry a stored verdict to a changed configuration', async () => {
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({
+      profiles: [{ ...saved, check: { ok: true, at: Date.now(), latencyMs: 90 } }],
+      activeId: saved.id,
+    })
+    const dialog = await openEditor()
+    const urlInput = within(dialog).getByLabelText(t('ai.apiUrl'))
+
+    fireEvent.change(urlInput, { target: { value: 'https://example.test/v1' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+
+    const write = profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[] }
+    expect(write.profiles[0].apiUrl).toBe('https://example.test/v1')
+    expect(write.profiles[0].check).toBeUndefined()
+  })
+
+  it('drops the verdict when the provider changes', async () => {
+    const dialog = await openEditor()
+    const chip = () => within(dialog).queryByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+    await within(dialog).findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'DeepSeek' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Groq' }))
+
+    expect(chip()).toBeNull()
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+
+    const write = profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[] }
+    expect(write.profiles[0].provider).toBe('groq')
+    expect(write.profiles[0].check).toBeUndefined()
+  })
+
+  it('drops the verdict when the API key changes', async () => {
+    const dialog = await openEditor()
+    const chip = () => within(dialog).queryByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+    await within(dialog).findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+
+    fireEvent.change(within(dialog).getByLabelText('API Key'), { target: { value: 'sk-rotated' } })
+
+    expect(chip()).toBeNull()
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+
+    const write = profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[] }
+    expect(write.profiles[0].apiKey).toBe('sk-rotated')
+    expect(write.profiles[0].check).toBeUndefined()
+  })
+
+  it('ignores a verdict that arrives after the configuration changed', async () => {
+    const pending = deferred<unknown>()
+    coreMocks.invoke.mockImplementation((command: string) => {
+      if (command === 'list_remote_models') return Promise.resolve(catalog)
+      if (command === 'test_ai_connection') return pending.promise
+      return Promise.resolve({ ok: true, message: '', elapsed_ms: 120, detail: '' })
+    })
+    const dialog = await openEditor()
+    const urlInput = within(dialog).getByLabelText(t('ai.apiUrl'))
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+    fireEvent.change(urlInput, { target: { value: 'https://example.test/v1' } })
+    // A stale success leaves no trace once its signature stops matching; a stale failure would
+    // still surface as an editor notice, so it is the answer that pins the guard.
+    pending.resolve({ ok: false, message: 'sayit_error:connect_failed:boom', elapsed_ms: 0, detail: '' })
+
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: t('ai.testConnection') })).toBeTruthy())
+    expect(within(dialog).queryByText(t('ai.msg.modelFailed', {
+      model: saved.model,
+      message: t('err.connectFailed'),
+    }))).toBeNull()
+
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+
+    const write = profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[] }
+    expect(write.profiles[0].apiUrl).toBe('https://example.test/v1')
+    expect(write.profiles[0].check).toBeUndefined()
+  })
+
+  it('persists the verdict only for the model that the test checked', async () => {
+    const dialog = await openNewService()
+    fireEvent.change(within(dialog).getByLabelText('API Key'), { target: { value: 'sk-test' } })
+    const modelInput = within(dialog).getByLabelText(t('ai.model'))
+
+    fireEvent.change(modelInput, { target: { value: 'model-a' } })
+    fireEvent.keyDown(modelInput, { key: ',' })
+    fireEvent.change(modelInput, { target: { value: 'model-b' } })
+    fireEvent.keyDown(modelInput, { key: ',' })
+    expect(within(dialog).getByRole('button', { name: 'Remove model-b' })).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+    await within(dialog).findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.saveCount', { count: 2 }) }))
+    await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
+
+    const write = profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[] }
+    const created = write.profiles.filter((p) => p.model === 'model-a' || p.model === 'model-b')
+    expect(created.find((p) => p.model === 'model-a')?.check).toMatchObject({ ok: true, latencyMs: 120 })
+    expect(created.find((p) => p.model === 'model-b')?.check).toBeUndefined()
+  })
 })
 
 describe('AIProviderSection model catalog is a background concern', () => {

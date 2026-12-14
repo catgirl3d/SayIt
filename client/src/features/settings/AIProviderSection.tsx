@@ -115,6 +115,16 @@ interface DraftTestReport {
 }
 
 /**
+ * The editor's connection test. The signature ties the verdict to the exact configuration it
+ * was produced for, so a later edit can tell whether the verdict still applies.
+ */
+interface DraftTestState {
+  signature: string
+  check: AiProfileCheck
+  report: DraftTestReport | null
+}
+
+/**
  * Inline verdict of the editor's connection test. The result no longer pushes the form: a compact
  * chip sits beside the test button, and clicking it opens the full readout.
  */
@@ -369,10 +379,11 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   const [modelInput, setModelInput] = useState('')
   /** Snapshot taken when opening the modal, used to determine unsaved changes */
   const [draftBaseline, setDraftBaseline] = useState('')
-  /** A connection test ran in this editor; its verdict can be persisted even without field edits. */
-  const [draftTestDirty, setDraftTestDirty] = useState(false)
-  /** Full success readout for the chip beside the test button. Cleared whenever the verdict is invalidated. */
-  const [draftTestReport, setDraftTestReport] = useState<DraftTestReport | null>(null)
+  /**
+   * Verdict of the editor's connection test, bound to the configuration signature it describes.
+   * null = no verdict is available for the configuration currently in the editor.
+   */
+  const [draftTest, setDraftTest] = useState<DraftTestState | null>(null)
   const [saving, setSaving] = useState(false)
   /** Another card is being switched active; also disables the other write paths. */
   const [activating, setActivating] = useState(false)
@@ -428,8 +439,8 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   const draftDirty = draft !== null && draftSignature !== draftBaseline
   const draftSignatureRef = useRef('')
   draftSignatureRef.current = draftSignature
-  /** Configuration the in-editor verdict belongs to; a semantic edit makes it stale. */
-  const testedSignatureRef = useRef('')
+  /** A verdict is usable only while it describes the configuration the editor would save. */
+  const testIsValid = draftTest !== null && draftTest.signature === draftSignature
   const draftKeyInherited = draft !== null
     && draftIsNew
     && draft.apiKey.trim() !== ''
@@ -438,7 +449,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
    * A test run is a change worth saving even when no field moved: the card's stored verdict
    * would otherwise stay stale while the editor shows a newer one.
    */
-  const editorDirty = draftDirty || draftTestDirty
+  const editorDirty = draftDirty || testIsValid
   const busy = saving || activating || deleting || testingDraft || checkingId !== '' || batch !== null
   const isChecking = (id: string) => checkingId === id || isRunning(id)
   const pendingDelete = profiles.find((p) => p.id === pendingDeleteId) ?? null
@@ -481,13 +492,12 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   useEffect(() => { setEngineDraftDirty(editorDirty) }, [editorDirty])
 
   // A test describes one configuration. Raw text edits that save the same trimmed model list keep
-  // it; a real provider/key/URL/model change drops both the persisted verdict and the success chip.
+  // it; a real provider/key/URL/model change drops it. Forgetting the verdict when the signature
+  // diverges also keeps an A -> B -> A edit from reviving it.
   useEffect(() => {
-    if (!draftTestDirty || draftSignature === testedSignatureRef.current) return
-    setDraft((prev) => (prev ? { ...prev, check: undefined } : null))
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
-  }, [draftSignature, draftTestDirty])
+    if (!draftTest || draftTest.signature === draftSignature) return
+    setDraftTest(null)
+  }, [draftSignature, draftTest])
 
   async function handleServerAiSource(next: ServerAiSource) {
     if (savingServerAiSource || next === serverAiSource) return
@@ -538,8 +548,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     setDraftModels([])
     setModelInput(isNew ? '' : model)
     setDraftBaseline(draftSnapshot(profile, models))
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
+    setDraftTest(null)
     setNotice(null)
   }
 
@@ -550,8 +559,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     setDraftModels([])
     setModelInput('')
     setDraftBaseline('')
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
+    setDraftTest(null)
     setNotice(null)
     setEngineDraftDirty(false)
   }
@@ -563,22 +571,18 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     if (!draftIsNew) {
       if (!value || value === modelInput.trim()) return
       setModelInput(value)
-      clearDraftCheck()
       return
     }
     setModelInput('')
     if (value && !draftModels.includes(value)) {
-      // A name typed but not committed already counts as a model; turning it into a chip keeps the
-      // same saved configuration, so a connection verdict for it remains valid.
-      const alreadyCounted = modelInput.trim() === value
+      // A name typed but not committed already counts as a model, so this keeps the same saved
+      // configuration and the signature check keeps a verdict for it valid.
       setDraftModels([...draftModels, value])
-      if (!alreadyCounted) clearDraftCheck()
     }
   }
 
   function removeModel(name: string) {
     setDraftModels(draftModels.filter((m) => m !== name))
-    clearDraftCheck()
     setNotice(null)
   }
 
@@ -649,27 +653,14 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       apiUrl: next.apiUrl,
       apiKey: next.apiKey,
       reasoningEffort: next.reasoningEffort,
-      check: undefined,
     })
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
     setNotice(null)
   }
 
   function patchDraft(patch: Partial<AiProfile>) {
     if (!draft) return
-    setDraft({ ...draft, ...patch, check: undefined })
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
+    setDraft({ ...draft, ...patch })
     setNotice(null)
-  }
-
-  /** A change to the model set makes the last test result describe a different configuration. */
-  function clearDraftCheck() {
-    testedSignatureRef.current = ''
-    setDraft((prev) => (prev ? { ...prev, check: undefined } : null))
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
   }
 
   async function runTest(profile: AiProfile): Promise<TestOutcome> {
@@ -730,7 +721,8 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
 
     setTestingDraft(true)
     setNotice(null)
-    setDraftTestReport(null)
+    // Keep the verdict and its dirty incentive while the new request runs, but drop the stale chip.
+    setDraftTest((prev) => (prev ? { ...prev, report: null } : null))
 
     const testProfile: AiProfile = {
       ...draft,
@@ -742,22 +734,24 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     const outcome = await runTest(testProfile)
     setTestingDraft(false)
 
-    // Fields stay editable while the request runs; a verdict for the old configuration must not
-    // be attached to the new one.
+    // Fields stay editable while the request runs. A stale verdict could never apply, since it
+    // carries its own signature, but a stale failure would still post an editor notice for a
+    // configuration that is no longer on screen.
     if (draftSignatureRef.current !== testSignature) return
 
     // Both verdicts are worth persisting: a red card is more honest than leaving the old green one.
-    testedSignatureRef.current = testSignature
-    setDraft((prev) => (prev ? { ...prev, check: outcomeToCheck(outcome) } : null))
-    setDraftTestDirty(true)
-
-    if (outcome.ok) {
-      setDraftTestReport({
-        message: successMessage(testModel, outcome.elapsedMs),
-        detail: successDetail(testProfile, outcome),
-        latencyMs: outcome.elapsedMs,
-      })
-    } else {
+    setDraftTest({
+      signature: testSignature,
+      check: outcomeToCheck(outcome),
+      report: outcome.ok
+        ? {
+            message: successMessage(testModel, outcome.elapsedMs),
+            detail: successDetail(testProfile, outcome),
+            latencyMs: outcome.elapsedMs,
+          }
+        : null,
+    })
+    if (!outcome.ok) {
       setNotice({
         ...failureNotice(testModel, outcome),
         scope: 'editor',
@@ -789,11 +783,11 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
 
     // The first model reuses the current profile ID (editing modifies it), and additional models each become a new profile card.
     // A verdict from the editor is written only while it still describes the configuration being saved.
-    const testStillValid = draftTestDirty && draftSignature === testedSignatureRef.current
+    const testedCheck = testIsValid ? draftTest.check : undefined
     const targets: AiProfile[] = models.length === 0
-      ? [{ ...draft, ...base, model: '', check: testStillValid ? draft.check : undefined }]
+      ? [{ ...draft, ...base, model: '', check: testedCheck }]
       : models.map((model, index) => index === 0
-        ? { ...draft, ...base, model, check: testStillValid ? draft.check : undefined }
+        ? { ...draft, ...base, model, check: testedCheck }
         : { ...blankProfile(draft.provider), ...base, model })
 
     // Preserve check outcome if the configuration has not changed at all, or preserve the outcome from in-modal testing.
@@ -840,8 +834,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     setDraftModels([])
     setModelInput('')
     setDraftBaseline('')
-    setDraftTestDirty(false)
-    setDraftTestReport(null)
+    setDraftTest(null)
     setEngineDraftDirty(false)
     setSaving(false)
 
@@ -1269,7 +1262,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
                     <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', testingDraft && 'animate-spin')} aria-hidden />
                     {testingDraft ? t('ai.testingConnection') : t('ai.testConnection')}
                   </Button>
-                  {draftTestReport && <CheckResultChip report={draftTestReport} />}
+                  {testIsValid && draftTest?.report && <CheckResultChip report={draftTest.report} />}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button
