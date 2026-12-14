@@ -59,6 +59,7 @@ vi.mock('@/services/store', async () => {
   })
   return {
     addHistory: (...args: unknown[]) => harness.addHistory(...args),
+    BUILTIN_PRESETS: [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }],
     deleteHistory: (...args: unknown[]) => harness.deleteHistory(...args),
     getActivePresetId: vi.fn(async () => 'intent'),
     getPromptPresets: vi.fn(async () => harness.promptPresets),
@@ -2821,6 +2822,136 @@ describe('microphone volume warnings', () => {
     await vi.advanceTimersByTimeAsync(3_000)
     await flushMicrotasks()
     expect(recorder.getState()).toBe('recording')
+  })
+})
+
+describe('start handshake', () => {
+  async function createHandshakeRecorder() {
+    vi.stubGlobal('document', {
+      activeElement: null,
+      documentElement: { lang: '' },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+    vi.stubGlobal('HTMLElement', class { })
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'isReady').mockReturnValue(true)
+    const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    const start = vi.spyOn(provider, 'start').mockReturnValue(true)
+    const stop = vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    return { recorder, provider, connect, start, stop, cancel }
+  }
+
+  function dispatchPTT(event: 'ptt-down' | 'ptt-up') {
+    const listener = harness.listeners.get(event)
+    expect(listener).toBeTypeOf('function')
+    listener?.({ payload: undefined })
+  }
+
+  it('stops exactly once when PTT is released during initialization', async () => {
+    const { recorder, connect, start, stop, cancel } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    harness.runtimeEvents.mockClear()
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1))
+    dispatchPTT('ptt-up')
+    dispatchPTT('ptt-up')
+    connectGate.resolve()
+
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    await flushMicrotasks()
+
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    expect(harness.runtimeEvents.mock.calls.filter(([, , message]) => (
+      message === 'PTT released during initialization; stopping immediately'
+    ))).toHaveLength(1)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stop).not.toHaveBeenCalled()
+    expect(recorder.testSeam().startRecordingLock).toBe(false)
+    recorder.cleanup()
+  })
+
+  it('does not carry a deferred stop into the next recording', async () => {
+    const { recorder, connect, start } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    harness.runtimeEvents.mockClear()
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(harness.startCapture).toHaveBeenCalledTimes(1))
+    dispatchPTT('ptt-up')
+    connectGate.reject(new Error('connect failed'))
+    await vi.waitFor(() => expect(harness.runtimeEvents.mock.calls.some(([, , message]) => (
+      message === 'Failed to start recording'
+    ))).toBe(true))
+    await flushMicrotasks()
+
+    expect(harness.runtimeEvents.mock.calls.some(([, , message]) => (
+      message === 'PTT released during initialization; stopping immediately'
+    ))).toBe(false)
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().startRecordingLock).toBe(false)
+
+    connect.mockResolvedValue(undefined)
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(recorder.getState()).toBe('recording')
+    recorder.cleanup()
+  })
+
+  it('holds the start lock through capture cleanup after a failed start', async () => {
+    const { recorder, connect, stop } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(harness.startCapture).toHaveBeenCalledTimes(1))
+    connectGate.reject(new Error('connect failed'))
+    await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
+    expect(recorder.testSeam().startRecordingLock).toBe(true)
+
+    dispatchPTT('ptt-down')
+    expect(harness.startCapture).toHaveBeenCalledTimes(1)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+    dispatchPTT('ptt-up')
+    expect(stop).not.toHaveBeenCalled()
+
+    stopGate.resolve()
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(recorder.testSeam().startRecordingLock).toBe(false)
+
+    connect.mockResolvedValue(undefined)
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    expect(harness.startCapture).toHaveBeenCalledTimes(2)
+    recorder.cleanup()
+  })
+
+  it('reports the system as busy while a failed start is still cleaning up', async () => {
+    const { recorder, connect } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(harness.startCapture).toHaveBeenCalledTimes(1))
+    connectGate.reject(new Error('connect failed'))
+    await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
+
+    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('systemAudio.busy'))
+
+    stopGate.resolve()
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    recorder.cleanup()
   })
 })
 
