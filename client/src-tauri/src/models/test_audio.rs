@@ -58,15 +58,19 @@ fn benchmark_failure(stage: &str, detail: String) -> String {
 /// Run the ASR speed benchmark (Tauri command).
 ///
 /// Uses the caller-provided audio when present, otherwise the bundled clip for
-/// the selected language.
+/// the selected language. The caller passes the accelerator from the local
+/// recognition settings (`auto` when absent), so the test loads and measures
+/// the same engine as dictation.
 #[tauri::command]
 pub async fn run_asr_benchmark(
     app_handle: tauri::AppHandle,
     model_id: String,
     language: Option<String>,
+    accelerator: Option<String>,
     audio_b64: Option<String>,
 ) -> Result<AsrBenchmarkResult, String> {
     let language = language.unwrap_or_else(|| "auto".into());
+    let accelerator = accelerator.unwrap_or_else(|| "auto".to_string());
 
     let pcm_bytes = if let Some(b64) = audio_b64 {
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64).map_err(|e| {
@@ -99,12 +103,13 @@ pub async fn run_asr_benchmark(
     let lang = language;
 
     tokio::task::spawn_blocking(move || {
-        // Warm-up is measured separately: this benchmark times pure decoding,
-        // without model loading.
-        super::gguf_asr::preload(&model_id, "auto").map_err(|e| benchmark_failure("preload", e))?;
+        // Load the model before the timer starts: this benchmark times pure
+        // decoding, without model loading.
+        super::gguf_asr::preload(&model_id, &accelerator)
+            .map_err(|e| benchmark_failure("preload", e))?;
 
         let start = std::time::Instant::now();
-        let text = super::gguf_asr::transcribe(&model_id, &lang, "auto", &samples, 16000)
+        let text = super::gguf_asr::transcribe(&model_id, &lang, &accelerator, &samples, 16000)
             .map_err(|e| benchmark_failure("transcribe", e))?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let rtf = if audio_duration_sec > 0.0 {

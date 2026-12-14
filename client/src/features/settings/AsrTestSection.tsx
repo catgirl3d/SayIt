@@ -7,6 +7,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Feedback } from '@/components/ui/feedback'
 import { getSelectedLocalModelId } from '@/services/localModelStatus'
+import { getSetting } from '@/services/store'
 import { getEngineDraftDirty, subscribeEngineDraft } from '@/stores/engineDraft'
 import { resolveAsrDisplayModel, resolveQwenOmniModel } from '@/lib/asrModels'
 import { findAsrProvider } from '@/services/settings/asrProviderCatalog'
@@ -88,8 +89,9 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
 
       if (workMode === 'local') {
         const modelId = await getSelectedLocalModelId()
+        const accelerator = await getSetting<string>('localAsr.accelerator')
         const r = await invoke<{ text: string; elapsed_ms: number; model_id: string }>('run_asr_benchmark', {
-          modelId, language: speechLanguage,
+          modelId, language: speechLanguage, accelerator,
         })
         setResult({ text: r.text, asrMs: r.elapsed_ms, mode: 'local', model: r.model_id, audioDurationSec })
       } else if (workMode === 'cloud_api') {
