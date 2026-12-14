@@ -40,6 +40,7 @@ const catalog = {
 }
 
 const saved: AiProfile = { ...blankProfile('deepseek'), id: 'p-saved', apiKey: 'sk-test', model: 'deepseek-v4-flash' }
+const savedOllama: AiProfile = { ...blankProfile('ollama'), id: 'p-saved-ollama', model: 'qwen2.5:7b' }
 
 beforeEach(() => {
   storeMocks.getSetting.mockReset()
@@ -67,6 +68,14 @@ async function openEditDialog(profile: AiProfile): Promise<HTMLInputElement> {
   profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
   render(<AIProviderSection />)
   fireEvent.click(await screen.findByLabelText(t('ai.editAria', { title: profile.model })))
+  return await screen.findByLabelText(t('ai.model')) as HTMLInputElement
+}
+
+async function openNewOllamaDialog(): Promise<HTMLInputElement> {
+  profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [savedOllama], activeId: savedOllama.id })
+  render(<AIProviderSection />)
+  await screen.findByRole('radio')
+  fireEvent.click(screen.getByRole('button', { name: t('common.new') }))
   return await screen.findByLabelText(t('ai.model')) as HTMLInputElement
 }
 
@@ -139,6 +148,67 @@ describe('AIProviderSection model field: a new service', () => {
 
     expect(await screen.findByText(t('ai.err.testNoModel'))).toBeTruthy()
     expect(coreMocks.invoke).not.toHaveBeenCalledWith('test_ai_connection', expect.anything())
+  })
+
+  it('tests a keyless draft with a blank model and shows the default-model label', async () => {
+    await openNewOllamaDialog()
+    fireEvent.click(screen.getByRole('button', { name: t('ai.testConnection') }))
+
+    await waitFor(() => expect(coreMocks.invoke).toHaveBeenCalledWith('test_ai_connection', {
+      config: {
+        provider: 'ollama',
+        api_url: 'http://127.0.0.1:11434',
+        api_key: '',
+        model: '',
+      },
+    }))
+    const chip = await screen.findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+    fireEvent.click(chip)
+    const details = await screen.findByRole('dialog', { name: t('ai.checkDetails', { latency: '120ms' }) })
+
+    expect(details.textContent).toContain(t('ai.msg.ok', {
+      model: t('ai.defaultModel'),
+      latency: '120ms',
+      grade: t('grade.instant'),
+    }))
+    expect(details.textContent).toContain(t('ai.detail.model', { value: t('ai.defaultModel') }))
+  })
+
+  it('saves a keyless blank-model verdict without inventing a model name', async () => {
+    await openNewOllamaDialog()
+    fireEvent.click(screen.getByRole('button', { name: t('ai.testConnection') }))
+    await screen.findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+    fireEvent.click(screen.getByRole('button', { name: t('common.save') }))
+
+    const write = await savedWrite()
+    const created = write.profiles.find((p) => p.id !== savedOllama.id)
+    expect(created).toMatchObject({
+      provider: 'ollama',
+      model: '',
+      check: { ok: true, latencyMs: 120 },
+    })
+  })
+
+  it('saves a keyless profile with a blank model and shows the normal saved notice', async () => {
+    const input = await openEditDialog(savedOllama)
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: t('common.save') }))
+
+    const write = await savedWrite()
+    expect(write.profiles).toHaveLength(1)
+    expect(write.profiles[0]).toMatchObject({ id: savedOllama.id, provider: 'ollama', model: '' })
+    expect(await screen.findByText(t('ai.msg.savedOne'))).toBeTruthy()
+    expect(screen.queryByText(t('ai.msg.savedNoModel'))).toBeNull()
+  })
+
+  it('still warns when a keyed profile is saved without a model', async () => {
+    const input = await openEditDialog(saved)
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: t('common.save') }))
+
+    await savedWrite()
+    expect(await screen.findByText(t('ai.msg.savedNoModel'))).toBeTruthy()
+    expect(screen.queryByText(t('ai.msg.savedOne'))).toBeNull()
   })
 
   it('creates one card per chip, counts them on the Save button, and activates the first', async () => {

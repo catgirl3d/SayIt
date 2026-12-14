@@ -1062,6 +1062,7 @@
   "ai.msg.tooSlow": "{model}: підключено, але час відповіді становить {latency} — надто повільно для диктування.",
   "ai.msg.slow": "{model}: працює, але час відповіді становить {latency} (дещо повільно).",
   "ai.msg.ok": "{model}: працює — відповідь за {latency} ({grade}).",
+  "ai.defaultModel": "Модель за замовчуванням",
   "ai.msg.noModels": "Ендпоінт не повернув жодної моделі — введіть ID моделі вручну.",
   "ai.detail.provider": "Провайдер: {value}",
   "ai.detail.model": "Модель: {value}",

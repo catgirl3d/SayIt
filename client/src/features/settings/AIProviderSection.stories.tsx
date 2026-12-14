@@ -46,6 +46,14 @@ const profiles = [
 const compatibleProfile = profiles.find((profile) => profile.provider === 'openai_compat')
 if (!compatibleProfile) throw new Error('The openai_compat story fixture is missing')
 
+const blankOllamaProfile = {
+  id: 'ai-storybook-ollama-blank',
+  provider: 'ollama',
+  apiUrl: 'http://127.0.0.1:11434',
+  apiKey: '',
+  model: '',
+} satisfies AiProfile
+
 const openRouterProfile = {
   id: 'ai-storybook-openrouter',
   provider: 'openrouter',
@@ -398,6 +406,98 @@ export const TruncatedReplyWarning: Story = {
     await userEvent.hover(chip.parentElement as HTMLElement)
     const hint = await body.findByText((content) => content.includes(t('ai.status.verdictTruncated')))
     await expect(hint).toBeVisible()
+  },
+}
+
+export const KeylessBlankModelTest: Story = {
+  parameters: {
+    tauri: {
+      settings: settingsFor([blankOllamaProfile], blankOllamaProfile.id, 'cloud_api', 'managed'),
+      commands: {
+        list_remote_models: () => remoteCatalog,
+        test_ai_connection: () => ({
+          ok: true,
+          message: '',
+          elapsed_ms: 120,
+          detail: 'Elapsed: 120ms\nModel: qwen2.5:7b\nSent: "test"\nReply: OK',
+        }),
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const body = bodyOf(canvasElement)
+    const dialog = await openNewDialog(canvasElement)
+    const field = dialog.getByRole('combobox', { name: 'Model' })
+    await expect(field).toHaveValue('')
+
+    await userEvent.click(dialog.getByRole('button', { name: t('ai.testConnection') }))
+    const chip = await dialog.findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+    await userEvent.click(chip)
+    const details = within(await body.findByRole('dialog', { name: t('ai.checkDetails', { latency: '120ms' }) }))
+    await expect(details.getByText(t('ai.msg.ok', {
+      model: t('ai.defaultModel'),
+      latency: '120ms',
+      grade: t('grade.instant'),
+    }))).toBeVisible()
+    await expect(details.getByText(new RegExp(t('ai.detail.model', { value: t('ai.defaultModel') })))).toBeVisible()
+
+    await userEvent.click(dialog.getByRole('button', { name: t('common.save') }))
+    await expect(within(canvasElement).getByText(t('ai.msg.savedOne'))).toBeVisible()
+    await expect(body.queryByText(t('ai.msg.savedNoModel'))).toBeNull()
+  },
+}
+
+export const KeyedBlankModelRequiresModel: Story = {
+  parameters: {
+    tauri: {
+      settings: settingsFor([profiles[0]], profiles[0].id, 'cloud_api', 'managed'),
+      commands: {
+        list_remote_models: () => remoteCatalog,
+        test_ai_connection: () => ({ ok: true, message: '', elapsed_ms: 120, detail: '' }),
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const dialog = await openNewDialog(canvasElement)
+    await userEvent.type(dialog.getByLabelText('API Key'), 'sk-test')
+    await userEvent.click(dialog.getByRole('button', { name: t('ai.testConnection') }))
+
+    await expect(await dialog.findByText(t('ai.err.testNoModel'))).toBeVisible()
+  },
+}
+
+export const SavedKeylessBlankModelCheck: Story = {
+  parameters: {
+    tauri: {
+      settings: settingsFor([blankOllamaProfile], blankOllamaProfile.id, 'cloud_api', 'managed'),
+      commands: {
+        list_remote_models: () => remoteCatalog,
+        test_ai_connection: () => ({
+          ok: true,
+          message: '',
+          elapsed_ms: 120,
+          detail: 'Elapsed: 120ms\nModel: qwen2.5:7b\nSent: "test"\nReply: OK',
+        }),
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const testButton = await canvas.findByLabelText(t('ai.testAria', {
+      title: t('aiProvider.noModel'),
+    }))
+    testButton.focus()
+    await userEvent.click(testButton)
+
+    const notice = await canvas.findByText(t('ai.msg.ok', {
+      model: t('ai.defaultModel'),
+      latency: '120ms',
+      grade: t('grade.instant'),
+    }))
+    const feedback = notice.closest('[role="status"]') as HTMLElement
+    await expect(within(feedback).getByText(
+      new RegExp(t('ai.detail.model', { value: t('ai.defaultModel') })),
+    )).toBeVisible()
   },
 }
 
