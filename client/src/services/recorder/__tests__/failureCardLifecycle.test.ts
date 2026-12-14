@@ -96,7 +96,7 @@ import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
-import { MAX_RECORDING_SEC } from '../types'
+import { MAX_RECORDING_SEC, normalizeRecorderAiMinDurationSec } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
@@ -133,9 +133,9 @@ function prepareRun(
       aiEnabled: Boolean(harness.settings.has('aiEnabled')
         ? harness.settings.get('aiEnabled')
         : getDefault('aiEnabled')),
-      aiMinDurationSec: Math.max(0, Math.min(MAX_RECORDING_SEC, Number(harness.settings.has('aiMinDurationSec')
+      aiMinDurationSec: normalizeRecorderAiMinDurationSec(harness.settings.has('aiMinDurationSec')
         ? harness.settings.get('aiMinDurationSec')
-        : getDefault('aiMinDurationSec')) || 0)),
+        : getDefault('aiMinDurationSec')),
     }
   }
   seam.audioSentSamples = Math.round(audioDurationSec * 16_000)
@@ -1606,6 +1606,7 @@ describe('overlay AI processing gate', () => {
     { name: 'AI is off', aiEnabled: false, minDurationSec: 3, durationSec: 4, aiProcessed: false, stopDisableAi: false },
     { name: 'the recording is below the minimum', aiEnabled: true, minDurationSec: 3, durationSec: 1, aiProcessed: false, stopDisableAi: true },
     { name: 'the recording is at the minimum', aiEnabled: true, minDurationSec: 3, durationSec: 3, aiProcessed: true, stopDisableAi: false },
+    { name: 'the configured minimum exceeds the recording limit', aiEnabled: true, minDurationSec: MAX_RECORDING_SEC + 1, durationSec: MAX_RECORDING_SEC, aiProcessed: true, stopDisableAi: false },
   ])('$name: the thinking payload reflects whether this run is AI-processed', async ({
     aiEnabled,
     minDurationSec,
@@ -1680,6 +1681,20 @@ describe('overlay AI processing gate', () => {
     const payload = latestPayload('update_overlay_state')
     expect(payload?.state).toBe('thinking')
     expect(payload?.thinkingAi).toBe(true)
+  })
+
+  it('clamps the AI minimum duration to the recording limit at the real start', async () => {
+    configureRealPromptFixture()
+    harness.settings.set('aiMinDurationSec', MAX_RECORDING_SEC + 1)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    const { start, runId } = await startRealRecording(recorder)
+
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      aiMinDurationSec: MAX_RECORDING_SEC,
+    }))
+    await cancelRealRecording(recorder, runId)
   })
 
   it.each([

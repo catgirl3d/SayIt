@@ -102,6 +102,14 @@ export interface PTTEventPayload {
  */
 export const MAX_RECORDING_SEC = 300
 
+/**
+ * Normalizes the recorder's live AI cleanup threshold: non-negative and capped by the
+ * recording limit. Does not round; the settings UI rounds on input.
+ */
+export function normalizeRecorderAiMinDurationSec(value: unknown): number {
+  return Math.max(0, Math.min(MAX_RECORDING_SEC, Number(value) || 0))
+}
+
 /** 距上限还剩多少秒时，计时区改为显示倒计时（提醒即将到点） */
 export const RECORDING_COUNTDOWN_SEC = 60
 
