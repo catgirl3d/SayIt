@@ -100,7 +100,10 @@ fn profile(provider: &str) -> Profile {
         },
         // Inline total request size (prompt + base64 audio) is documented as
         // 20 MB, while a newer generic page says 100 MB; keep the stricter one.
-        "gemini_transcribe" => Profile {
+        // File jobs on gemini_live send the same generateContent request:
+        // asr_gemini::transcribe drops the live model (batch_config_for_live), so
+        // the same limits apply.
+        "gemini_transcribe" | "gemini_live" => Profile {
             window_seconds: 300,
             timeout: Some(Duration::from_secs(300)),
             budget: Some(PayloadBudget {
@@ -249,10 +252,19 @@ mod tests {
         assert_eq!(window_seconds("doubao"), 300);
         assert_eq!(window_seconds("openai_transcribe"), 300);
         assert_eq!(window_seconds("gemini_transcribe"), 300);
+        assert_eq!(window_seconds("gemini_live"), 300);
         assert_eq!(window_seconds("qwen"), 180);
         assert_eq!(window_seconds("aliyun"), 180);
         assert_eq!(window_seconds("qwen_realtime"), 180);
         assert_eq!(window_seconds("soniox"), 300);
+    }
+
+    /// File jobs on gemini_live send the same generateContent request as
+    /// gemini_transcribe (asr_gemini::transcribe with batch_config_for_live), so the
+    /// two must share one profile.
+    #[test]
+    fn gemini_live_file_jobs_share_the_gemini_transcribe_profile() {
+        assert_eq!(profile("gemini_live"), profile("gemini_transcribe"));
     }
 
     #[test]
@@ -265,7 +277,6 @@ mod tests {
             "doubao_v2",
             "qwen_audio_stream",
             "qwen_omni",
-            "gemini_live",
             "mystery-provider",
         ] {
             assert_eq!(window_seconds(provider), 20, "{provider}");
@@ -289,7 +300,7 @@ mod tests {
             ("qwen_realtime", vec![20, 60, 180]),
             ("soniox", vec![20, 60, 180, 300]),
             ("groq_whisper", Vec::new()),
-            ("gemini_live", Vec::new()),
+            ("gemini_live", vec![20, 60, 180, 300]),
             ("mystery-provider", Vec::new()),
         ] {
             assert_eq!(window_options(provider), expected, "{provider}");
@@ -333,6 +344,10 @@ mod tests {
             request_timeout("gemini_transcribe"),
             Some(Duration::from_secs(300))
         );
+        assert_eq!(
+            request_timeout("gemini_live"),
+            Some(Duration::from_secs(300))
+        );
         assert_eq!(request_timeout("doubao"), Some(Duration::from_secs(300)));
         assert_eq!(request_timeout("qwen"), Some(Duration::from_secs(240)));
         assert_eq!(request_timeout("soniox"), Some(Duration::from_secs(300)));
@@ -353,7 +368,6 @@ mod tests {
             "doubao_v2",
             "qwen_audio_stream",
             "qwen_omni",
-            "gemini_live",
             "mystery-provider",
         ] {
             assert_eq!(request_timeout(provider), None, "{provider}");
@@ -366,6 +380,7 @@ mod tests {
             "deepgram",
             "openai_transcribe",
             "gemini_transcribe",
+            "gemini_live",
             "doubao",
             "qwen",
             "groq_whisper",
