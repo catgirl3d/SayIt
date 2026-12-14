@@ -38,7 +38,14 @@ const harness = vi.hoisted(() => ({
   stopCapture: vi.fn(),
 }))
 
-vi.mock('@/services/store', () => {
+// Only the bridge read is faked, so the production getSetting applies its defaults and type check.
+vi.mock('@/services/store/client', () => ({
+  api: () => ({ storeGet: async (key: string) => harness.settings.get(key) }),
+}))
+vi.mock('@/services/store', async () => {
+  const { getSetting: readSetting } = await vi.importActual<typeof import('@/services/store/settings')>(
+    '@/services/store/settings',
+  )
   const getSetting = vi.fn(async (key: string, fallback: unknown) => {
     const gate = harness.settingGates.get(key)
     if (gate) await gate
@@ -48,7 +55,7 @@ vi.mock('@/services/store', () => {
       if (harness.suppressLateSettingReadError) throw new Error('private late-insertion setting detail')
     }
     if (key === 'selectedMic' && harness.unrelatedSettingsReadError) throw new Error('microphone setting unavailable')
-    return harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
+    return readSetting(key, fallback)
   })
   return {
     addHistory: (...args: unknown[]) => harness.addHistory(...args),
@@ -96,7 +103,7 @@ import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
-import { MAX_RECORDING_SEC, normalizeAiMinDurationSec } from '../types'
+import { MAX_RECORDING_SEC } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
@@ -111,8 +118,9 @@ function deferred<T = void>() {
   return { promise, resolve, reject }
 }
 
+/** Production getSetting adds async hops on top of the mocked store read; allow them to settle. */
 async function flushMicrotasks() {
-  for (let index = 0; index < 10; index++) await Promise.resolve()
+  for (let index = 0; index < 20; index++) await Promise.resolve()
 }
 
 function callbacksFor(recorder: RecorderOrchestrator): TranscriptionCallbacks {
@@ -128,16 +136,7 @@ function prepareRun(
   const seam = recorder.testSeam()
   seam.state = state
   seam.activeRunId = runId
-  if (seam.activeRunAiConfig === null) {
-    seam.activeRunAiConfig = {
-      aiEnabled: Boolean(harness.settings.has('aiEnabled')
-        ? harness.settings.get('aiEnabled')
-        : getDefault('aiEnabled')),
-      aiMinDurationSec: normalizeAiMinDurationSec(harness.settings.has('aiMinDurationSec')
-        ? harness.settings.get('aiMinDurationSec')
-        : getDefault('aiMinDurationSec')),
-    }
-  }
+  if (seam.activeRunAiConfig === null) seam.freezeRunAiConfig()
   seam.audioSentSamples = Math.round(audioDurationSec * 16_000)
   seam.wallTimeAtStopSec = audioDurationSec
   seam.recordedChunks = [new ArrayBuffer(Math.round(audioDurationSec * 32_000))]
@@ -1607,6 +1606,7 @@ describe('overlay AI processing gate', () => {
     { name: 'the recording is below the minimum', aiEnabled: true, minDurationSec: 3, durationSec: 1, aiProcessed: false, stopDisableAi: true },
     { name: 'the recording is at the minimum', aiEnabled: true, minDurationSec: 3, durationSec: 3, aiProcessed: true, stopDisableAi: false },
     { name: 'the configured minimum exceeds the recording limit', aiEnabled: true, minDurationSec: MAX_RECORDING_SEC + 1, durationSec: MAX_RECORDING_SEC, aiProcessed: true, stopDisableAi: false },
+    { name: 'the stored minimum is not a number', aiEnabled: true, minDurationSec: '10', durationSec: 1, aiProcessed: true, stopDisableAi: false },
   ])('$name: the thinking payload reflects whether this run is AI-processed', async ({
     aiEnabled,
     minDurationSec,
@@ -1695,6 +1695,24 @@ describe('overlay AI processing gate', () => {
       aiMinDurationSec: MAX_RECORDING_SEC,
     }))
     await cancelRealRecording(recorder, runId)
+  })
+
+  it.each([
+    { durationSec: 1, disableAi: true },
+    { durationSec: 10, disableAi: undefined },
+  ])('applies the start-frozen minimum on stop to a $durationSec s Server recording', async ({ durationSec, disableAi }) => {
+    configureRealPromptFixture()
+    harness.settings.set('aiMinDurationSec', 10)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    const { provider, runId } = await startRealRecording(recorder, 'server', true)
+    const stop = vi.spyOn(provider, 'stop').mockReturnValue(true)
+    prepareRealStopPath(recorder, runId, durationSec)
+
+    await recorder.testSeam().stopRecording()
+
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(stop.mock.calls[0]?.[0]?.disableAi).toBe(disableAi)
   })
 
   it.each([

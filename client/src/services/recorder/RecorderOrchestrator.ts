@@ -197,6 +197,7 @@ export interface RecorderOrchestratorTestSeam {
   readonly cachedMicId: string
   readonly subtitleModeActive: boolean
   readonly overlayService: OverlayService
+  freezeRunAiConfig(): void
   buildProviderCallbacks(): TranscriptionCallbacks
   startRecording(): Promise<void>
   stopRecording(): Promise<void>
@@ -412,6 +413,7 @@ export class RecorderOrchestrator {
       get cachedMicId() { return recorder.cachedMicId },
       get subtitleModeActive() { return recorder.subtitleModeActive },
       get overlayService() { return recorder.overlayService },
+      freezeRunAiConfig: () => { recorder.freezeRunAiConfig() },
       buildProviderCallbacks: () => recorder.buildProviderCallbacks(),
       startRecording: () => recorder.startRecording(),
       stopRecording: () => recorder.stopRecording(),
@@ -1866,6 +1868,17 @@ export class RecorderOrchestrator {
     }
   }
 
+  // This run keeps the AI settings it started with: changing them mid-recording must not
+  // change what this run does or what the overlay says.
+  private freezeRunAiConfig() {
+    const runAi = {
+      aiEnabled: this.cachedAiEnabled,
+      aiMinDurationSec: this.cachedAiMinDurationSec,
+    }
+    this.activeRunAiConfig = runAi
+    return runAi
+  }
+
   private async startRecordingInner() {
     const provider = this.provider
     const providerMode = provider.mode
@@ -2081,13 +2094,7 @@ export class RecorderOrchestrator {
       }, (MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
     }
 
-    // This run keeps the AI settings it started with: changing them mid-recording must not
-    // change what this run does or what the overlay says.
-    const runAi = {
-      aiEnabled: this.cachedAiEnabled,
-      aiMinDurationSec: this.cachedAiMinDurationSec,
-    }
-    this.activeRunAiConfig = runAi
+    const runAi = this.freezeRunAiConfig()
     const promptOpts = this.currentPromptResolution
       ? {
         runId,
