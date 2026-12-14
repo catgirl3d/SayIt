@@ -60,6 +60,27 @@ fn flash_status(status_code: &str) -> FlashStatus {
     }
 }
 
+/// Authenticated request builder shared by recognition and the connection probe. Legacy
+/// credentials travel in custom `X-Api-App-Key` / `X-Api-Access-Key` headers, and the current
+/// console in `X-Api-Key`; reqwest strips none of them on a cross-host redirect, so the builder
+/// pins the no-redirect client.
+fn build_request(
+    url: &str,
+    auth: &DoubaoAuth<'_>,
+) -> Result<reqwest::RequestBuilder, &'static str> {
+    let client = super::http_client::shared_no_redirect()?;
+    let mut request = client
+        .post(url)
+        .header("X-Api-Resource-Id", RESOURCE_ID)
+        .header("X-Api-Request-Id", uuid::Uuid::new_v4().to_string())
+        .header("X-Api-Sequence", "-1")
+        .header("Content-Type", "application/json");
+    for (name, value) in auth.headers() {
+        request = request.header(name, value);
+    }
+    Ok(request)
+}
+
 /// 调用豆包极速版 ASR
 pub async fn transcribe(
     audio_pcm_b64: &str,
@@ -136,20 +157,17 @@ pub async fn transcribe(
         "request": request_params
     });
 
-    let client = super::http_client::shared();
+    let request = build_request(RECOGNIZE_URL, &auth).map_err(|error| {
+        diag::fail_code(
+            SCOPE,
+            "http_client",
+            ErrorCode::ConnectFailed,
+            format!("Failed to initialize the HTTP client: {}", error),
+        )
+    })?;
     let start = Instant::now();
 
-    let mut req = client
-        .post(RECOGNIZE_URL)
-        .header("X-Api-Resource-Id", RESOURCE_ID)
-        .header("X-Api-Request-Id", uuid::Uuid::new_v4().to_string())
-        .header("X-Api-Sequence", "-1")
-        .header("Content-Type", "application/json");
-    for (name, value) in auth.headers() {
-        req = req.header(name, value);
-    }
-
-    let resp = req
+    let resp = request
         .json(&body)
         .timeout(request_timeout.unwrap_or(std::time::Duration::from_secs(60)))
         .send()
@@ -345,20 +363,25 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         "request": { "model_name": "bigmodel" }
     });
 
-    let client = super::http_client::shared();
+    let request = match build_request(RECOGNIZE_URL, &auth) {
+        Ok(request) => request,
+        Err(error) => {
+            return TestResult {
+                ok: false,
+                message: diag::fail_code(
+                    "doubao/flash-test",
+                    "http_client",
+                    ErrorCode::ConnectFailed,
+                    format!("Failed to initialize the HTTP client: {}", error),
+                ),
+                elapsed_ms: 0,
+                detail: String::new(),
+            };
+        }
+    };
     let start = Instant::now();
 
-    let mut req = client
-        .post(RECOGNIZE_URL)
-        .header("X-Api-Resource-Id", RESOURCE_ID)
-        .header("X-Api-Request-Id", uuid::Uuid::new_v4().to_string())
-        .header("X-Api-Sequence", "-1")
-        .header("Content-Type", "application/json");
-    for (name, value) in auth.headers() {
-        req = req.header(name, value);
-    }
-
-    let result = req
+    let result = request
         .json(&body)
         .timeout(super::connection::TEST_TIMEOUT)
         .send()
@@ -635,5 +658,66 @@ mod tests {
             result.message
         );
         assert_eq!(result.elapsed_ms, 0);
+    }
+
+    fn batch_config(app_id: &str, api_key: &str) -> AsrProviderConfig {
+        AsrProviderConfig {
+            provider: "doubao".to_string(),
+            api_key: api_key.to_string(),
+            app_id: app_id.to_string(),
+            extra: serde_json::Value::Null,
+        }
+    }
+
+    /// Both console generations send credentials in custom headers that reqwest does not strip
+    /// on a cross-host redirect. Each authenticated batch request must therefore use the
+    /// no-redirect client, keeping the credentials and the audio body on the source origin.
+    #[tokio::test]
+    async fn batch_request_does_not_follow_a_cross_origin_redirect() {
+        for (label, app_id, api_key, expected_headers) in [
+            (
+                "legacy console",
+                "legacy-app-id-marker",
+                "legacy-access-key-marker",
+                vec![
+                    "x-api-app-key: legacy-app-id-marker",
+                    "x-api-access-key: legacy-access-key-marker",
+                ],
+            ),
+            (
+                "current console",
+                "",
+                "current-api-key-marker",
+                vec!["x-api-key: current-api-key-marker"],
+            ),
+        ] {
+            let (url, source, destination) =
+                super::super::http_client::test_support::spawn_redirect_fixture();
+            let config = batch_config(app_id, api_key);
+            let auth = DoubaoAuth::from_config(&config);
+            let response = build_request(&url, &auth)
+                .expect("client builds")
+                .json(&serde_json::json!({ "audio": { "data": "private-audio-marker" } }))
+                .send()
+                .await
+                .expect("request completes");
+            let source_request = source.join().unwrap();
+            let destination_request = destination.join().unwrap();
+
+            assert!(
+                destination_request.is_none(),
+                "{label}: redirect received request: {:?}",
+                destination_request
+            );
+            assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+            let source_request = String::from_utf8_lossy(&source_request).to_ascii_lowercase();
+            for header in expected_headers {
+                assert!(source_request.contains(header), "{label}: missing {header}");
+            }
+            assert!(
+                source_request.contains("private-audio-marker"),
+                "{label}: audio body missing from the source request"
+            );
+        }
     }
 }

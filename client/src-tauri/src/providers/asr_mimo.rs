@@ -41,6 +41,20 @@ fn build_body(data_url: &str, language: &str) -> serde_json::Value {
     })
 }
 
+/// Authenticated request builder shared by recognition and the connection probe. The key is
+/// sent in a custom `api-key` header, which reqwest does not strip on a cross-host redirect,
+/// so the builder is the place that pins the no-redirect client.
+fn build_request(
+    url: &str,
+    config: &AsrProviderConfig,
+) -> Result<reqwest::RequestBuilder, &'static str> {
+    let client = super::http_client::shared_no_redirect()?;
+    Ok(client
+        .post(url)
+        .header("api-key", &config.api_key)
+        .header("Content-Type", "application/json"))
+}
+
 /// 解析 OpenAI chat 响应中的转写文本：choices[0].message.content。
 /// content 可能是字符串，也可能是分段数组，两种都兼容。
 fn extract_text(data: &serde_json::Value) -> String {
@@ -116,13 +130,17 @@ pub async fn transcribe(
         ),
     );
 
-    let client = super::http_client::shared();
+    let request = build_request(API_URL, config).map_err(|error| {
+        diag::fail_code(
+            SCOPE,
+            "http_client",
+            ErrorCode::ConnectFailed,
+            format!("Failed to initialize the HTTP client: {}", error),
+        )
+    })?;
     let start = Instant::now();
 
-    let resp = client
-        .post(API_URL)
-        .header("api-key", &config.api_key)
-        .header("Content-Type", "application/json")
+    let resp = request
         .json(&body)
         .timeout(request_timeout.unwrap_or(std::time::Duration::from_secs(60)))
         .send()
@@ -135,7 +153,6 @@ pub async fn transcribe(
                 format!("Request failed: {}", e),
             )
         })?;
-
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let http_summary = diag::http_summary(resp.status(), resp.headers());
 
@@ -184,13 +201,25 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let data_url = format!("data:audio/wav;base64,{}", wav_b64);
     let body = build_body(&data_url, "auto");
 
-    let client = super::http_client::shared();
+    let request = match build_request(API_URL, config) {
+        Ok(request) => request,
+        Err(error) => {
+            return TestResult {
+                ok: false,
+                message: diag::fail_code(
+                    "mimo/asr-test",
+                    "http_client",
+                    ErrorCode::ConnectFailed,
+                    format!("Failed to initialize the HTTP client: {}", error),
+                ),
+                elapsed_ms: 0,
+                detail: String::new(),
+            };
+        }
+    };
     let start = Instant::now();
 
-    let result = client
-        .post(API_URL)
-        .header("api-key", &config.api_key)
-        .header("Content-Type", "application/json")
+    let result = request
         .json(&body)
         .timeout(super::connection::TEST_TIMEOUT)
         .send()
@@ -234,5 +263,46 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             elapsed_ms,
             detail: String::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(api_key: &str) -> AsrProviderConfig {
+        AsrProviderConfig {
+            provider: "mimo".to_string(),
+            api_key: api_key.to_string(),
+            app_id: String::new(),
+            extra: serde_json::Value::Null,
+        }
+    }
+
+    /// The MiMo key travels in a custom `api-key` header, which reqwest does not strip on a
+    /// cross-host redirect. The request must therefore use the no-redirect client: the source
+    /// sees the key and the audio body, and the redirect target sees nothing.
+    #[tokio::test]
+    async fn request_does_not_follow_a_cross_origin_redirect() {
+        let (url, source, destination) =
+            super::super::http_client::test_support::spawn_redirect_fixture();
+        let response = build_request(&url, &config("mimo-api-key-marker"))
+            .expect("client builds")
+            .json(&serde_json::json!({ "audio": "private-audio-marker" }))
+            .send()
+            .await
+            .expect("request completes");
+        let source_request = source.join().unwrap();
+        let destination_request = destination.join().unwrap();
+
+        assert!(
+            destination_request.is_none(),
+            "redirect received request: {:?}",
+            destination_request
+        );
+        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        let source_request = String::from_utf8_lossy(&source_request).to_ascii_lowercase();
+        assert!(source_request.contains("api-key: mimo-api-key-marker"));
+        assert!(source_request.contains("private-audio-marker"));
     }
 }

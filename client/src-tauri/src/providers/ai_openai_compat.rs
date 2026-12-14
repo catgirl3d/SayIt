@@ -33,9 +33,16 @@ const TOKEN_CAP_FALLBACKS: &[u64] = &[4096, 1024];
 /// one of them; the fallback rewrites whichever field the body already uses.
 const TOKEN_CAP_FIELDS: [&str; 2] = ["max_tokens", "max_completion_tokens"];
 
-/// 共享客户端（带 User-Agent，缺了会被 nginx/WAF 网关拦成 403，见 `http_client`）
-fn http() -> &'static reqwest::Client {
-    super::http_client::shared()
+/// Credentialed client for this profile. MiMo sends its key in a custom `api-key` header,
+/// which reqwest does not strip on a cross-host redirect, so that profile must not follow
+/// redirects. Other OpenAI-compatible providers keep the redirect-following client because
+/// user base URLs may legitimately redirect.
+fn http(config: &AiProviderConfig) -> Result<&'static reqwest::Client, &'static str> {
+    if config.provider == "mimo" {
+        super::http_client::shared_no_redirect()
+    } else {
+        Ok(super::http_client::shared())
+    }
 }
 
 const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
@@ -305,6 +312,8 @@ fn is_max_token_size_error(body: &str) -> bool {
 
 /// One request attempt that settled without a usable success response.
 enum ChatSendError {
+    /// The credential-safe client could not be initialized (TLS backend failure).
+    ClientInit(&'static str),
     /// Transport-level failure; the caller formats it for its own scope.
     Send(reqwest::Error),
     /// Non-success HTTP response with the body already read for token-cap detection.
@@ -319,6 +328,12 @@ enum ChatSendError {
 /// cleanup share the same transport and HTTP failure messages.
 fn chat_send_failure(error: ChatSendError) -> String {
     match error {
+        ChatSendError::ClientInit(error) => diag::fail_code(
+            SCOPE,
+            "http_client",
+            ErrorCode::ConnectFailed,
+            format!("Failed to initialize the HTTP client: {}", error),
+        ),
         ChatSendError::Send(e) => diag::fail_code(
             SCOPE,
             "http_send",
@@ -359,12 +374,13 @@ async fn send_chat_with_token_fallback(
     fallback_caps: &[u64],
     timeout: std::time::Duration,
 ) -> Result<ChatResponse, ChatSendError> {
+    let client = http(config).map_err(ChatSendError::ClientInit)?;
     let mut cap = initial_token_cap(url, &config.model, token_cap(body).unwrap_or(0));
     let mut adjusted = false;
     loop {
         let attempt_body = with_token_cap(body, cap);
         let req = apply_provider_headers(
-            http().post(url).header("Content-Type", "application/json"),
+            client.post(url).header("Content-Type", "application/json"),
             config,
             url,
         );
@@ -778,6 +794,20 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
             }
             super::connection::success_result(elapsed_ms, detail)
         }
+        Err(ChatSendError::ClientInit(error)) => {
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            TestResult {
+                ok: false,
+                message: diag::fail_code(
+                    "ai/openai-compat-test",
+                    "http_client",
+                    ErrorCode::ConnectFailed,
+                    format!("Failed to initialize the HTTP client: {}", error),
+                ),
+                elapsed_ms,
+                detail: String::new(),
+            }
+        }
         Err(ChatSendError::Http {
             status,
             summary,
@@ -836,7 +866,15 @@ pub async fn list_models(config: &AiProviderConfig) -> Result<Vec<RemoteModelInf
         &format!("provider={} url={}", config.provider, url),
     );
 
-    let req = apply_provider_headers(http().get(&url), config, &url)
+    let client = http(config).map_err(|error| {
+        diag::fail_code(
+            SCOPE,
+            "http_client",
+            ErrorCode::ConnectFailed,
+            format!("Failed to initialize the HTTP client: {}", error),
+        )
+    })?;
+    let req = apply_provider_headers(client.get(&url), config, &url)
         .timeout(std::time::Duration::from_secs(30));
 
     let start = Instant::now();
@@ -1347,6 +1385,75 @@ mod tests {
             assert!(!error.contains(RESPONSE_MARKER), "{label}: {error}");
             server.join().expect("loopback server completed");
         }
+    }
+
+    /// MiMo AI sends its key in a custom `api-key` header in addition to Bearer, so reqwest
+    /// would forward it to a redirect target. The MiMo profile must use the no-redirect client:
+    /// the 307 surfaces as an HTTP error and the redirect target receives nothing.
+    #[tokio::test]
+    async fn mimo_polish_does_not_follow_a_cross_origin_redirect() {
+        let (api_url, source, destination) =
+            super::super::http_client::test_support::spawn_redirect_fixture();
+        let mut config = polish_config(&api_url);
+        config.provider = "mimo".to_string();
+        config.api_key = "mimo-api-key-marker".to_string();
+
+        let error = polish(TEST_INPUT, &config, None, None).await.unwrap_err();
+        let source_request = source.join().unwrap();
+        let destination_request = destination.join().unwrap();
+
+        assert!(
+            destination_request.is_none(),
+            "redirect received request: {:?}",
+            destination_request
+        );
+        assert!(error.contains("307"), "{error}");
+        let source_request = String::from_utf8_lossy(&source_request).to_ascii_lowercase();
+        let expected_api_key_header = format!("api-key: {}", config.api_key).to_ascii_lowercase();
+        assert!(source_request.contains(&expected_api_key_header));
+        assert!(source_request.contains(TEST_INPUT));
+    }
+
+    /// A non-MiMo OpenAI-compatible profile has no custom credential header, and its user base
+    /// URL may legitimately redirect; it must keep the redirect-following client.
+    #[tokio::test]
+    async fn non_mimo_polish_still_follows_a_legitimate_redirect() {
+        let (api_url, source, destination) =
+            super::super::http_client::test_support::spawn_redirect_fixture();
+
+        let _ = polish(TEST_INPUT, &polish_config(&api_url), None, None).await;
+        let _ = source.join().unwrap();
+        let destination_request = destination.join().unwrap();
+
+        assert!(
+            destination_request.is_some(),
+            "a non-MiMo profile no longer follows redirects"
+        );
+    }
+
+    /// Model discovery sends the same MiMo `api-key` header as cleanup, so the MiMo profile
+    /// must use the no-redirect client here too.
+    #[tokio::test]
+    async fn mimo_model_listing_does_not_follow_a_cross_origin_redirect() {
+        let (api_url, source, destination) =
+            super::super::http_client::test_support::spawn_redirect_fixture();
+        let mut config = polish_config(&api_url);
+        config.provider = "mimo".to_string();
+        config.api_key = "mimo-api-key-marker".to_string();
+
+        let error = list_models(&config).await.unwrap_err();
+        let source_request = source.join().unwrap();
+        let destination_request = destination.join().unwrap();
+
+        assert!(
+            destination_request.is_none(),
+            "redirect received request: {:?}",
+            destination_request
+        );
+        assert!(error.contains("307"), "{error}");
+        let source_request = String::from_utf8_lossy(&source_request).to_ascii_lowercase();
+        let expected_api_key_header = format!("api-key: {}", config.api_key).to_ascii_lowercase();
+        assert!(source_request.contains(&expected_api_key_header));
     }
 
     fn polish_config(api_url: &str) -> AiProviderConfig {
@@ -2511,13 +2618,10 @@ mod tests {
     #[test]
     fn sends_session_header_for_the_opencode_go_choice_through_a_relay() {
         let url = "https://relay.example.com/v1/chat/completions";
-        let request = apply_provider_headers(
-            http().post(url),
-            &opencode_header_config("opencode_go"),
-            url,
-        )
-        .build()
-        .expect("request builds");
+        let config = opencode_header_config("opencode_go");
+        let request = apply_provider_headers(http(&config).unwrap().post(url), &config, url)
+            .build()
+            .expect("request builds");
         assert_eq!(
             request
                 .headers()
@@ -2530,23 +2634,20 @@ mod tests {
     #[test]
     fn sends_session_header_for_an_opencode_host_with_the_generic_preset() {
         let url = "https://opencode.ai/zen/go/v1/chat/completions";
-        let request = apply_provider_headers(
-            http().post(url),
-            &opencode_header_config("openai_compat"),
-            url,
-        )
-        .build()
-        .expect("request builds");
+        let config = opencode_header_config("openai_compat");
+        let request = apply_provider_headers(http(&config).unwrap().post(url), &config, url)
+            .build()
+            .expect("request builds");
         assert!(request.headers().contains_key(OPENCODE_SESSION_HEADER));
     }
 
     #[test]
     fn omits_session_header_for_other_providers_and_hosts() {
         let url = "https://api.deepseek.com/v1/chat/completions";
-        let request =
-            apply_provider_headers(http().post(url), &opencode_header_config("deepseek"), url)
-                .build()
-                .expect("request builds");
+        let config = opencode_header_config("deepseek");
+        let request = apply_provider_headers(http(&config).unwrap().post(url), &config, url)
+            .build()
+            .expect("request builds");
         assert!(!request.headers().contains_key(OPENCODE_SESSION_HEADER));
     }
 
