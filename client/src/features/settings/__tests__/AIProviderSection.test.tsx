@@ -534,6 +534,149 @@ describe('AIProviderSection batch test summary', () => {
   })
 })
 
+describe('AIProviderSection blank keyless model labels', () => {
+  const blankOllama = (id: string, apiUrl = 'http://127.0.0.1:11434'): AiProfile => ({
+    ...blankProfile('ollama'),
+    id,
+    apiUrl,
+  })
+
+  async function openSavedCheck(profile: AiProfile): Promise<void> {
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [profile], activeId: profile.id })
+    render(<AIProviderSection />)
+    fireEvent.click(await screen.findByLabelText(t('ai.testAria', { title: t('aiProvider.noModel') })))
+  }
+
+  beforeEach(() => {
+    storeMocks.getSetting.mockReset()
+    storeMocks.setSetting.mockReset()
+    profileStoreMocks.loadAiProfiles.mockReset()
+    profileStoreMocks.saveAiProfiles.mockReset()
+    coreMocks.invoke.mockReset()
+    storeMocks.getSetting.mockImplementation(async (key: string) => key === 'workMode' ? 'local' : 'managed')
+    profileStoreMocks.saveAiProfiles.mockResolvedValue(undefined)
+  })
+
+  it('shows the default-model label and detail in the saved card success notice', async () => {
+    coreMocks.invoke.mockImplementation(async (command: string) => command === 'test_ai_connection'
+      ? {
+          ok: true,
+          message: '',
+          elapsed_ms: 120,
+          detail: 'Elapsed: 120ms\nModel: qwen2.5:7b\nSent: "test"\nReply: OK',
+        }
+      : undefined)
+    await openSavedCheck(blankOllama('p-blank-ok'))
+
+    const message = await screen.findByText(t('ai.msg.ok', {
+      model: t('ai.defaultModel'),
+      latency: '120ms',
+      grade: t('grade.instant'),
+    }))
+    const notice = message.closest('[role="status"]') as HTMLElement
+    expect(notice.textContent).toContain(t('ai.detail.model', { value: t('ai.defaultModel') }))
+    expect(notice.textContent).toContain(t('ai.detail.reply', { value: 'OK' }))
+  })
+
+  it.each([
+    { ms: 1500, key: 'ai.msg.slow' },
+    { ms: 2500, key: 'ai.msg.tooSlow' },
+  ] as const)('labels a $ms ms blank-model check as default ($key)', async ({ ms, key }) => {
+    coreMocks.invoke.mockImplementation(async (command: string) => command === 'test_ai_connection'
+      ? { ok: true, message: '', elapsed_ms: ms, detail: '' }
+      : undefined)
+    await openSavedCheck(blankOllama('p-blank-slow'))
+
+    await screen.findByText(t(key, {
+      model: t('ai.defaultModel'),
+      latency: formatLatency(ms),
+    }))
+  })
+
+  it('treats a whitespace-only saved keyless model as blank', async () => {
+    coreMocks.invoke.mockImplementation(async (command: string) => command === 'test_ai_connection'
+      ? { ok: true, message: '', elapsed_ms: 120, detail: '' }
+      : undefined)
+    await openSavedCheck({ ...blankOllama('p-blank-spaces'), model: '   ' })
+
+    await screen.findByText(t('ai.msg.ok', {
+      model: t('ai.defaultModel'),
+      latency: '120ms',
+      grade: t('grade.instant'),
+    }))
+    const call = coreMocks.invoke.mock.calls.find(([command]) => command === 'test_ai_connection')
+    expect((call?.[1] as { config: { model: string } }).config.model).toBe('')
+  })
+
+  it('shows the default-model label in a saved card failure notice', async () => {
+    coreMocks.invoke.mockImplementation(async (command: string) => command === 'test_ai_connection'
+      ? { ok: false, message: 'sayit_error:connect_failed:boom', elapsed_ms: 0, detail: '' }
+      : undefined)
+    await openSavedCheck(blankOllama('p-blank-fail'))
+
+    await screen.findByText(t('ai.msg.modelFailed', {
+      model: t('ai.defaultModel'),
+      message: t('err.connectFailed'),
+    }))
+  })
+
+  it('shows the default-model label in an incomplete-reply warning', async () => {
+    coreMocks.invoke.mockImplementation(async (command: string) => command === 'test_ai_connection'
+      ? { ok: false, message: 'sayit_error:empty_completion:The provider returned no reply', elapsed_ms: 0, detail: '' }
+      : undefined)
+    await openSavedCheck(blankOllama('p-blank-empty'))
+
+    const message = await screen.findByText(t('ai.msg.checkFailed', {
+      model: t('ai.defaultModel'),
+      message: t('err.provider.emptyCompletion'),
+    }))
+    expect(message.closest('[role="status"]')?.className).toContain('bg-warning/5')
+  })
+
+  it('shows the default-model label in every batch row for blank keyless profiles', async () => {
+    const okProfile = blankOllama('p-blank-batch-ok', 'http://127.0.0.1:11434/ok')
+    const failProfile = blankOllama('p-blank-batch-fail', 'http://127.0.0.1:11434/fail')
+    const emptyProfile = blankOllama('p-blank-batch-empty', 'http://127.0.0.1:11434/empty')
+    profileStoreMocks.loadAiProfiles.mockResolvedValue({
+      profiles: [okProfile, failProfile, emptyProfile],
+      activeId: okProfile.id,
+    })
+    coreMocks.invoke.mockImplementation(async (command: string, payload: { config: { api_url: string } }) => {
+      if (command !== 'test_ai_connection') return undefined
+      if (payload.config.api_url.endsWith('/ok')) return { ok: true, message: '', elapsed_ms: 120 }
+      if (payload.config.api_url.endsWith('/empty')) {
+        return { ok: false, message: 'sayit_error:empty_completion:The provider returned no reply', elapsed_ms: 0 }
+      }
+      return { ok: false, message: 'sayit_error:connect_failed:boom', elapsed_ms: 0 }
+    })
+    render(<AIProviderSection />)
+    await screen.findAllByRole('radio')
+
+    fireEvent.click(screen.getByRole('button', { name: t('ai.testAll') }))
+
+    const expectedMessage = t('ai.msg.batchDone', {
+      parts: [
+        t('ai.msg.batchOk', { count: 1 }),
+        t('ai.msg.batchFail', { count: 2 }),
+      ].join(t('asr.listSeparator')),
+    })
+    const model = t('ai.defaultModel')
+    const expectedDetail = [
+      t('ai.msg.batchLineOk', { model, latency: '120ms' }),
+      t('ai.msg.batchLineFail', { model, message: t('err.connectFailed') }),
+      t('ai.msg.checkFailed', { model, message: t('err.provider.emptyCompletion') }),
+      '',
+      t('ai.msg.batchNote'),
+    ].join('\n')
+    const messageNode = await screen.findByText(expectedMessage)
+    expect(messageNode.nextElementSibling?.textContent).toBe(expectedDetail)
+    expect(coreMocks.invoke.mock.calls
+      .filter(([command]) => command === 'test_ai_connection')
+      .map(([, payload]) => (payload as { config: { model: string } }).config.model))
+      .toEqual(['', '', ''])
+  })
+})
+
 describe('AIProviderSection incomplete-reply and reasoning checks', () => {
   beforeEach(setupGroqChecks)
 

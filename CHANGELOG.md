@@ -53,6 +53,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Changing the microphone boost while the test in Audio settings is running now takes effect right away, and the test's level bars show how loud the signal is instead of stretching every signal to a similar height.
 
 #### AI Providers
+- In the AI service editor, a local Ollama service with no model name can now be tested before saving, and saving it no longer warns about a missing model. Connection results and "Test all" show "Default model" instead of an empty name.
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
 - AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.

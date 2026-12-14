@@ -1063,6 +1063,7 @@
   "ai.msg.tooSlow": "{model} connects, but a round trip takes {latency} — too slow to dictate with.",
   "ai.msg.slow": "{model} works, but a round trip takes {latency}, which is on the slow side.",
   "ai.msg.ok": "{model} works — one round trip in {latency} ({grade}).",
+  "ai.defaultModel": "Default model",
   "ai.msg.noModels": "The endpoint returned no models — type the model ID manually.",
   "ai.detail.provider": "Provider: {value}",
   "ai.detail.model": "Model: {value}",

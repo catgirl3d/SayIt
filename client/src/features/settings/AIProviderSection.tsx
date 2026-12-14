@@ -179,17 +179,28 @@ function isIncompleteReplyCode(code: string | undefined): boolean {
   return code === 'truncated_completion' || code === 'empty_completion'
 }
 
+/** Display-only label for verdict texts: a blank keyless model uses the native default. */
+function testModelLabel(model: string): string {
+  return model.trim() || t('ai.defaultModel')
+}
+
 /** Failure wording and tone: incomplete replies are a warning, everything else stays red. */
 function failureNotice(model: string, outcome: TestOutcome): { tone: FeedbackTone; message: string } {
   if (isIncompleteReplyCode(outcome.code)) {
-    return { tone: 'warning', message: t('ai.msg.checkFailed', { model, message: outcome.message }) }
+    return {
+      tone: 'warning',
+      message: t('ai.msg.checkFailed', { model: testModelLabel(model), message: outcome.message }),
+    }
   }
   // The connection worked; only the selected level was rejected. The dedicated message
   // already explains that, so it must not be wrapped in "isn't working".
   if (outcome.code === 'provider_reasoning_effort_invalid') {
     return { tone: 'error', message: outcome.message }
   }
-  return { tone: 'error', message: t('ai.msg.modelFailed', { model, message: outcome.message }) }
+  return {
+    tone: 'error',
+    message: t('ai.msg.modelFailed', { model: testModelLabel(model), message: outcome.message }),
+  }
 }
 
 /** Baseline snapshot for determining dirty state: model list is included, check outcome is excluded */
@@ -245,14 +256,15 @@ function latencyTone(ms: number): FeedbackTone {
 
 /** One-line verdict message */
 function successMessage(model: string, ms: number): string {
+  const modelLabel = testModelLabel(model)
   const grade = gradeLatency(ms)
   if (grade.tier === 'tooSlow') {
-    return t('ai.msg.tooSlow', { model, latency: formatLatency(ms) })
+    return t('ai.msg.tooSlow', { model: modelLabel, latency: formatLatency(ms) })
   }
   if (grade.tier === 'slow') {
-    return t('ai.msg.slow', { model, latency: formatLatency(ms) })
+    return t('ai.msg.slow', { model: modelLabel, latency: formatLatency(ms) })
   }
-  return t('ai.msg.ok', { model, latency: formatLatency(ms), grade: grade.label })
+  return t('ai.msg.ok', { model: modelLabel, latency: formatLatency(ms), grade: grade.label })
 }
 
 /** Full diagnostic readout following a successful test */
@@ -260,7 +272,7 @@ function successDetail(profile: AiProfile, outcome: TestOutcome): string {
   const grade = gradeLatency(outcome.elapsedMs)
   return [
     t('ai.detail.provider', { value: providerLabel(profile.provider) }),
-    t('ai.detail.model', { value: profile.model }),
+    t('ai.detail.model', { value: testModelLabel(profile.model) }),
     t('ai.detail.endpoint', { value: profile.apiUrl }),
     t('ai.detail.roundTrip', { latency: formatLatency(outcome.elapsedMs), grade: grade.label }),
     outcome.reply ? t('ai.detail.reply', { value: outcome.reply }) : '',
@@ -666,7 +678,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   async function runTest(profile: AiProfile): Promise<TestOutcome> {
     try {
       const result = await invoke<TestResult>('test_ai_connection', {
-        config: buildAiProviderConfig(profile),
+        config: buildAiProviderConfig({ ...profile, model: profile.model.trim() }),
       })
       if (result.ok) {
         return { ok: true, elapsedMs: result.elapsed_ms, reply: extractTestReply(result.detail), message: '' }
@@ -714,7 +726,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     }
 
     const testModel = pendingModels[0] ?? ''
-    if (!testModel) {
+    if (draftNeedsKey && !testModel) {
       setNotice({ tone: 'warning', scope: 'editor', message: t('ai.err.testNoModel') })
       return
     }
@@ -842,7 +854,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       setNotice({ tone: 'warning', scope: 'list', message: t('ai.msg.savedNoKey', { count: created }) })
       return
     }
-    if (models.length === 0) {
+    if (draftNeedsKey && models.length === 0) {
       setNotice({ tone: 'warning', scope: 'list', message: t('ai.msg.savedNoModel') })
       return
     }
@@ -913,17 +925,20 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       activeId,
     )
 
-    const rows = results.map(({ item, result }) => result.ok
-      ? {
-        ok: true,
-        line: t('ai.msg.batchLineOk', { model: item.model, latency: formatLatency(result.elapsedMs) }),
-      }
-      : {
-        ok: false,
-        line: isIncompleteReplyCode(result.code)
-          ? t('ai.msg.checkFailed', { model: item.model, message: result.message })
-          : t('ai.msg.batchLineFail', { model: item.model, message: result.message }),
-      })
+    const rows = results.map(({ item, result }) => {
+      const model = testModelLabel(item.model)
+      return result.ok
+        ? {
+          ok: true,
+          line: t('ai.msg.batchLineOk', { model, latency: formatLatency(result.elapsedMs) }),
+        }
+        : {
+          ok: false,
+          line: isIncompleteReplyCode(result.code)
+            ? t('ai.msg.checkFailed', { model, message: result.message })
+            : t('ai.msg.batchLineFail', { model, message: result.message }),
+        }
+    })
 
     setNotice({
       ...composeBatchSummary(rows, profiles.length, AI_BATCH_SUMMARY_KEYS),
