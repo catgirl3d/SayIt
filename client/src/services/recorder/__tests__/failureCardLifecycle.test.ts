@@ -623,8 +623,9 @@ describe('recorder failure cards', () => {
     const finalRecorder = new RecorderOrchestrator()
     prepareRun(finalRecorder, 91)
     callbacksFor(finalRecorder).onFinal?.(makeFinal({ asrText: '', llmText: '' }))
-    await flushMicrotasks()
-    expect(overlayPayloads('present_overlay').map((payload) => payload.state)).toContain('toast')
+    await vi.waitFor(() => expect(
+      overlayPayloads('present_overlay').map((payload) => payload.state),
+    ).toContain('toast'))
     expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
   })
 
@@ -3645,6 +3646,389 @@ describe('run completion', () => {
       failureTitle: t('recorder.protocolIncompleteTitle'),
       cardToken: recording.runId,
     })
+  })
+})
+
+describe('final result processing', () => {
+  it('keeps AI formatting when post-processing the final text', async () => {
+    harness.settings.set('textPostProcess', { stripTrailingPunctuation: true })
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 701, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ llmText: 'Polished words.' }))
+
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'Polished words.' }),
+    ))
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('stores the transformed final text in History', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'replace-words', from: 'recognized words', to: 'replaced words', enabled: true },
+    ])
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 702, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()[0]).toMatchObject({ llmText: 'replaced words' })
+  })
+
+  it('writes an all-whitespace final as an empty no-transcript record', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 703, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrText: '   ', llmText: '   ' }))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+
+    expect(writtenRecords()[0]).toMatchObject({
+      charCount: 0,
+      isEmpty: true,
+      failReason: t('recorder.noTranscript'),
+      failReasonCode: 'no_transcript',
+    })
+  })
+
+  it('shows the dictionary warning on the empty-after-processing card and record', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'erase-words', from: 'recognized words', to: '', enabled: true },
+    ])
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 704, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()[0]).toMatchObject({
+      failReason: t('recorder.emptyAfterProcessing'),
+      failReasonCode: 'empty_after_processing',
+      isEmpty: true,
+    })
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'failure',
+      failureTitle: t('recorder.emptyAfterProcessingTitle'),
+      failureDetail: t('recorder.emptyAfterProcessingDetail'),
+      warning: t('asr.deepgramKeytermLimitWarning'),
+    })
+  })
+
+  it('updates the empty-after-processing card to no recovery when audio was not retained', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'erase-words', from: 'recognized words', to: '', enabled: true },
+    ])
+    harness.settings.set('audioRetentionEnabled', false)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 705, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()).toHaveLength(1)
+    expect(writtenRecords()[0]?.audioFilePath).toBeUndefined()
+    await vi.waitFor(() => expect(latestPayload('update_overlay_state')).toMatchObject({
+      state: 'failure',
+      cardToken: 705,
+      failureRecovery: 'none',
+    }))
+  })
+
+  it('ignores an Esc queued before the empty-after-processing card while its record is written', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'erase-words', from: 'recognized words', to: '', enabled: true },
+    ])
+    const addHistory = deferred<void>()
+    const storage = installHistoryStorage({ addHistory: addHistory.promise })
+    const recorder = await createInitializedRecorder()
+    await enterProcessing(recorder, 706)
+
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'failure' && payload.cardToken === 706
+    ))).toBe(true)
+
+    pressEscapeDuringProcessing(706)
+    expect(recorder.getState()).toBe('processing')
+
+    addHistory.resolve()
+    await settleHistoryWrites()
+
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+    expect(storage.records.size).toBe(1)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.state === 'failure'
+      && payload.cardToken === 706
+      && payload.failureRecovery === 'history'
+    ))).toBe(true)
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('shows the fallback card with the dictionary warning when text transforms throw', async () => {
+    vi.spyOn(textPostProcess, 'applyTextTransforms').mockRejectedValue(new Error('transform failed'))
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 707, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'fallback'
+    ))).toBe(true))
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'fallback',
+      fallbackText: 'recognized words',
+      fallbackReason: 'text_transform_failed',
+      warning: t('asr.deepgramKeytermLimitWarning'),
+    })
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it.each([
+    { name: 'processing', late: false },
+    { name: 'late', late: true },
+  ])('settles an empty final whose text transforms throw ($name)', async ({ late }) => {
+    vi.spyOn(textPostProcess, 'applyTextTransforms').mockRejectedValue(new Error('transform failed'))
+    const runId = late ? 709 : 708
+    const recorder = new RecorderOrchestrator()
+    let callbacks: TranscriptionCallbacks
+    if (late) {
+      callbacks = await enterTimeoutGrace(recorder, runId)
+      harness.invoke.mockClear()
+    } else {
+      prepareRun(recorder, runId, 1, 'processing')
+      callbacks = callbacksFor(recorder)
+    }
+
+    callbacks.onFinal?.(makeFinal({ asrText: '', llmText: '' }))
+    if (late) {
+      await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+      expect(overlayPayloads('present_overlay')).toHaveLength(0)
+    } else {
+      await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+        state: 'toast',
+        toastText: t('overlay.toastNoSpeech'),
+        toastTone: 'warn',
+      }))
+    }
+
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().activeRunId).toBe(0)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+  })
+
+  it('adds the dictionary toast to the no-speech notice for an empty final', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 710, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({
+      asrText: '',
+      llmText: '',
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    }))
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: `${t('overlay.toastNoSpeech')} · ${t('asr.deepgramKeytermLimitToast')}`,
+      toastTone: 'warn',
+    }))
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+  })
+
+  it.each([
+    { name: 'suppression off and History on', suppress: false, historyEnabled: true },
+    { name: 'suppression on and History off', suppress: true, historyEnabled: false },
+  ])('shows the dictionary toast for an empty late final ($name)', async ({ suppress, historyEnabled }) => {
+    harness.settings.set('suppressLateFinalInsertion', suppress)
+    harness.settings.set('historyEnabled', historyEnabled)
+    const runId = suppress ? 712 : 711
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, runId)
+    harness.invoke.mockClear()
+
+    callbacks.onFinal?.(makeFinal({
+      asrText: '',
+      llmText: '',
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    }))
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: t('asr.deepgramKeytermLimitToast'),
+      toastTone: 'warn',
+    }))
+    await settleHistoryWrites()
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+  })
+
+  it.each([
+    { name: 'History write succeeds', failHistory: false },
+    { name: 'History write fails', failHistory: true },
+  ])('shows the dictionary toast only for a saved suppressed late final ($name)', async ({ failHistory }) => {
+    harness.settings.set('suppressLateFinalInsertion', true)
+    const runId = failHistory ? 714 : 713
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, runId)
+    if (failHistory) {
+      harness.addHistory.mockRejectedValueOnce(new Error('history unavailable'))
+    }
+    harness.invoke.mockClear()
+
+    callbacks.onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+
+    if (failHistory) {
+      await vi.waitFor(() => expect(recorder.testSeam().activeRunId).toBe(0))
+      await settleHistoryWrites()
+      await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+      expect(overlayPayloads('present_overlay').some((payload) => (
+        String(payload.toastText ?? '').includes(t('asr.deepgramKeytermLimitToast'))
+      ))).toBe(false)
+    } else {
+      await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+        state: 'toast',
+        toastText: t('asr.deepgramKeytermLimitToast'),
+        toastTone: 'warn',
+      }))
+      await settleHistoryWrites()
+    }
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+  })
+
+  it('writes late final History metadata from the timed-out snapshot', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 715)
+    const seam = recorder.testSeam()
+    const context = seam.timedOutProcessingContext
+    expect(context).not.toBeNull()
+    if (!context) throw new Error('expected a timed-out processing context')
+    expect(seam.currentPromptResolution).toBeNull()
+    expect(seam.currentActiveAppContext).toBeNull()
+    seam.timedOutProcessingContext = {
+      ...context,
+      appContext: {
+        processName: 'snapshot-process',
+        windowTitle: 'Snapshot Window',
+        windowClass: 'SnapshotClass',
+      },
+      promptResolution: {
+        appId: 'snapshot-app',
+        appName: 'Snapshot App',
+        preset: {
+          id: 'snapshot-preset',
+          name: 'Snapshot Preset',
+          systemPrompt: 'Base',
+          builtin: true,
+        },
+        systemPrompt: 'Resolved snapshot prompt',
+        summary: 'Snapshot summary',
+      },
+    }
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()[0]).toMatchObject({
+      processName: 'snapshot-process',
+      windowTitle: 'Snapshot Window',
+      appId: 'snapshot-app',
+      appName: 'Snapshot App',
+      promptPresetId: 'snapshot-preset',
+      promptPresetName: 'Snapshot Preset',
+      promptSummary: 'Snapshot summary',
+    })
+  })
+
+  it('shows the fallback card when insertion throws after checking the target', async () => {
+    // Fault injection: in production disableEscapeAction and PasteService swallow their errors.
+    // This pins the defensive catch that moves to deliverFinalText.
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 716, 1, 'processing')
+    recorder.testSeam().cachedProbeResult = {
+      editable: true,
+      hwnd: '0x1',
+      process: 'Editor',
+      detail: 'editable',
+    }
+    vi.spyOn(recorder.testSeam().overlayService, 'disableEscapeAction')
+      .mockRejectedValue(new Error('escape action unavailable'))
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'fallback'
+    ))).toBe(true))
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'fallback',
+      fallbackText: 'recognized words',
+      fallbackReason: 'paste_exception',
+      warning: t('asr.deepgramKeytermLimitWarning'),
+    })
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('keeps a late final blocked from new recordings until its insertion finishes', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 717)
+    const pasteGate = deferred<void>()
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'paste_text') await pasteGate.promise
+      return defaultInvoke?.(command, args)
+    })
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(
+      harness.invoke.mock.calls.some(([command]) => command === 'paste_text'),
+    ).toBe(true))
+    expect(recorder.testSeam().finalizingLateRunId).toBe(717)
+
+    recorder.testSeam().cachedPresets = [{ id: 'intent', name: 'Intent', systemPrompt: '', builtin: true }]
+    const blocked = await startRealRecording(recorder)
+    expect(blocked.start).not.toHaveBeenCalled()
+    expect(blocked.runId).toBe(717)
+    expect(recorder.getState()).toBe('idle')
+
+    pasteGate.resolve()
+    await settleHistoryWrites()
+    await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+  })
+
+  it('discards the record and shows no dictionary toast when Esc cancels an empty final write', async () => {
+    const runId = 718
+    const addHistory = deferred<void>()
+    const storage = installHistoryStorage({ addHistory: addHistory.promise })
+    const recorder = await createInitializedRecorder()
+    await enterProcessing(recorder, runId)
+
+    callbacksFor(recorder).onFinal?.(makeFinal({
+      asrText: '',
+      llmText: '',
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    }))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const presentCountBeforeEscape = overlayPayloads('present_overlay').length
+
+    pressEscapeDuringProcessing(runId)
+    expect(recorder.getState()).toBe('idle')
+
+    addHistory.resolve()
+    await settleHistoryWrites()
+
+    expect(storage.records.size).toBe(0)
+    const presentedAfterEscape = overlayPayloads('present_overlay').slice(presentCountBeforeEscape)
+    expect(presentedAfterEscape.some((payload) => (
+      String(payload.toastText ?? '').includes(t('asr.deepgramKeytermLimitToast'))
+    ))).toBe(false)
   })
 })
 
