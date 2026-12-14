@@ -9,7 +9,6 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   completion: 'open',
   asrWarning: null,
   textInsertionInFlight: false,
-  captureReady: null,
   acceptingAudio: false,
   capture: null,
   finalReceivedAt: 0,

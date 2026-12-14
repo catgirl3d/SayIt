@@ -1769,10 +1769,6 @@ export class RecorderOrchestrator {
       selectionAiConfig,
     })
 
-    // Wrap the async setup so stopRecording can wait for it
-    let resolveCaptureReady: () => void
-    this.run.captureReady = new Promise<void>((resolve) => { resolveCaptureReady = resolve })
-
     let capture: RunCaptureOpening | undefined
     try {
       const captureCallbacks = {
@@ -1815,7 +1811,6 @@ export class RecorderOrchestrator {
         provider.connect(this.buildProviderCallbacks()),
         capture.opened,
       ])
-      resolveCaptureReady!()
       if (!this.isRunCurrent(runId)) {
         return
       }
@@ -1878,7 +1873,6 @@ export class RecorderOrchestrator {
       }
 
     } catch (error) {
-      resolveCaptureReady!()
       if (!this.isRunCurrent(runId)) return
       await this.abortFailedStart(runId, provider, error, capture)
     }
@@ -1978,17 +1972,7 @@ export class RecorderOrchestrator {
     const runId = this.activeRunId
     this.clearMicMutedAutoCancelTimer()
 
-    // Wait for capture setup to complete (getUserMedia + AudioWorklet can take time)
-    if (this.run.captureReady) {
-      try {
-        await Promise.race([
-          this.run.captureReady,
-          new Promise<void>((resolve) => setTimeout(resolve, 3000)), // 3s max wait
-        ])
-      } catch { /* ignore */ }
-      this.run.captureReady = null
-    }
-    if (this.state !== 'recording' || !this.isRunCurrent(runId)) return
+    if (!this.isRunCurrent(runId)) return
 
     this.overlayService.stopListeningTicker()
     addRuntimeEvent('info', 'recorder', 'Recording stopped')
