@@ -5,11 +5,8 @@ import { loadSelectionAiConfig } from '../transcription/selectionAi'
 import { DEEPGRAM_KEYTERM_LIMIT, type AiFailureReason } from '../transcription/types'
 import { resolveServerModeAiProvider } from '../transcription/aiOutcome'
 import {
-  CUSTOM_ASR_PROVIDER,
   formatAsrHistoryProvider,
-  formatCustomAsrHistoryProvider,
   isStreamingDisplayReady,
-  resolveQwenOmniModel,
 } from '@/lib/asrModels'
 import {
   getPromptPresets,
@@ -47,6 +44,7 @@ import {
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
   resolveAiCleanupFailure,
+  emptyResultAsrProvider,
   type MicLevel,
 } from './helpers'
 import {
@@ -1051,18 +1049,7 @@ export class RecorderOrchestrator {
           this.run.promptResolution,
           this.run.appContext,
         )
-        const hasQwen38OmniMetadata = result.asrEngine === 'qwen_omni'
-          && result.asrModel === resolveQwenOmniModel('qwen_omni_38_realtime')
-        const shouldPersistAsrModel = Boolean(result.asrModel)
-          && (
-            hasQwen38OmniMetadata
-            || result.asrEngine === 'openai_transcribe'
-            || result.asrEngine === 'gemini_transcribe'
-            || result.asrEngine === 'gemini_live'
-            || result.asrEngine === 'openrouter_transcribe'
-            || result.asrEngine === 'soniox'
-            || result.asrEngine === CUSTOM_ASR_PROVIDER
-          )
+        const asrProvider = emptyResultAsrProvider(result)
         void (async () => {
           await this.history.write({
             runId,
@@ -1087,11 +1074,7 @@ export class RecorderOrchestrator {
               failReasonCode: 'no_transcript',
               aiSource: result.aiSource,
               aiStatus: result.aiStatus,
-              ...(shouldPersistAsrModel && {
-                asrProvider: result.asrEngine === CUSTOM_ASR_PROVIDER
-                  ? formatCustomAsrHistoryProvider(result.asrModel ?? '')
-                  : result.asrModel,
-              }),
+              ...(asrProvider !== undefined && { asrProvider }),
               ...historyMeta,
             }),
           })

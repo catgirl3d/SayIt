@@ -8,10 +8,16 @@ import {
   judgeOsMicMute,
   createHistoryRecordId,
   resolveAiCleanupFailure,
+  emptyResultAsrProvider,
   MIC_NO_SIGNAL_PEAK_THRESHOLD,
   MIC_LOW_RMS_THRESHOLD,
   OS_MIC_MUTE_CONFIRM_SAMPLES,
 } from '../helpers'
+import {
+  CUSTOM_ASR_PROVIDER,
+  formatCustomAsrHistoryProvider,
+  resolveQwenOmniModel,
+} from '@/lib/asrModels'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -169,5 +175,50 @@ describe('resolveAiCleanupFailure', () => {
     expect(resolveAiCleanupFailure({ aiSource: 'custom', aiStatus: 'skipped' })).toBeUndefined()
     expect(resolveAiCleanupFailure({ aiSource: 'server', aiStatus: 'unavailable' })).toBeUndefined()
     expect(resolveAiCleanupFailure({ aiSource: 'none', aiStatus: 'skipped' })).toBeUndefined()
+  })
+})
+
+describe('emptyResultAsrProvider', () => {
+  it.each([
+    'openai_transcribe',
+    'gemini_transcribe',
+    'gemini_live',
+    'openrouter_transcribe',
+    'soniox',
+  ])('keeps the model of %s', (asrEngine) => {
+    expect(emptyResultAsrProvider({ asrEngine, asrModel: 'model-x' })).toBe('model-x')
+  })
+
+  it('prefixes the model of a custom ASR endpoint', () => {
+    expect(emptyResultAsrProvider({ asrEngine: CUSTOM_ASR_PROVIDER, asrModel: 'custom-model-x' }))
+      .toBe(formatCustomAsrHistoryProvider('custom-model-x'))
+  })
+
+  it.each([
+    {
+      name: 'keeps the Qwen 3.8 Omni model',
+      asrModel: resolveQwenOmniModel('qwen_omni_38_realtime'),
+      expected: resolveQwenOmniModel('qwen_omni_38_realtime'),
+    },
+    {
+      name: 'drops another Qwen Omni model',
+      asrModel: 'qwen3.5-omni-plus-realtime',
+      expected: undefined,
+    },
+  ])('$name', ({ asrModel, expected }) => {
+    expect(emptyResultAsrProvider({ asrEngine: 'qwen_omni', asrModel })).toBe(expected)
+  })
+
+  it.each([
+    { name: 'an unsupported engine', result: { asrEngine: 'deepgram', asrModel: 'nova-3' } },
+    { name: 'a supported engine without a model', result: { asrEngine: 'soniox', asrModel: undefined } },
+    { name: 'a supported engine with an empty model', result: { asrEngine: 'soniox', asrModel: '' } },
+    { name: 'custom ASR with an empty model', result: { asrEngine: CUSTOM_ASR_PROVIDER, asrModel: '' } },
+    {
+      name: 'a Qwen 3.8 model from another engine',
+      result: { asrEngine: 'deepgram', asrModel: resolveQwenOmniModel('qwen_omni_38_realtime') },
+    },
+  ])('returns undefined for $name', ({ result }) => {
+    expect(emptyResultAsrProvider(result)).toBeUndefined()
   })
 })
