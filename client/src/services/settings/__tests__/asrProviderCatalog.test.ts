@@ -20,6 +20,7 @@ import {
   parseAsrProfiles,
   providersOfPlatform,
   resolveActiveAsrProfile,
+  resolveAsrRequestMetadata,
   supportsBatchAsr,
   type AsrProfile,
 } from '@/services/settings/asrProviderCatalog'
@@ -89,6 +90,23 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     expect(provider?.blurb).toMatch(/after you finish speaking/i)
     expect(provider?.blurb).toMatch(/does not mean live captions/i)
     expect(provider?.blurb).not.toMatch(/more accurate|faster|cheaper|superior/i)
+  })
+
+  it('shows on every Omni card the model the request and metadata actually use', () => {
+    const omniEntries = ASR_PROVIDERS.filter((entry) => entry.omni)
+    expect(omniEntries.length).toBeGreaterThan(0)
+    for (const entry of omniEntries) {
+      const requestProfile = emptyAsrProfile(entry.id)
+      const config = buildAsrProviderConfig(requestProfile, 'auto')
+
+      expect(requestProfile.model).toBe(entry.model)
+      expect(config.provider).toBe('qwen_omni')
+      expect(config.extra).toMatchObject({ model: entry.model })
+      expect(resolveAsrRequestMetadata(requestProfile)).toEqual({
+        engine: 'qwen_omni',
+        model: entry.model,
+      })
+    }
   })
 
   /** The catalog order is the recommendation order (card order); the first two are pinned. */
@@ -535,7 +553,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
       provider: 'qwen_omni_35_flash',
       apiKey: 'qwen35-key',
     }])
-    expect(qwen35.model).toBe('qwen3.5-omni-flash')
+    expect(qwen35.model).toBe('qwen3.5-omni-flash-realtime')
     expect(buildAsrProviderConfig(qwen35, 'uk').extra).toEqual({
       model: 'qwen3.5-omni-flash-realtime',
       instructions: undefined,
@@ -659,6 +677,58 @@ describe('parseAsrProfiles check invalidation on model substitution', () => {
 
     expect(p.model).toBe('qwen-audio-3.1-asr-flash-streaming')
     expect(p.check).toBeUndefined()
+  })
+
+  it('normalizes the pre-realtime Omni ids and keeps the check, which ran against the realtime id', () => {
+    const at = Date.now()
+    const check = { ok: true, at, latencyMs: 90, audioSec: 2 }
+    const [plus, flash, currentPlus, currentFlash] = parseAsrProfiles([
+      { id: 'omni-plus-old', provider: 'qwen_omni_35_plus', apiKey: 'key', omniPrompt: 'P', model: 'qwen3.5-omni-plus', check },
+      { id: 'omni-flash-old', provider: 'qwen_omni_35_flash', apiKey: 'key', omniPrompt: 'P', model: 'qwen3.5-omni-flash', check },
+      { id: 'omni-plus-current', provider: 'qwen_omni_35_plus', apiKey: 'key', omniPrompt: 'P', model: 'qwen3.5-omni-plus-realtime', check },
+      { id: 'omni-flash-current', provider: 'qwen_omni_35_flash', apiKey: 'key', omniPrompt: 'P', model: 'qwen3.5-omni-flash-realtime', check },
+    ])
+
+    expect(plus).toMatchObject({
+      id: 'omni-plus-old', model: 'qwen3.5-omni-plus-realtime', apiKey: 'key', omniPrompt: 'P',
+    })
+    expect(plus.check).toEqual({ ...check, reason: undefined })
+    expect(flash).toMatchObject({
+      id: 'omni-flash-old', model: 'qwen3.5-omni-flash-realtime', apiKey: 'key', omniPrompt: 'P',
+    })
+    expect(flash.check).toEqual({ ...check, reason: undefined })
+    expect(currentPlus.model).toBe('qwen3.5-omni-plus-realtime')
+    expect(currentPlus.check).toEqual({ ...check, reason: undefined })
+    expect(currentFlash.model).toBe('qwen3.5-omni-flash-realtime')
+    expect(currentFlash.check).toEqual({ ...check, reason: undefined })
+  })
+
+  it('drops the check of a pre-realtime Omni id stored under the other Omni provider', () => {
+    const [p] = parseAsrProfiles([{
+      id: 'omni-crossed',
+      provider: 'qwen_omni_35_flash',
+      apiKey: 'key',
+      model: 'qwen3.5-omni-plus',
+      check: { ok: true, at: Date.now(), latencyMs: 90, audioSec: 2 },
+    }])
+
+    expect(p.model).toBe('qwen3.5-omni-flash-realtime')
+    expect(p.check).toBeUndefined()
+  })
+
+  it('keeps the check of a custom endpoint whose model is named like a pre-realtime Omni id', () => {
+    const at = Date.now()
+    const check = { ok: true, at, latencyMs: 90, audioSec: 2 }
+    const [custom] = parseAsrProfiles([{
+      id: 'custom-omni-name',
+      provider: CUSTOM_ASR_PROVIDER,
+      baseUrl: 'https://dashscope.example.test/compatible-mode/v1',
+      model: 'qwen3.5-omni-plus',
+      check,
+    }])
+
+    expect(custom.model).toBe('qwen3.5-omni-plus')
+    expect(custom.check).toEqual({ ...check, reason: undefined })
   })
 
   it('drops a failed check as well when the model changed', () => {

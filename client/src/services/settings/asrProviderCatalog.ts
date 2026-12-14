@@ -22,6 +22,9 @@ import {
   CUSTOM_ASR_PROVIDER,
   ELEVENLABS_ASR_MODEL,
   isQwenOmniProvider,
+  QWEN_OMNI_35_FLASH_MODEL,
+  QWEN_OMNI_35_PLUS_MODEL,
+  QWEN_OMNI_38_REALTIME_MODEL,
   resolveQwenOmniModel,
   SONIOX_ASR_MODEL,
 } from '@/lib/asrModels'
@@ -149,7 +152,7 @@ const OPENROUTER_TRANSCRIPTION_MODELS = [
  *
  * The label deliberately carries no model-name suffix (the model name sits on its own line
  * in small text); otherwise the card title would be blown up by a parenthesized string such
- * as "Qwen 3.5 Omni Plus (qwen3.5-omni-plus, ASR+AI)".
+ * as "Qwen 3.5 Omni Plus (qwen3.5-omni-plus-realtime, ASR+AI)".
  *
  * Each blurb should answer when to choose that provider and distinguish it from
  * the others. Earlier copy listed strengths independently (such as accuracy and
@@ -212,7 +215,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
   {
     id: 'qwen_omni_35_plus',
     get label() { return t('asrProvider.omniPlus') },
-    model: 'qwen3.5-omni-plus',
+    model: QWEN_OMNI_35_PLUS_MODEL,
     platform: 'qwen',
     availability: 'mainland_china',
     get blurb() { return t('asrProvider.omniPlusBlurb') },
@@ -221,7 +224,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
   {
     id: 'qwen_omni_35_flash',
     get label() { return t('asrProvider.omniFlash') },
-    model: 'qwen3.5-omni-flash',
+    model: QWEN_OMNI_35_FLASH_MODEL,
     platform: 'qwen',
     availability: 'mainland_china',
     get blurb() { return t('asrProvider.omniFlashBlurb') },
@@ -230,7 +233,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
   {
     id: 'qwen_omni_38_realtime',
     get label() { return t('asrProvider.omni38Realtime') },
-    model: 'qwen3.8-omni-flash-realtime',
+    model: QWEN_OMNI_38_REALTIME_MODEL,
     platform: 'qwen',
     availability: 'mainland_china',
     get blurb() { return t('asrProvider.omni38RealtimeBlurb') },
@@ -521,6 +524,14 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : ''
 }
 
+// The ids the Qwen 3.5 Omni cards displayed before the catalog showed the request
+// model; requests always sent the realtime id, so a check saved next to one of them
+// was made against the realtime model. Applies to the Qwen Omni entries only.
+const LEGACY_QWEN_OMNI_CHECK_MODELS: ReadonlyMap<string, string> = new Map([
+  ['qwen3.5-omni-plus', QWEN_OMNI_35_PLUS_MODEL],
+  ['qwen3.5-omni-flash', QWEN_OMNI_35_FLASH_MODEL],
+])
+
 /**
  * Tolerant parser for the stored profile list.
  *
@@ -534,6 +545,11 @@ function str(v: unknown): string {
  * survive a substitution. The same rule drops a check when the tested model cannot be
  * established (legacy entries without a saved model) — a check whose provenance is
  * unknown is not treated as valid.
+ *
+ * The pre-realtime Qwen 3.5 Omni ids that the cards displayed before the catalog
+ * showed the request model are an exception: requests always sent the realtime id,
+ * so a check saved next to one of those ids was made against the realtime model and
+ * stays valid.
  */
 export function parseAsrProfiles(raw: unknown): AsrProfile[] {
   if (!Array.isArray(raw)) return []
@@ -546,6 +562,9 @@ export function parseAsrProfiles(raw: unknown): AsrProfile[] {
     const entry = findAsrProvider(provider)
     if (!entry) continue
     const storedModel = str(v.model).trim()
+    const testedModel = entry.omni
+      ? LEGACY_QWEN_OMNI_CHECK_MODELS.get(storedModel) ?? storedModel
+      : storedModel
     const model = entry.customEndpoint
       ? storedModel
       : entry.models
@@ -570,7 +589,7 @@ export function parseAsrProfiles(raw: unknown): AsrProfile[] {
       workspaceId: str(v.workspaceId),
       omniPrompt: str(v.omniPrompt),
       ...(provider === 'deepgram' && { deepgramKeytermsEnabled: v.deepgramKeytermsEnabled === true }),
-      check: storedModel !== '' && storedModel === model ? parseCheck(v.check) : undefined,
+      check: storedModel !== '' && testedModel === model ? parseCheck(v.check) : undefined,
     })
   }
   return out

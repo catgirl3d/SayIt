@@ -109,15 +109,16 @@ export function formatAsrHistoryProvider(engine?: string, model?: string): strin
   return model || engine || 'cloud'
 }
 
-/**
- * ASR 供应商 key → 实际模型 ID 映射
- */
+export const QWEN_OMNI_35_PLUS_MODEL = 'qwen3.5-omni-plus-realtime'
+export const QWEN_OMNI_35_FLASH_MODEL = 'qwen3.5-omni-flash-realtime'
+export const QWEN_OMNI_38_REALTIME_MODEL = 'qwen3.8-omni-flash-realtime'
 
+/** ASR provider key → the Qwen Omni model ID that requests send. */
 const QWEN_OMNI_MODEL_MAP: Record<string, string> = {
-  qwen_omni_plus: 'qwen3.5-omni-plus-realtime',
-  qwen_omni_35_plus: 'qwen3.5-omni-plus-realtime',
-  qwen_omni_35_flash: 'qwen3.5-omni-flash-realtime',
-  qwen_omni_38_realtime: 'qwen3.8-omni-flash-realtime',
+  qwen_omni_plus: QWEN_OMNI_35_PLUS_MODEL,
+  qwen_omni_35_plus: QWEN_OMNI_35_PLUS_MODEL,
+  qwen_omni_35_flash: QWEN_OMNI_35_FLASH_MODEL,
+  qwen_omni_38_realtime: QWEN_OMNI_38_REALTIME_MODEL,
   qwen_omni_flash: 'qwen3-omni-flash-realtime',
   qwen_omni_turbo: 'qwen-omni-turbo-realtime',
 }
