@@ -2,7 +2,7 @@ import * as bridge from '../bridge'
 import { startCapture, stopCapture } from '../audio'
 import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '../transcription'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
-import { DEEPGRAM_KEYTERM_LIMIT, type AsrWarningCode, type AiFailureReason } from '../transcription/types'
+import { DEEPGRAM_KEYTERM_LIMIT, type AiFailureReason } from '../transcription/types'
 import { resolveServerModeAiProvider } from '../transcription/aiOutcome'
 import {
   CUSTOM_ASR_PROVIDER,
@@ -62,6 +62,7 @@ import {
 import { StartHandshake } from './startHandshake'
 import { RunHistoryWriter } from './runHistoryWriter'
 import { RecorderSettings } from './recorderSettings'
+import { createRunContext, type RunContext } from './runContext'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
@@ -79,8 +80,6 @@ type StateTransition =
   | ['recording', 'processing']
   | ['recording', 'idle']
   | ['processing', 'idle']
-
-type RunCompletion = 'open' | 'asr_text' | 'settled'
 
 const VALID_TRANSITIONS: StateTransition[] = [
   ['idle', 'recording'],
@@ -187,30 +186,19 @@ export class RecorderOrchestrator {
   private providerConnection: Promise<void> | null = null
   private runSequence = 0
   private activeRunId = 0
-  private activeRunMode: WorkMode | null = null
-  /** AI settings frozen when this run started; see the snapshot assignment in startRecordingInner. */
-  private activeRunAiConfig: { aiEnabled: boolean; aiMinDurationSec: number; providerAiExpected?: boolean } | null = null
+  private run: RunContext = createRunContext()
 
-  private recordStartPerf = 0
   private audioSentSamples = 0
   /** Wall time captured at stopRecording — used for history durationSec so it
    *  matches what the user saw on the overlay (not inflated by backend latency). */
   private wallTimeAtStopSec = 0
-  /** A run has exactly one terminal outcome; 'asr_text' means non-empty ASR arrived but the
-   *  final has not, and onDone finishes that run silently. */
-  private runCompletion: RunCompletion = 'open'
-  private activeAsrWarning: AsrWarningCode | null = null
-  private textInsertionInFlight = false
-  /** 迟到 final 正在完成历史/插入；此期间禁止新录音复用 Provider。 */
+  /** A late final is finishing history/insertion; during this time a new recording must not reuse the Provider. */
   private finalizingLateRunId = 0
-  /** Esc 仅在 processing 的可逆阶段允许取消；进入系统粘贴前永久关闭。 */
-  private processingCancelable = false
   /** Token of the active dismissible card; rejects dismissal events queued for a replaced card. */
   private activeFallbackToken = 0
   /** Guards against re-entrant startRecording calls during async setup and latches an early PTT release. */
   private readonly startHandshake = new StartHandshake()
   private processingTimeoutId: ReturnType<typeof setTimeout> | null = null
-  private finalReceivedAt = 0
   private timedOutProcessingContext: TimedOutProcessingContext | null = null
   private readonly history = new RunHistoryWriter((runId) => this.isRunCurrent(runId))
 
@@ -227,22 +215,12 @@ export class RecorderOrchestrator {
   private systemMuteApplied = false
   /** 延迟静音定时器（等提示音播完再静音）。 */
   private systemMuteTimerId: ReturnType<typeof setTimeout> | null = null
-  private currentActiveAppContext: ActiveAppContext | null = null
-  private currentPromptResolution: PromptResolution | null = null
-  /** Probe result captured at startRecording time (before audio capture begins).
-   *  Used by handleTextInsertion so we inject into the window that was focused
-   *  when the user started speaking, not whatever happens to be focused later. */
-  private cachedProbeResult: import('./PasteService').ProbeResult | null = null
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
   private readonly pasteService = new PasteService()
   private get provider(): TranscriptionProvider { return getProvider() }
   private recordedChunks: ArrayBuffer[] = []
-  private captureReadyPromise: Promise<void> | null = null
-  private activeCapture: { label: string; isVirtual: boolean | null } | null = null
-  /** Audio callbacks are ignored until provider.start succeeds. */
-  private captureAcceptingAudio = false
   /** 5-minute auto-stop timer for hands-free mode */
   private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
   /** 系统确认麦克风静音后的自动取消计时器，避免悬浮窗无限停留。 */
@@ -281,24 +259,24 @@ export class RecorderOrchestrator {
       set state(value) { recorder.state = value },
       get activeRunId() { return recorder.activeRunId },
       set activeRunId(value) { recorder.activeRunId = value },
-      get activeRunAiConfig() { return recorder.activeRunAiConfig },
-      set activeRunAiConfig(value) { recorder.activeRunAiConfig = value },
+      get activeRunAiConfig() { return recorder.run.aiConfig },
+      set activeRunAiConfig(value) { recorder.run.aiConfig = value },
       get audioSentSamples() { return recorder.audioSentSamples },
       set audioSentSamples(value) { recorder.audioSentSamples = value },
       get wallTimeAtStopSec() { return recorder.wallTimeAtStopSec },
       set wallTimeAtStopSec(value) { recorder.wallTimeAtStopSec = value },
       get recordedChunks() { return recorder.recordedChunks },
       set recordedChunks(value) { recorder.recordedChunks = value },
-      get finalHandledInCurrentRun() { return recorder.runCompletion === 'settled' },
-      set finalHandledInCurrentRun(value) { recorder.runCompletion = value ? 'settled' : 'open' },
+      get finalHandledInCurrentRun() { return recorder.run.completion === 'settled' },
+      set finalHandledInCurrentRun(value) { recorder.run.completion = value ? 'settled' : 'open' },
       get processingTimeoutId() { return recorder.processingTimeoutId },
       set processingTimeoutId(value) { recorder.processingTimeoutId = value },
-      get cachedProbeResult() { return recorder.cachedProbeResult },
-      set cachedProbeResult(value) { recorder.cachedProbeResult = value },
-      get currentActiveAppContext() { return recorder.currentActiveAppContext },
-      set currentActiveAppContext(value) { recorder.currentActiveAppContext = value },
-      get currentPromptResolution() { return recorder.currentPromptResolution },
-      set currentPromptResolution(value) { recorder.currentPromptResolution = value },
+      get cachedProbeResult() { return recorder.run.probeResult },
+      set cachedProbeResult(value) { recorder.run.probeResult = value },
+      get currentActiveAppContext() { return recorder.run.appContext },
+      set currentActiveAppContext(value) { recorder.run.appContext = value },
+      get currentPromptResolution() { return recorder.run.promptResolution },
+      set currentPromptResolution(value) { recorder.run.promptResolution = value },
       get cachedPresets() { return recorder.settings.current.presets },
       set cachedPresets(value) { recorder.settings.setPromptPresets(value) },
       get cachedUserStats() { return recorder.settings.current.userStats },
@@ -311,12 +289,12 @@ export class RecorderOrchestrator {
       set activeFallbackToken(value) { recorder.activeFallbackToken = value },
       get osMicMuted() { return recorder.volume.systemMuteConfirmed },
       set osMicMuted(value) { recorder.volume = { ...recorder.volume, systemMuteConfirmed: value } },
-      get recordStartPerf() { return recorder.recordStartPerf },
-      set recordStartPerf(value) { recorder.recordStartPerf = value },
+      get recordStartPerf() { return recorder.run.startPerf },
+      set recordStartPerf(value) { recorder.run.startPerf = value },
       get startRecordingLock() { return recorder.startHandshake.isStarting() },
       set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
-      get textInsertionInFlight() { return recorder.textInsertionInFlight },
-      set textInsertionInFlight(value) { recorder.textInsertionInFlight = value },
+      get textInsertionInFlight() { return recorder.run.textInsertionInFlight },
+      set textInsertionInFlight(value) { recorder.run.textInsertionInFlight = value },
       get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
       get cachedMicId() { return recorder.settings.current.micId },
       get subtitleModeActive() { return recorder.subtitleModeActive },
@@ -337,8 +315,8 @@ export class RecorderOrchestrator {
   reserveFileTranscription() {
     if (this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
     const mode = this.provider.mode
-    const localDictationActive = this.activeRunMode === 'local'
-      || (this.activeRunMode === null && mode === 'local' && (
+    const localDictationActive = this.run.mode === 'local'
+      || (this.run.mode === null && mode === 'local' && (
         this.state !== 'idle'
         || this.startHandshake.isStarting()
         || this.activeRunId !== 0
@@ -373,9 +351,9 @@ export class RecorderOrchestrator {
     }
     if (this.activeRunId === runId) {
       this.activeRunId = 0
-      this.activeRunMode = null
-      this.activeRunAiConfig = null
-      this.processingCancelable = false
+      this.run.mode = null
+      this.run.aiConfig = null
+      this.run.processingCancelable = false
     }
   }
 
@@ -487,7 +465,7 @@ export class RecorderOrchestrator {
   async acquireSystemAudio(): Promise<void> {
     const mode = this.provider.mode
     if (this.subtitleModeActive || this.state !== 'idle' || this.startHandshake.isStarting()
-      || this.textInsertionInFlight || this.finalizingLateRunId !== 0
+      || this.run.textInsertionInFlight || this.finalizingLateRunId !== 0
       || this.activeRunId !== 0 || this.timedOutProcessingContext) {
       throw new Error(t('systemAudio.busy'))
     }
@@ -544,7 +522,7 @@ export class RecorderOrchestrator {
       if (mode === 'cancel_recording') {
         // Esc 可能在录音 stop 已发起、事件尚在 dispatcher 队列时到达；若此时已进入
         // 可逆 processing，沿用同一 run token 取消，避免用户明明按了却被竞态吞掉。
-        if (this.state === 'processing' && this.processingCancelable) {
+        if (this.state === 'processing' && this.run.processingCancelable) {
           this.cancelProcessing(token)
         } else {
           void this.cancelRecording(token)
@@ -807,8 +785,8 @@ export class RecorderOrchestrator {
   }
 
   private getLiveElapsedSec() {
-    if (this.state === 'recording' && this.recordStartPerf > 0) {
-      return elapsedSecFromPerf(this.recordStartPerf)
+    if (this.state === 'recording' && this.run.startPerf > 0) {
+      return elapsedSecFromPerf(this.run.startPerf)
     }
     return this.getAudioDurationSec()
   }
@@ -822,7 +800,7 @@ export class RecorderOrchestrator {
       fromState: this.state,
       keepOverlay: Boolean(options?.keepOverlay),
       handsFreeMode: this.handsFreeMode,
-      textInsertionInFlight: this.textInsertionInFlight,
+      textInsertionInFlight: this.run.textInsertionInFlight,
     })
     this.clearProcessingTimeout()
     this.clearMicMutedAutoCancelTimer()
@@ -837,24 +815,11 @@ export class RecorderOrchestrator {
     // 安全网：若仍处于我们施加的系统静音中，确保恢复
     this.restoreSystemMuteIfNeeded()
     this.startHandshake.reset()
-    this.activeRunMode = null
-    this.activeRunAiConfig = null
-    this.captureAcceptingAudio = false
-    this.activeCapture = null
+    this.run = createRunContext()
     this.handsFreeMode = false
-    this.runCompletion = 'open'
-    this.activeAsrWarning = null
-    this.textInsertionInFlight = false
-    this.processingCancelable = false
-    this.captureReadyPromise = null
-    this.finalReceivedAt = 0
     this.history.clearPending()
-    this.currentActiveAppContext = null
-    this.currentPromptResolution = null
-    this.cachedProbeResult = null
     this.volume = createVolumeState()
     clearCapturedInsertionTarget()
-    this.recordStartPerf = 0
     if (!options?.preserveLateFinalContext) {
       this.timedOutProcessingContext = null
     }
@@ -984,8 +949,8 @@ export class RecorderOrchestrator {
     // moment must not enter the normal stopRecording, and the provider's late partial/error is
     // dropped by the run guard.
     if (!this.transition('processing')) return
-    this.runCompletion = 'settled'
-    this.processingCancelable = false
+    this.run.completion = 'settled'
+    this.run.processingCancelable = false
     this.overlayService.stopListeningTicker()
     this.restoreSystemMuteIfNeeded()
     this.recordedChunks = []
@@ -1018,13 +983,13 @@ export class RecorderOrchestrator {
       this.state !== 'processing'
       || token === 0
       || token !== this.activeRunId
-      || !this.processingCancelable
+      || !this.run.processingCancelable
     ) {
       addRuntimeEvent('info', 'recorder', 'Ignored Esc processing cancellation', {
         state: this.state,
         token,
         activeRunId: this.activeRunId,
-        processingCancelable: this.processingCancelable,
+        processingCancelable: this.run.processingCancelable,
       })
       return
     }
@@ -1033,7 +998,7 @@ export class RecorderOrchestrator {
     const historyArtifact = this.history.takePending(canceledRunId)
     this.clearProcessingTimeout()
     this.timedOutProcessingContext = null
-    this.processingCancelable = false
+    this.run.processingCancelable = false
     this.provider.cancel()
     this.recordedChunks = []
     this.finishRun(canceledRunId)
@@ -1065,18 +1030,18 @@ export class RecorderOrchestrator {
 
       onWarning: (code) => {
         const runId = this.activeRunId
-        if (!this.isRunCurrent(runId) || this.runCompletion === 'settled') return
-        if (code === DEEPGRAM_KEYTERM_LIMIT) this.activeAsrWarning = code
+        if (!this.isRunCurrent(runId) || this.run.completion === 'settled') return
+        if (code === DEEPGRAM_KEYTERM_LIMIT) this.run.asrWarning = code
       },
 
       onASR: (result) => {
         if (this.state !== 'processing') return
-        if (this.runCompletion === 'settled') return
+        if (this.run.completion === 'settled') return
         const runId = this.activeRunId
         if (!this.isRunCurrent(runId)) return
-        if (result.asrWarning === DEEPGRAM_KEYTERM_LIMIT) this.activeAsrWarning = result.asrWarning
+        if (result.asrWarning === DEEPGRAM_KEYTERM_LIMIT) this.run.asrWarning = result.asrWarning
         const hasText = Boolean(result.text && result.text.trim() !== '')
-        this.runCompletion = hasText ? 'asr_text' : 'settled'
+        this.run.completion = hasText ? 'asr_text' : 'settled'
         if (hasText) return
 
         // An empty ASR result is terminal for this run and suppresses protocol failure handling.
@@ -1086,8 +1051,8 @@ export class RecorderOrchestrator {
         const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
         const audioChunks = this.recordedChunks.slice()
         const historyMeta = this.buildHistoryMetadata(
-          this.currentPromptResolution,
-          this.currentActiveAppContext,
+          this.run.promptResolution,
+          this.run.appContext,
         )
         const hasQwen38OmniMetadata = result.asrEngine === 'qwen_omni'
           && result.asrModel === resolveQwenOmniModel('qwen_omni_38_realtime')
@@ -1142,8 +1107,8 @@ export class RecorderOrchestrator {
             asrMs: result.asrMs || 0,
             audioChunks: audioChunks.length,
             runId,
-            ...(this.activeAsrWarning && { asrWarning: this.activeAsrWarning }),
-          }, this.activeAsrWarning === DEEPGRAM_KEYTERM_LIMIT
+            ...(this.run.asrWarning && { asrWarning: this.run.asrWarning }),
+          }, this.run.asrWarning === DEEPGRAM_KEYTERM_LIMIT
             ? t('asr.deepgramKeytermLimitToast')
             : undefined)
           this.finishRun(runId)
@@ -1176,15 +1141,15 @@ export class RecorderOrchestrator {
           })
           return
         }
-        if (this.runCompletion === 'settled') {
+        if (this.run.completion === 'settled') {
           addRuntimeEvent('warn', 'recorder', 'Ignored duplicate final result')
           return
         }
-        this.runCompletion = 'settled'
+        this.run.completion = 'settled'
         // The first processing final cancels the timeout synchronously in the callback, so the
         // final and the timeout cannot both finish the run.
         this.clearProcessingTimeout()
-        this.finalReceivedAt = Date.now()
+        this.run.finalReceivedAt = Date.now()
 
         const localAudioDur = this.getAudioDurationSec()
         console.log('[ptt-diag] onFinal', {
@@ -1202,10 +1167,10 @@ export class RecorderOrchestrator {
           audioDurationSec: this.getAudioDurationSec(),
           wallTimeSec: this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : this.getAudioDurationSec(),
           suppressLateFinalInsertion: false,
-          promptResolution: this.currentPromptResolution ? { ...this.currentPromptResolution } : null,
-          appContext: this.currentActiveAppContext ? { ...this.currentActiveAppContext } : null,
+          promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
+          appContext: this.run.appContext ? { ...this.run.appContext } : null,
           audioChunks: this.recordedChunks.slice(),
-          probeResult: this.cachedProbeResult ? { ...this.cachedProbeResult } : null,
+          probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
         }, {
           allowInsertionWhenIdle: false,
           source: 'processing',
@@ -1214,23 +1179,23 @@ export class RecorderOrchestrator {
 
       onDone: () => {
         if (this.state !== 'processing') return
-        if (this.runCompletion === 'settled') return
-        if (this.textInsertionInFlight) return
+        if (this.run.completion === 'settled') return
+        if (this.run.textInsertionInFlight) return
         const runId = this.activeRunId
         this.clearProcessingTimeout()
-        if (this.runCompletion === 'asr_text') {
+        if (this.run.completion === 'asr_text') {
           this.finishRun(runId)
           this.resetToIdle()
           return
         }
-        this.runCompletion = 'settled'
+        this.run.completion = 'settled'
         const audioDurationSec = this.getAudioDurationSec()
         const wallTimeSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDurationSec
         const audioChunks = this.recordedChunks.slice()
-        const historyMeta = this.buildHistoryMetadata(this.currentPromptResolution, this.currentActiveAppContext)
+        const historyMeta = this.buildHistoryMetadata(this.run.promptResolution, this.run.appContext)
         const showFailure = audioDurationSec >= 0.5
         if (showFailure) {
-          this.processingCancelable = false
+          this.run.processingCancelable = false
           this.presentFailureCard(
             runId,
             t('recorder.protocolIncompleteTitle'),
@@ -1259,15 +1224,15 @@ export class RecorderOrchestrator {
           addRuntimeEvent('warn', 'backend', 'Ignored error callback from a stale session', { msg, state: this.state, runId })
           return
         }
-        if (this.runCompletion === 'settled') {
+        if (this.run.completion === 'settled') {
           addRuntimeEvent('warn', 'backend', 'Ignored error callback after the run settled', { msg, runId, state: this.state })
           return
         }
         const friendlyFailure = describeProviderError(msg)
         addRuntimeEvent('error', 'backend', msg)
         this.clearProcessingTimeout()
-        this.processingCancelable = false
-        this.runCompletion = 'settled'
+        this.run.processingCancelable = false
+        this.run.completion = 'settled'
 
         // Stop capture and enter a state that cannot trigger stopRecording again.
         let captureStop: Promise<void> | null = null
@@ -1283,8 +1248,8 @@ export class RecorderOrchestrator {
         const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
         const audioChunks = this.recordedChunks.slice()
         const historyMeta = this.buildHistoryMetadata(
-          this.currentPromptResolution,
-          this.currentActiveAppContext,
+          this.run.promptResolution,
+          this.run.appContext,
         )
         const showFailure = audioDur >= 0.5
         if (showFailure) {
@@ -1374,7 +1339,7 @@ export class RecorderOrchestrator {
       usedCapturedProbe,
       probeAgeMs,
       probeDurationMs,
-      finalToDecisionMs: this.finalReceivedAt > 0 ? insertionStartedAt - this.finalReceivedAt : undefined,
+      finalToDecisionMs: this.run.finalReceivedAt > 0 ? insertionStartedAt - this.run.finalReceivedAt : undefined,
       detail: probe.detail,
       textLen: text.length,
     })
@@ -1411,7 +1376,7 @@ export class RecorderOrchestrator {
 
     // pasteText 一旦进入 Rust SendInput 就无法撤销。先关闭本地取消屏障，再确认原生
     // Esc 模式已关闭，最后验代；已排队的旧 cancel 因 processingCancelable=false 只能被忽略。
-    this.processingCancelable = false
+    this.run.processingCancelable = false
     await this.overlayService.disableEscapeAction()
     if (!this.isRunCurrent(runId)) return
 
@@ -1425,7 +1390,7 @@ export class RecorderOrchestrator {
         strategy: result.strategy,
         detail: result.detail,
         attempts: result.attempts,
-        finalToPasteDoneMs: this.finalReceivedAt > 0 ? Date.now() - this.finalReceivedAt : undefined,
+        finalToPasteDoneMs: this.run.finalReceivedAt > 0 ? Date.now() - this.run.finalReceivedAt : undefined,
         pasteExecMs: Date.now() - pasteStartedAt,
       })
 
@@ -1453,7 +1418,7 @@ export class RecorderOrchestrator {
       reason: result.reason,
       detail: result.detail,
       attempts: result.attempts,
-      finalToPasteDoneMs: this.finalReceivedAt > 0 ? Date.now() - this.finalReceivedAt : undefined,
+      finalToPasteDoneMs: this.run.finalReceivedAt > 0 ? Date.now() - this.run.finalReceivedAt : undefined,
       pasteExecMs: Date.now() - pasteStartedAt,
     })
     this.showFallbackAndReset(text, result.reason || 'paste_failed', runId, options.warning)
@@ -1543,7 +1508,7 @@ export class RecorderOrchestrator {
       aiEnabled: this.settings.current.aiEnabled,
       aiMinDurationSec: this.settings.current.aiMinDurationSec,
     }
-    this.activeRunAiConfig = runAi
+    this.run.aiConfig = runAi
     return runAi
   }
 
@@ -1566,13 +1531,13 @@ export class RecorderOrchestrator {
       this.subtitleModeActive
       || this.state !== 'idle'
       || this.startHandshake.isStarting()
-      || this.textInsertionInFlight
+      || this.run.textInsertionInFlight
       || this.finalizingLateRunId !== 0
     ) {
       addRuntimeEvent('info', 'recorder', 'Ignored start-recording request', {
         state: this.state,
         locked: this.startHandshake.isStarting(),
-        textInsertionInFlight: this.textInsertionInFlight,
+        textInsertionInFlight: this.run.textInsertionInFlight,
         finalizingLateRunId: this.finalizingLateRunId,
       })
       return
@@ -1604,12 +1569,9 @@ export class RecorderOrchestrator {
 
     const runId = ++this.runSequence
     this.activeRunId = runId
-    this.activeRunMode = providerMode
-    this.activeAsrWarning = null
+    this.run = createRunContext(providerMode)
     this.activeFallbackToken = 0
     this.startHandshake.begin()
-    this.captureAcceptingAudio = false
-    this.activeCapture = null
     this.timedOutProcessingContext = null
     this.clearMicMutedAutoCancelTimer()
     this.volume = resetVolumeMute(this.volume)
@@ -1634,18 +1596,18 @@ export class RecorderOrchestrator {
       const includeTextContext = this.settings.current.contextAwareWriting && this.settings.current.aiEnabled
       const recordingContext = await bridge.getRecordingContext(includeTextContext)
       activeAppContext = recordingContext.appContext as unknown as ActiveAppContext
-      this.cachedProbeResult = recordingContext.probe as unknown as ProbeResult
+      this.run.probeResult = recordingContext.probe as unknown as ProbeResult
       addRuntimeEvent('info', 'recorder', 'Insertion probe cached at recording start', {
-        probeId: this.cachedProbeResult.probeId,
-        hwnd: this.cachedProbeResult.hwnd,
-        focusHwnd: this.cachedProbeResult.focusHwnd,
-        editable: this.cachedProbeResult.editable,
-        process: this.cachedProbeResult.process,
-        verdict: this.cachedProbeResult.verdict,
+        probeId: this.run.probeResult.probeId,
+        hwnd: this.run.probeResult.hwnd,
+        focusHwnd: this.run.probeResult.focusHwnd,
+        editable: this.run.probeResult.editable,
+        process: this.run.probeResult.process,
+        verdict: this.run.probeResult.verdict,
       })
     } catch {
       activeAppContext = null
-      this.cachedProbeResult = null
+      this.run.probeResult = null
       recordingContextFailed = true
     }
     const textContext = usableTextContext(activeAppContext?.textContext)
@@ -1663,9 +1625,9 @@ export class RecorderOrchestrator {
       if (textContext) activeAppContext.textContext = textContext
       else delete activeAppContext.textContext
     }
-    this.currentActiveAppContext = activeAppContext
+    this.run.appContext = activeAppContext
 
-    this.currentPromptResolution = resolvePromptRouting({
+    this.run.promptResolution = resolvePromptRouting({
       appContext: activeAppContext,
       presets: this.settings.current.presets,
       activePresetId: this.settings.current.activePresetId,
@@ -1676,14 +1638,14 @@ export class RecorderOrchestrator {
       speechLanguage: this.settings.current.language,
     })
     if (textContext) {
-      this.currentPromptResolution = {
-        ...this.currentPromptResolution,
+      this.run.promptResolution = {
+        ...this.run.promptResolution,
         systemPrompt: withContextAwareInstructions(
-          this.currentPromptResolution.systemPrompt,
+          this.run.promptResolution.systemPrompt,
           textContext,
           this.settings.current.contextSelectionEditPrompt,
         ),
-        summary: `${this.currentPromptResolution.summary} | Text context: ${textContext.selectedText ? 'selection' : 'caret'}`,
+        summary: `${this.run.promptResolution.summary} | Text context: ${textContext.selectedText ? 'selection' : 'caret'}`,
       }
     }
 
@@ -1697,31 +1659,31 @@ export class RecorderOrchestrator {
     const selectedMicId = this.settings.current.micId
     addRuntimeEvent('info', 'recorder', 'Recording started', {
       micId: selectedMicId || 'default',
-      preset: this.currentPromptResolution.preset.id || this.currentPromptResolution.preset.name || 'none',
+      preset: this.run.promptResolution.preset.id || this.run.promptResolution.preset.name || 'none',
       targetCapture,
       appContext: this.summarizeAppContext(activeAppContext || null),
       promptRouting: {
-        appId: this.currentPromptResolution.appId,
-        appName: this.currentPromptResolution.appName,
-        presetId: this.currentPromptResolution.preset.id,
-        presetName: this.currentPromptResolution.preset.name,
-        promptRuleId: this.currentPromptResolution.matchedRule?.id,
-        summary: this.currentPromptResolution.summary,
+        appId: this.run.promptResolution.appId,
+        appName: this.run.promptResolution.appName,
+        presetId: this.run.promptResolution.preset.id,
+        presetName: this.run.promptResolution.preset.name,
+        promptRuleId: this.run.promptResolution.matchedRule?.id,
+        summary: this.run.promptResolution.summary,
       },
       // Reason codes and counts only; see describeTextContextForLog.
       ...(textContextLog && { textContext: textContextLog }),
     })
     addRuntimeEvent('info', 'personalization', 'Prompt routing resolved', {
       appContext: this.summarizeAppContext(activeAppContext || null),
-      appId: this.currentPromptResolution.appId,
-      appName: this.currentPromptResolution.appName,
-      presetId: this.currentPromptResolution.preset.id,
-      presetName: this.currentPromptResolution.preset.name,
-      promptRuleId: this.currentPromptResolution.matchedRule?.id,
-      summary: this.currentPromptResolution.summary,
+      appId: this.run.promptResolution.appId,
+      appName: this.run.promptResolution.appName,
+      presetId: this.run.promptResolution.preset.id,
+      presetName: this.run.promptResolution.preset.name,
+      promptRuleId: this.run.promptResolution.matchedRule?.id,
+      summary: this.run.promptResolution.summary,
     })
 
-    this.runCompletion = 'open'
+    this.run.completion = 'open'
     this.audioSentSamples = 0
     this.wallTimeAtStopSec = 0
     this.recordedChunks = []
@@ -1755,10 +1717,10 @@ export class RecorderOrchestrator {
     }
 
     const runAi = this.freezeRunAiConfig()
-    const promptOpts = this.currentPromptResolution
+    const promptOpts = this.run.promptResolution
       ? {
         runId,
-        systemPrompt: runAi.aiEnabled ? this.currentPromptResolution.systemPrompt : undefined,
+        systemPrompt: runAi.aiEnabled ? this.run.promptResolution.systemPrompt : undefined,
         disableAi: !runAi.aiEnabled,
         aiMinDurationSec: runAi.aiMinDurationSec,
         clientMeta: this.settings.current.clientRuntimeInfo,
@@ -1784,13 +1746,13 @@ export class RecorderOrchestrator {
 
     // Wrap the async setup so stopRecording can wait for it
     let resolveCaptureReady: () => void
-    this.captureReadyPromise = new Promise<void>((resolve) => { resolveCaptureReady = resolve })
+    this.run.captureReady = new Promise<void>((resolve) => { resolveCaptureReady = resolve })
 
     let captureOperation: Promise<unknown> | undefined
     try {
       const captureCallbacks = {
         onData: (buffer: ArrayBuffer) => {
-          if (!this.isRunCurrent(runId) || !this.captureAcceptingAudio) return
+          if (!this.isRunCurrent(runId) || !this.run.acceptingAudio) return
           if (this.audioSentSamples === 0) {
             console.log('[ptt-diag] first onData buffer', {
               byteLength: buffer.byteLength,
@@ -1802,7 +1764,7 @@ export class RecorderOrchestrator {
         },
         onVolume: undefined,
         onFrame: (pcmFrame: Int16Array) => {
-          if (!this.isRunCurrent(runId) || !this.captureAcceptingAudio) return
+          if (!this.isRunCurrent(runId) || !this.run.acceptingAudio) return
           this.audioSentSamples += pcmFrame.length
           const bars = computeBarsFromPCM(pcmFrame, this.overlayWaveState, {
             barCount: this.overlayService.getBarCount(),
@@ -1884,7 +1846,7 @@ export class RecorderOrchestrator {
       if (!captureResult) return
 
       const activeMic = captureResult.captureResult
-      this.activeCapture = {
+      this.run.capture = {
         label: activeMic.label,
         isVirtual: classifyActiveMic(activeMic.label, captureResult.endpoints),
       }
@@ -1899,18 +1861,18 @@ export class RecorderOrchestrator {
       if (!started) {
         throw new Error('sendStart failed')
       }
-      if (this.activeRunAiConfig) {
+      if (this.run.aiConfig) {
         // Freeze the provider-reported AI capability after its route is frozen for this run.
-        this.activeRunAiConfig = {
-          ...this.activeRunAiConfig,
+        this.run.aiConfig = {
+          ...this.run.aiConfig,
           providerAiExpected: provider.runAiExpected?.(),
         }
       }
-      this.captureAcceptingAudio = true
+      this.run.acceptingAudio = true
       addRuntimeEvent('info', 'recorder', 'Start sent; audio capture beginning')
 
       // Audio capture is now active — transition to recording state and show audio bars
-      this.recordStartPerf = performance.now()
+      this.run.startPerf = performance.now()
       if (!this.transition('recording')) {
         this.startHandshake.release()
         provider.cancel()
@@ -1966,7 +1928,7 @@ export class RecorderOrchestrator {
     } catch (error) {
       resolveCaptureReady!()
       if (!this.isRunCurrent(runId)) return
-      this.captureAcceptingAudio = false
+      this.run.acceptingAudio = false
       this.startHandshake.dropStopRequest()
       // Invalidate the pending route before stopping capture, even if teardown takes time.
       this.finishRun(runId)
@@ -2007,7 +1969,7 @@ export class RecorderOrchestrator {
       level,
       sampleCount,
       now: Date.now(),
-      virtualMic: this.activeCapture?.isVirtual === true,
+      virtualMic: this.run.capture?.isVirtual === true,
     })
     this.volume = state
     for (const effect of effects) this.applyVolumeEffect(effect)
@@ -2039,8 +2001,8 @@ export class RecorderOrchestrator {
         this.overlayService.showLowVolumeWarning()
         break
       case 'voice-detected':
-        if (this.activeCapture?.isVirtual === false) {
-          void rememberWorkingMic(this.activeCapture.label)
+        if (this.run.capture?.isVirtual === false) {
+          void rememberWorkingMic(this.run.capture.label)
         }
         break
     }
@@ -2096,14 +2058,14 @@ export class RecorderOrchestrator {
     this.clearMicMutedAutoCancelTimer()
 
     // Wait for capture setup to complete (getUserMedia + AudioWorklet can take time)
-    if (this.captureReadyPromise) {
+    if (this.run.captureReady) {
       try {
         await Promise.race([
-          this.captureReadyPromise,
+          this.run.captureReady,
           new Promise<void>((resolve) => setTimeout(resolve, 3000)), // 3s max wait
         ])
       } catch { /* ignore */ }
-      this.captureReadyPromise = null
+      this.run.captureReady = null
     }
     if (this.state !== 'recording' || !this.isRunCurrent(runId)) return
 
@@ -2120,7 +2082,7 @@ export class RecorderOrchestrator {
     this.restoreSystemMuteIfNeeded()
 
     const audioDur = this.getAudioDurationSec()
-    const pttHoldMs = elapsedSecFromPerf(this.recordStartPerf) * 1000
+    const pttHoldMs = elapsedSecFromPerf(this.run.startPerf) * 1000
     const wallTimeSec = pttHoldMs / 1000
     this.wallTimeAtStopSec = wallTimeSec
     console.log('[ptt-diag] stopRecording', {
@@ -2163,7 +2125,7 @@ export class RecorderOrchestrator {
     // must not change what this run does or what the overlay says.
     // Production cannot stop without a start (the state guard above), so this neutral fallback
     // is only for a seam/test-driven stop.
-    const runAi = this.activeRunAiConfig ?? { aiEnabled: false, aiMinDurationSec: 0 }
+    const runAi = this.run.aiConfig ?? { aiEnabled: false, aiMinDurationSec: 0 }
     const skipAiForShortSpeech = runAi.aiMinDurationSec > 0
       && audioDur < runAi.aiMinDurationSec
     // The overlay reflects this run's start-frozen AI setup (AI on and at/above the start-time
@@ -2194,7 +2156,7 @@ export class RecorderOrchestrator {
       this.resetToIdle()
       return
     }
-    this.processingCancelable = true
+    this.run.processingCancelable = true
 
     const processingTimeoutMs = this.computeProcessingTimeoutMs(audioDur)
     addRuntimeEvent('info', 'recorder', 'Entered processing', {
@@ -2204,7 +2166,7 @@ export class RecorderOrchestrator {
     this.overlayService.showThinking(audioDur, runId, { ai: aiEligibleForThisRun })
     this.processingTimeoutId = setTimeout(() => {
       if (this.state !== 'processing' || !this.isRunCurrent(runId)) return
-      if (this.textInsertionInFlight) {
+      if (this.run.textInsertionInFlight) {
         addRuntimeEvent('warn', 'recorder', 'Processing timed out while text insertion is active; extending wait')
         return
       }
@@ -2215,10 +2177,10 @@ export class RecorderOrchestrator {
         audioDurationSec: audioDur,
         wallTimeSec,
         suppressLateFinalInsertion: this.settings.current.suppressLateFinalInsertion,
-        promptResolution: this.currentPromptResolution ? { ...this.currentPromptResolution } : null,
-        appContext: this.currentActiveAppContext ? { ...this.currentActiveAppContext } : null,
+        promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
+        appContext: this.run.appContext ? { ...this.run.appContext } : null,
         audioChunks: this.recordedChunks.slice(),
-        probeResult: this.cachedProbeResult ? { ...this.cachedProbeResult } : null,
+        probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
       }
       this.timedOutProcessingContext = timedOutCtx
       addRuntimeEvent('warn', 'recorder', 'Processing timed out; returning to idle', {
@@ -2386,8 +2348,8 @@ export class RecorderOrchestrator {
     promptResolution?: PromptResolution | null,
     appContext?: ActiveAppContext | null,
   ) {
-    const resolved = promptResolution || this.currentPromptResolution || undefined
-    const ctx = appContext === undefined ? this.currentActiveAppContext : appContext
+    const resolved = promptResolution || this.run.promptResolution || undefined
+    const ctx = appContext === undefined ? this.run.appContext : appContext
     return {
       appId: resolved?.appId,
       appName: resolved?.appName,
@@ -2482,7 +2444,7 @@ export class RecorderOrchestrator {
     const suppressLateFinalInsertion = options.source === 'late_after_timeout'
       && context.suppressLateFinalInsertion
     if (!this.isRunCurrent(runId)) return
-    const warning = (result.asrWarning ?? this.activeAsrWarning) === DEEPGRAM_KEYTERM_LIMIT
+    const warning = (result.asrWarning ?? this.run.asrWarning) === DEEPGRAM_KEYTERM_LIMIT
       ? t('asr.deepgramKeytermLimitWarning')
       : undefined
     // A failed AI cleanup is only reported to the user once the text is actually inserted.
@@ -2552,7 +2514,7 @@ export class RecorderOrchestrator {
     const appContext = context.appContext
 
     if (showEmptyFailure) {
-      this.processingCancelable = false
+      this.run.processingCancelable = false
       this.presentFailureCard(
         runId,
         t('recorder.emptyAfterProcessingTitle'),
@@ -2668,7 +2630,7 @@ export class RecorderOrchestrator {
       appContext,
     )
 
-    this.textInsertionInFlight = true
+    this.run.textInsertionInFlight = true
     try {
       await this.handleTextInsertion(textToPaste, {
         allowWhenIdle: options.allowInsertionWhenIdle,
@@ -2682,7 +2644,7 @@ export class RecorderOrchestrator {
       addRuntimeEvent('error', 'recorder', 'Text insertion threw; showing fallback card', { error: String(error), runId })
       this.showFallbackAndReset(textToPaste, 'paste_exception', runId, warning)
     } finally {
-      this.textInsertionInFlight = false
+      this.run.textInsertionInFlight = false
     }
   }
 

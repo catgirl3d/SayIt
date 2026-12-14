@@ -51,6 +51,7 @@ vi.mock('../../transcription', () => ({ getProvider: vi.fn(() => provider) }))
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { RunHistoryWriter } from '../runHistoryWriter'
 import { RecorderSettings } from '../recorderSettings'
+import { createRunContext } from '../runContext'
 import { getDefault } from '@/services/defaults'
 
 type TestOrchestrator = Record<string, unknown> & {
@@ -67,11 +68,9 @@ function createOrchestrator() {
   Object.assign(orchestrator, {
     activeRunId: 7,
     audioSentSamples: 32000,
-    currentActiveAppContext: null,
-    currentPromptResolution: null,
     history: new RunHistoryWriter(() => true),
     settings: new RecorderSettings(),
-    runCompletion: 'open',
+    run: createRunContext(),
     processingTimeoutId: null,
     recordedChunks: [],
     state: 'processing',

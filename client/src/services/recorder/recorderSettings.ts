@@ -50,7 +50,7 @@ export interface RecorderSettingsValues {
 /**
  * What the user configured, cached for the recorder. The recorder reads these values live at
  * the point of use and never writes them; only this class does. A run that must keep a value
- * for its whole duration copies it itself (see activeRunAiConfig in the orchestrator).
+ * for its whole duration copies it itself (see run.aiConfig in the orchestrator).
  */
 export class RecorderSettings {
   private readonly values: RecorderSettingsValues = {
