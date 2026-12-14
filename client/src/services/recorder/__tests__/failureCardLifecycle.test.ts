@@ -2601,6 +2601,32 @@ describe('History writes', () => {
       expect(overlayPayloads('update_overlay_state').some((payload) => payload.state === 'failure')).toBe(false)
     })
   })
+
+  it('keeps a finished run\'s failure record when the next run is canceled with Esc', async () => {
+    const addHistory = deferred<void>()
+    const storage = installHistoryStorage({ addHistory: addHistory.promise })
+    const recorder = await createInitializedRecorder()
+
+    const first = await startRealRecording(recorder)
+    prepareRun(recorder, first.runId, 1, 'recording')
+    callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const firstRecordId = (harness.addHistory.mock.calls[0]?.[0] as { id: string }).id
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+
+    const second = await startRealRecording(recorder)
+    await enterProcessing(recorder, second.runId)
+    pressEscapeDuringProcessing(second.runId)
+    expect(recorder.getState()).toBe('idle')
+
+    addHistory.resolve()
+    await settleHistoryWrites()
+
+    expect(storage.records.get(firstRecordId)).toBeDefined()
+    expect(harness.deleteHistory).not.toHaveBeenCalledWith(firstRecordId)
+    expect(deletedAudioFiles()).not.toContain(SAVED_AUDIO_PATH)
+    expect(historyUpdatedEmits()).toBe(1)
+  })
 })
 
 describe('microphone volume warnings', () => {
