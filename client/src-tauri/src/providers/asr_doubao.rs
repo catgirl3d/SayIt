@@ -16,17 +16,23 @@ const SCOPE: &str = "doubao/flash";
 // WAV 封装（火山引擎需要 WAV/MP3/OGG 格式）。公共实现在 wav.rs。
 use super::wav::pcm_to_wav;
 
-/// Builds the failure for a non-success `X-Api-Status-Code`. It takes the header values instead
-/// of the HTTP response so the status table can be tested without a server; the message text is
-/// unchanged and only the code comes from [`doubao_auth::status_error_code`]. The message carries
-/// a plain-language explanation of the status because it is shown to the user as the "reason"
-/// in history.
-fn api_status_failure(status_code: &str, api_message: &str, http_summary: &str) -> String {
+/// Builds the failure for a rejected `X-Api-Status-Code`, in recognition and in the connection
+/// test. It takes the header values instead of the HTTP response so the status table can be
+/// tested without a server. The code comes from [`doubao_auth::status_error_code`], and the
+/// message carries the plain-language hint from [`doubao_auth::explain_status_code`] because the
+/// user sees it as the failure reason, in history or in the settings test. The caller passes its
+/// log scope, so a rejection in the settings test is not logged as a failed recognition.
+fn api_status_failure(
+    scope: &str,
+    status_code: &str,
+    api_message: &str,
+    http_summary: &str,
+) -> String {
     let hint = doubao_auth::explain_status_code(status_code)
         .map(|t| format!("（{}）", t))
         .unwrap_or_default();
     diag::fail_code(
-        SCOPE,
+        scope,
         "api_status",
         doubao_auth::status_error_code(status_code).unwrap_or(ErrorCode::ConnectFailed),
         format!(
@@ -34,6 +40,24 @@ fn api_status_failure(status_code: &str, api_message: &str, http_summary: &str) 
             status_code, hint, api_message, http_summary
         ),
     )
+}
+
+/// How the `X-Api-Status-Code` header decides the outcome of an HTTP-2xx response.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlashStatus {
+    Success,
+    SilentAudio,
+    Missing,
+    Rejected,
+}
+
+fn flash_status(status_code: &str) -> FlashStatus {
+    match status_code.trim() {
+        "20000000" => FlashStatus::Success,
+        "20000003" => FlashStatus::SilentAudio,
+        "" => FlashStatus::Missing,
+        _ => FlashStatus::Rejected,
+    }
 }
 
 /// 调用豆包极速版 ASR
@@ -143,7 +167,7 @@ pub async fn transcribe(
     let http_summary = diag::http_summary(resp.status(), resp.headers());
     doubao_auth::log_http_logid(&format!("flash auth={}", auth.mode_name()), resp.headers());
 
-    // 检查响应头中的状态码
+    // Read the status headers before the body: on HTTP 2xx the API status decides the outcome.
     let status_code = resp
         .headers()
         .get("X-Api-Status-Code")
@@ -184,26 +208,64 @@ pub async fn transcribe(
         ));
     }
 
-    let (body_text, data) = super::connection::read_json_body(resp, SCOPE, &http_summary).await?;
+    recognition_outcome(
+        resp,
+        &status_code,
+        &api_message,
+        &http_summary,
+        audio_sec,
+        elapsed_ms,
+    )
+    .await
+}
 
-    // Check the API status code.
-    // The old form was `status_code != "20000000" && !status_code.is_empty()`: when the status
-    // header was missing, the whole check was skipped and a response with no result went all the
-    // way to "empty text", which the user saw as "no valid speech detected". Now a missing header
-    // gets its own log line, and the outcome is decided by whether result is present.
-    if !status_code.is_empty() && status_code != "20000000" {
-        return Err(api_status_failure(
-            &status_code,
-            &api_message,
-            &http_summary,
-        ));
-    }
-    if status_code.is_empty() {
-        diag::log(SCOPE, "missing_status_header", &http_summary);
+/// Handles an HTTP-2xx flash response. The status header is checked before the body is parsed:
+/// silent audio (20000003) gives an empty result even when its undocumented body is not JSON, and
+/// a rejected status is reported with its own code and hint instead of a body parse error.
+async fn recognition_outcome(
+    resp: reqwest::Response,
+    status_code: &str,
+    api_message: &str,
+    http_summary: &str,
+    audio_sec: f64,
+    elapsed_ms: u64,
+) -> Result<AsrResult, String> {
+    let status = flash_status(status_code);
+    match status {
+        FlashStatus::SilentAudio => {
+            diag::empty_result(
+                SCOPE,
+                &format!(
+                    "Volcengine classified the audio as silent audio_sec={:.1} elapsed={}ms [{} status={}]",
+                    audio_sec, elapsed_ms, http_summary, status_code
+                ),
+            );
+            return Ok(AsrResult {
+                text: String::new(),
+                elapsed_ms,
+            });
+        }
+        FlashStatus::Rejected => {
+            return Err(api_status_failure(
+                SCOPE,
+                status_code,
+                api_message,
+                http_summary,
+            ));
+        }
+        FlashStatus::Success | FlashStatus::Missing => {}
     }
 
-    // Extract the recognized text. A missing result object means this is not a normal success
-    // response; it must not silently pass as "nothing was recognized".
+    // Without the header the body decides: a result object means success, and a missing one fails
+    // below. The connection test does not read the body and fails closed instead.
+    if status == FlashStatus::Missing {
+        diag::log(SCOPE, "missing_status_header", http_summary);
+    }
+
+    let (body_text, data) = super::connection::read_json_body(resp, SCOPE, http_summary).await?;
+
+    // A missing result object means this is not a normal success response; it must not silently
+    // pass as "nothing was recognized".
     let Some(result) = data.get("result") else {
         return Err(diag::fail_code(
             SCOPE,
@@ -215,7 +277,7 @@ pub async fn transcribe(
                 if status_code.is_empty() {
                     "-"
                 } else {
-                    &status_code
+                    status_code
                 },
                 diag::describe_json(&body_text)
             ),
@@ -239,12 +301,12 @@ pub async fn transcribe(
                 if status_code.is_empty() {
                     "-"
                 } else {
-                    &status_code
+                    status_code
                 },
                 if api_message.is_empty() {
                     "-"
                 } else {
-                    &api_message
+                    api_message
                 }
             ),
         );
@@ -311,35 +373,14 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-
-            if status_code == "20000000" || status_code == "20000003" {
-                // 20000003 = silent audio, which still counts as a successful connection.
-                super::connection::success_result(elapsed_ms, String::new())
-            } else if resp.status().is_success() {
-                TestResult {
-                    ok: true,
-                    message: format!(
-                        "Connection successful ({}ms), status code: {}",
-                        elapsed_ms, status_code
-                    ),
-                    elapsed_ms,
-                    detail: String::new(),
-                }
-            } else {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                TestResult {
-                    ok: false,
-                    message: diag::fail_http(
-                        "doubao/flash-test",
-                        "http_status",
-                        status.as_u16(),
-                        format!("API error {}: {}", status, diag::truncate(&body, 100)),
-                    ),
-                    elapsed_ms,
-                    detail: String::new(),
-                }
-            }
+            let api_message = resp
+                .headers()
+                .get("X-Api-Message")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let http_summary = diag::http_summary(resp.status(), resp.headers());
+            connection_outcome(resp, &status_code, &api_message, &http_summary, elapsed_ms).await
         }
         Err(e) => TestResult {
             ok: false,
@@ -348,6 +389,65 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
                 "http_send",
                 diag::reqwest_code(&e),
                 format!("Connection failed: {}", e),
+            ),
+            elapsed_ms,
+            detail: String::new(),
+        },
+    }
+}
+
+/// Maps a flash response to the connection-test result. A non-2xx response fails on its HTTP
+/// status even when it carries a success status header. A 2xx response succeeds only for 20000000
+/// or 20000003 (silent audio, the expected answer to the silent test sample); a missing status
+/// header fails closed because a bare HTTP 200 does not prove the resource works.
+async fn connection_outcome(
+    resp: reqwest::Response,
+    status_code: &str,
+    api_message: &str,
+    http_summary: &str,
+    elapsed_ms: u64,
+) -> TestResult {
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return TestResult {
+            ok: false,
+            message: diag::fail_http(
+                "doubao/flash-test",
+                "http_status",
+                status.as_u16(),
+                format!("API error {}: {}", status, diag::truncate(&body, 100)),
+            ),
+            elapsed_ms,
+            detail: String::new(),
+        };
+    }
+
+    match flash_status(status_code) {
+        FlashStatus::Success | FlashStatus::SilentAudio => {
+            super::connection::success_result(elapsed_ms, String::new())
+        }
+        FlashStatus::Missing => TestResult {
+            ok: false,
+            message: diag::fail_code(
+                "doubao/flash-test",
+                "missing_status_header",
+                ErrorCode::ConnectFailed,
+                format!(
+                    "Doubao response missing X-Api-Status-Code [{}]",
+                    http_summary
+                ),
+            ),
+            elapsed_ms,
+            detail: String::new(),
+        },
+        FlashStatus::Rejected => TestResult {
+            ok: false,
+            message: api_status_failure(
+                "doubao/flash-test",
+                status_code,
+                api_message,
+                http_summary,
             ),
             elapsed_ms,
             detail: String::new(),
@@ -370,6 +470,7 @@ mod tests {
     #[test]
     fn forbidden_status_is_not_reported_as_a_rate_limit() {
         let failure = api_status_failure(
+            SCOPE,
             "45000030",
             "requested resource not granted",
             "http=200 x-tt-logid=20261213401",
@@ -380,7 +481,7 @@ mod tests {
     /// An unsupported audio format is a request problem, not a rate limit.
     #[test]
     fn unsupported_audio_status_is_invalid_audio() {
-        let failure = api_status_failure("45000151", "unsupported audio format", "http=200");
+        let failure = api_status_failure(SCOPE, "45000151", "unsupported audio format", "http=200");
         assert_eq!(envelope(&failure).0, "provider_invalid_audio", "{failure}");
     }
 
@@ -388,11 +489,124 @@ mod tests {
     /// text is unchanged.
     #[test]
     fn overloaded_status_stays_connect_failed_with_its_hint() {
-        let failure = api_status_failure("55000031", "server busy", "http=200");
+        let failure = api_status_failure(SCOPE, "55000031", "server busy", "http=200");
         assert_eq!(envelope(&failure).0, "connect_failed", "{failure}");
         assert!(
             failure.contains("Volcengine is overloaded; try again later"),
             "{failure}"
         );
+    }
+
+    fn response(status: u16, body: &str) -> reqwest::Response {
+        tokio_tungstenite::tungstenite::http::Response::builder()
+            .status(status)
+            .body(body.to_string())
+            .unwrap()
+            .into()
+    }
+
+    /// A 2xx response with a rejected API status fails the connection test.
+    #[tokio::test]
+    async fn rejected_status_fails_the_connection_test() {
+        let result = connection_outcome(
+            response(200, ""),
+            "45000030",
+            "requested resource not granted",
+            "http=200",
+            7,
+        )
+        .await;
+
+        assert!(!result.ok);
+        assert_eq!(envelope(&result.message).0, "provider_forbidden");
+        assert!(result.message.contains("requested resource not granted"));
+        assert_eq!(result.elapsed_ms, 7);
+    }
+
+    /// Both documented success statuses prove a working connection; 20000003 means silence.
+    #[tokio::test]
+    async fn accepted_statuses_are_successful_connections() {
+        for status_code in ["20000000", "20000003"] {
+            let result =
+                connection_outcome(response(200, ""), status_code, "", "http=200", 5).await;
+            assert!(result.ok, "{status_code}: {}", result.message);
+        }
+    }
+
+    /// An HTTP error must fail even when it carries a success status header.
+    #[tokio::test]
+    async fn non_success_http_fails_even_with_a_success_status_header() {
+        let result = connection_outcome(response(500, "boom"), "20000000", "", "http=500", 9).await;
+
+        assert!(!result.ok);
+        assert!(result.message.contains("500"), "{}", result.message);
+    }
+
+    /// Without a status header a bare HTTP 200 does not prove the provider works.
+    #[tokio::test]
+    async fn missing_status_header_fails_the_connection_test() {
+        let result = connection_outcome(response(200, "{}"), "", "", "http=200", 3).await;
+
+        assert!(!result.ok);
+        assert_eq!(envelope(&result.message).0, "connect_failed");
+        assert!(
+            result.message.contains("X-Api-Status-Code"),
+            "{}",
+            result.message
+        );
+    }
+
+    /// 20000003 is documented as silent audio; the status decides before the body is parsed, so
+    /// an undocumented non-JSON body still yields an empty result rather than an error.
+    #[tokio::test]
+    async fn silent_audio_status_returns_an_empty_result() {
+        let result = recognition_outcome(
+            response(200, "not-json"),
+            "20000003",
+            "",
+            "http=200",
+            1.5,
+            42,
+        )
+        .await
+        .expect("silent audio is not a failure");
+
+        assert_eq!(result.text, "");
+        assert_eq!(result.elapsed_ms, 42);
+    }
+
+    /// Recognition reports a rejected status with its code and hint, even with an empty body.
+    #[tokio::test]
+    async fn recognition_reports_a_rejected_status_with_the_shared_failure() {
+        let error = recognition_outcome(
+            response(200, ""),
+            "45000030",
+            "requested resource not granted",
+            "http=200",
+            1.5,
+            11,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(envelope(&error).0, "provider_forbidden");
+        assert!(error.contains("requested resource not granted"), "{error}");
+    }
+
+    /// A normal success still reads the transcript from the result object.
+    #[tokio::test]
+    async fn success_status_returns_the_recognized_text() {
+        let result = recognition_outcome(
+            response(200, r#"{"result":{"text":"hello"}}"#),
+            "20000000",
+            "",
+            "http=200",
+            1.5,
+            12,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.text, "hello");
     }
 }
