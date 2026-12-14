@@ -65,7 +65,6 @@ function createOrchestrator() {
   seam.state = 'processing'
   seam.wallTimeAtStopSec = 2
   Object.assign(orchestrator, {
-    clearProcessingTimeout: vi.fn(),
     finishRun: vi.fn(),
     resetToIdle: vi.fn(),
     buildHistoryMetadata: vi.fn().mockReturnValue({}),
