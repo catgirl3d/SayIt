@@ -207,10 +207,11 @@ describe('ASR profile activation and recording ordering', () => {
     await provider.connect(callbacks)
 
     const prepareRun = (runId: number) => {
-      Reflect.set(recorder, 'state', 'processing')
-      Reflect.set(recorder, 'activeRunId', runId)
-      Reflect.set(recorder, 'audioSentSamples', 8000)
-      Reflect.set(recorder, 'wallTimeAtStopSec', 0.5)
+      const seam = recorder.testSeam()
+      seam.state = 'processing'
+      seam.activeRunId = runId
+      seam.audioSentSamples = 8000
+      seam.wallTimeAtStopSec = 0.5
     }
 
     prepareRun(2)
@@ -332,10 +333,11 @@ describe('ASR profile activation and recording ordering', () => {
     await provider.connect(callbacks)
 
     const prepareRun = (runId: number) => {
-      Reflect.set(recorder, 'state', 'processing')
-      Reflect.set(recorder, 'activeRunId', runId)
-      Reflect.set(recorder, 'audioSentSamples', 8000)
-      Reflect.set(recorder, 'wallTimeAtStopSec', 0.5)
+      const seam = recorder.testSeam()
+      seam.state = 'processing'
+      seam.activeRunId = runId
+      seam.audioSentSamples = 8000
+      seam.wallTimeAtStopSec = 0.5
     }
     const startRun = (runId: number) => {
       prepareRun(runId)
@@ -459,10 +461,11 @@ describe('ASR profile activation and recording ordering', () => {
     await provider.connect(callbacks)
 
     const prepareRun = (runId: number) => {
-      Reflect.set(recorder, 'state', 'processing')
-      Reflect.set(recorder, 'activeRunId', runId)
-      Reflect.set(recorder, 'audioSentSamples', 8000)
-      Reflect.set(recorder, 'wallTimeAtStopSec', 0.5)
+      const seam = recorder.testSeam()
+      seam.state = 'processing'
+      seam.activeRunId = runId
+      seam.audioSentSamples = 8000
+      seam.wallTimeAtStopSec = 0.5
     }
     const startRun = (runId: number) => {
       prepareRun(runId)
@@ -535,10 +538,11 @@ describe('ASR profile activation and recording ordering', () => {
       this: RecorderOrchestrator,
     ) => Parameters<typeof provider.connect>[0]
     await provider.connect(createCallbacks.call(recorder))
-    Reflect.set(recorder, 'state', 'processing')
-    Reflect.set(recorder, 'activeRunId', 8)
-    Reflect.set(recorder, 'audioSentSamples', 8000)
-    Reflect.set(recorder, 'wallTimeAtStopSec', 0.5)
+    const seam = recorder.testSeam()
+    seam.state = 'processing'
+    seam.activeRunId = 8
+    seam.audioSentSamples = 8000
+    seam.wallTimeAtStopSec = 0.5
 
     expect(provider.start({ runId: 8, language: 'uk' })).toBe(true)
     provider.sendAudio(new ArrayBuffer(16000))
@@ -588,10 +592,11 @@ describe('ASR profile activation and recording ordering', () => {
       this: RecorderOrchestrator,
     ) => Parameters<typeof provider.connect>[0]
     await provider.connect(createCallbacks.call(recorder))
-    Reflect.set(recorder, 'state', 'processing')
-    Reflect.set(recorder, 'activeRunId', 41)
-    Reflect.set(recorder, 'audioSentSamples', 8000)
-    Reflect.set(recorder, 'wallTimeAtStopSec', 0.5)
+    const seam = recorder.testSeam()
+    seam.state = 'processing'
+    seam.activeRunId = 41
+    seam.audioSentSamples = 8000
+    seam.wallTimeAtStopSec = 0.5
 
     expect(provider.start({ runId: 41, language: 'uk' })).toBe(true)
     provider.sendAudio(new ArrayBuffer(16000))
@@ -635,10 +640,11 @@ describe('ASR profile activation and recording ordering', () => {
       clearFallbackHideTimer: vi.fn(),
       hide: vi.fn(),
     })
-    Reflect.set(recorder, 'state', 'processing')
-    Reflect.set(recorder, 'activeRunId', 42)
-    Reflect.set(recorder, 'audioSentSamples', 8000)
-    Reflect.set(recorder, 'recordedChunks', [new ArrayBuffer(16)])
+    const seam = recorder.testSeam()
+    seam.state = 'processing'
+    seam.activeRunId = 42
+    seam.audioSentSamples = 8000
+    seam.recordedChunks = [new ArrayBuffer(16)]
 
     const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
       this: RecorderOrchestrator,
@@ -678,10 +684,11 @@ describe('ASR profile activation and recording ordering', () => {
       clearFallbackHideTimer: vi.fn(),
       hide: vi.fn(),
     })
-    Reflect.set(recorder, 'state', 'processing')
-    Reflect.set(recorder, 'activeRunId', 43)
-    Reflect.set(recorder, 'audioSentSamples', 8000)
-    Reflect.set(recorder, 'recordedChunks', [new ArrayBuffer(16)])
+    const seam = recorder.testSeam()
+    seam.state = 'processing'
+    seam.activeRunId = 43
+    seam.audioSentSamples = 8000
+    seam.recordedChunks = [new ArrayBuffer(16)]
 
     const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
       this: RecorderOrchestrator,
