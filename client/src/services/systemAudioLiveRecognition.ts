@@ -263,6 +263,7 @@ export class LiveSpeechAccumulator {
   private readonly earlyWordsAfter: number
   private readonly carryDanglingWords: boolean
   private lastResultId = 0
+  private resultBaseMs = 0
   private audioFrontierMs = 0
   private timeAnchors: LiveTimeAnchor[] = []
   private lastCaptureFrameSequence = 0
@@ -316,6 +317,7 @@ export class LiveSpeechAccumulator {
 
   reset(): void {
     this.lastResultId = 0
+    this.resultBaseMs = 0
     this.audioFrontierMs = 0
     this.timeAnchors = []
     this.lastCaptureFrameSequence = 0
@@ -405,6 +407,49 @@ export class LiveSpeechAccumulator {
     this.lastCaptureFrameEndUnixUs = timing.captureEndUnixUs
   }
 
+  markFrameDropped(): void {
+    this.audioFrontierMs += FRAME_MS
+  }
+
+  beginLiveSocket(): void {
+    const base = this.audioFrontierMs
+    this.lastResultId = 0
+    this.resultBaseMs = base
+    this.stableWatermark = base
+    this.committedWatermark = base
+    this.targetStartMs = base
+    this.finalizedFrontierMs = base
+    this.finalizeRetiredThroughMs = base
+    this.finalizeRequests = []
+    this.lastFinalizeRequest = null
+    this.pauseWaitStartMs = null
+    this.speechPeak = 0
+    this.quietFrames = 0
+    this.carriedChars = 0
+    this.confirmedText = ''
+    this.confirmedStartMs = null
+    this.confirmedEndMs = 0
+    this.confirmedAt = null
+    this.interimText = ''
+    this.interimStartMs = null
+    this.interimEndMs = 0
+    this.phraseStartMs = null
+    this.phraseEngine = ''
+    this.phraseModel = ''
+  }
+
+  discardInterim(): void {
+    this.interimText = ''
+    this.interimStartMs = null
+    this.interimEndMs = 0
+    this.pauseWaitStartMs = null
+    if (!this.confirmedText.trim()) {
+      this.phraseStartMs = null
+      this.phraseEngine = ''
+      this.phraseModel = ''
+    }
+  }
+
   markFrameSent(audio: Uint8Array): LiveFrameSendResult {
     this.audioFrontierMs += FRAME_MS
     const level = frameRms(audio)
@@ -488,23 +533,25 @@ export class LiveSpeechAccumulator {
     }
 
     this.lastResultId = result.resultId
-    const matchedFinalizeRequest = result.fromFinalize ? this.findFinalizeRequest(result.audioEndMs) : null
-    if (result.audioEndMs <= this.committedWatermark || result.audioStartMs < this.committedWatermark) return { kind: 'ignored' }
+    const audioStartMs = result.audioStartMs + this.resultBaseMs
+    const audioEndMs = result.audioEndMs + this.resultBaseMs
+    const matchedFinalizeRequest = result.fromFinalize ? this.findFinalizeRequest(audioEndMs) : null
+    if (audioEndMs <= this.committedWatermark || audioStartMs < this.committedWatermark) return { kind: 'ignored' }
 
     let changed = false
     const text = result.text.trim()
     if (result.isFinal) {
-      if (result.audioStartMs >= this.stableWatermark && result.audioEndMs > this.stableWatermark) {
-        this.stableWatermark = result.audioEndMs
+      if (audioStartMs >= this.stableWatermark && audioEndMs > this.stableWatermark) {
+        this.stableWatermark = audioEndMs
         if (text) {
           if (this.phraseStartMs === null) {
-            this.phraseStartMs = result.audioStartMs
+            this.phraseStartMs = audioStartMs
             this.phraseEngine = result.asrEngine
             this.phraseModel = result.asrModel
           }
-          this.confirmedStartMs ??= result.audioStartMs
+          this.confirmedStartMs ??= audioStartMs
           this.confirmedText = this.joinText(this.confirmedText, text)
-          this.confirmedEndMs = result.audioEndMs
+          this.confirmedEndMs = audioEndMs
           this.confirmedAt = receivedAt
         }
         if (this.interimStartMs !== null && this.interimStartMs < this.stableWatermark) {
@@ -514,12 +561,12 @@ export class LiveSpeechAccumulator {
         }
         changed = true
       }
-    } else if (result.audioStartMs >= this.stableWatermark && result.audioEndMs > this.stableWatermark) {
+    } else if (audioStartMs >= this.stableWatermark && audioEndMs > this.stableWatermark) {
       this.interimText = text
-      this.interimStartMs = result.audioStartMs
-      this.interimEndMs = result.audioEndMs
+      this.interimStartMs = audioStartMs
+      this.interimEndMs = audioEndMs
       if (this.phraseStartMs === null) {
-        this.phraseStartMs = result.audioStartMs
+        this.phraseStartMs = audioStartMs
         this.phraseEngine = result.asrEngine
         this.phraseModel = result.asrModel
       }
@@ -533,16 +580,16 @@ export class LiveSpeechAccumulator {
     const finalizeRequest = matchedFinalizeRequest ?? (result.fromFinalize ? this.lastFinalizeRequest : null)
     const fromFinalizeWithMetadata = result.fromFinalize && finalizeRequest !== null
     if ((result.speechFinal || fromFinalizeWithMetadata)
-      && result.audioEndMs > this.committedWatermark
-      && result.audioEndMs >= this.stableWatermark
-      && (this.phraseStartMs === null || result.audioEndMs > this.phraseStartMs)) {
+      && audioEndMs > this.committedWatermark
+      && audioEndMs >= this.stableWatermark
+      && (this.phraseStartMs === null || audioEndMs > this.phraseStartMs)) {
       return {
         kind: 'commit',
-        boundaryAudioMs: result.audioEndMs,
+        boundaryAudioMs: audioEndMs,
         closeReason: finalizeRequest?.closeReason ?? (result.fromFinalize ? 'gap' : 'silence'),
         targetStartMs: finalizeRequest?.closeReason === 'cap'
           ? finalizeRequest.targetStartMs
-          : result.speechFinal ? result.audioEndMs : this.audioFrontierMs,
+          : result.speechFinal ? audioEndMs : this.audioFrontierMs,
         matchedFinalizeRequest,
       }
     }

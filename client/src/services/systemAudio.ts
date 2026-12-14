@@ -28,7 +28,7 @@ import { buildSubtitlePrompt, RecentSpeech, SUBTITLE_CONTEXT_SOURCE, subtitleLan
 import { SubtitleTranscriptJournal } from './subtitleTranscript'
 import { addRuntimeEvent } from './debugLog'
 import { PCM_BYTES_PER_SECOND } from './pcmFormat'
-import { describeProviderError, hasErrorEnvelope } from '@/lib/errorMessages'
+import { describeProviderError, hasErrorCode, hasErrorEnvelope } from '@/lib/errorMessages'
 import { base64ToUint8Array } from '@/lib/encoding'
 import {
   DEEPGRAM_KEYTERM_LIMIT,
@@ -206,6 +206,29 @@ interface PipelineFinishDetails {
   captionChars: number
 }
 
+interface LiveCallbackContext {
+  sessionId: string | null
+  fatalError: string | null
+}
+
+interface LiveReconnectState {
+  lastError: string
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+const LIVE_RECONNECT_RETRYABLE_CODES = ['provider_unreachable', 'connect_failed', 'provider_timeout'] as const
+const LIVE_RECONNECT_DELAYS_MS = [1_000, 2_000] as const
+// A connection that lasted this long gets a fresh retry budget; shorter-lived reconnects share one.
+const LIVE_RECONNECT_STABLE_MS = 30_000
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function isLiveReconnectRetryable(message: string): boolean {
+  return LIVE_RECONNECT_RETRYABLE_CODES.some((code) => hasErrorCode(message, code))
+}
+
 // After 5 seconds, annotate an unconfirmed stop so the UI explains the delay while cleanup continues.
 const LIVE_STOP_WATCHDOG_MS = 5_000
 // Bound queued PCM at 12 seconds (16,000 samples/s x 2 bytes x 12); drop the oldest speech when processing lags.
@@ -328,6 +351,10 @@ export class SystemAudioSession {
   private liveSession: LiveAsrSession | null = null
   private liveSessionId: string | null = null
   private liveAccumulator: LiveSpeechAccumulator | null = null
+  private liveReconnect: LiveReconnectState | null = null
+  private liveReconnectWork: Promise<void> | null = null
+  private liveReconnectAttempts = 0
+  private liveConnectedAt = 0
   /** The last non-empty original shown in the single-subtitle live panel; it stays until new speech replaces it. */
   private lastLiveOriginal = ''
   private liveDiscontinuityWarning = ''
@@ -430,6 +457,12 @@ export class SystemAudioSession {
       extra,
     ].filter(Boolean)
     return warnings.join(' ')
+  }
+
+  private acceptAsrWarning(generation: number, code: AsrWarningCode | undefined) {
+    if (generation !== this.generation || code !== DEEPGRAM_KEYTERM_LIMIT || this.asrWarning === code) return
+    this.asrWarning = code
+    this.publish({ warning: this.currentWarning() })
   }
 
   // Single-subtitle live never blanks the live panel between phrases: while the service prepares the
@@ -645,6 +678,40 @@ export class SystemAudioSession {
     try { await operation } finally { if (this.starting === operation) this.starting = null }
   }
 
+  private async openLiveHandle(generation: number): Promise<{ live: LiveAsrSession | null; context: LiveCallbackContext }> {
+    const provider = this.provider
+    const context: LiveCallbackContext = { sessionId: null, fatalError: null }
+    const earlyErrors: Array<{ sessionId: string; message: string }> = []
+    if (!provider?.openLive) return { live: null, context }
+    const live = await provider.openLive({ ...this.startOptions!, runId: ++sequence }, {
+      onResult: (result) => {
+        if (generation !== this.generation || context.fatalError !== null) return
+        this.receiveLiveResult(generation, result)
+      },
+      onError: (error) => {
+        if (generation !== this.generation || context.fatalError !== null) return
+        if (context.sessionId === null) {
+          earlyErrors.push({ sessionId: error.sessionId, message: error.message })
+          return
+        }
+        if (error.sessionId !== context.sessionId) return
+        context.fatalError = error.message
+        this.handleLiveFailure(generation, error.sessionId, error.message)
+      },
+      onWarning: (warning) => {
+        if (generation !== this.generation || context.fatalError !== null) return
+        if (this.liveSessionId !== null && warning.sessionId !== this.liveSessionId) return
+        this.acceptAsrWarning(generation, warning.code)
+      },
+    })
+    const earlyFatal = live
+      ? earlyErrors.find((entry) => entry.sessionId === live.sessionId)
+      : earlyErrors[0]
+    if (earlyFatal) context.fatalError = earlyFatal.message
+    if (live) context.sessionId = live.sessionId
+    return { live, context }
+  }
+
   private async open(generation: number, reuseSnapshot = false) {
     try {
       if (!this.leased) {
@@ -742,11 +809,6 @@ export class SystemAudioSession {
       if (this.provider?.mode === 'local') this.dependencies.assertLocalAdmission?.()
       const provider = this.provider
       if (!provider) throw new Error(t('systemAudio.notReady'))
-      const acceptAsrWarning = (code: AsrWarningCode | undefined) => {
-        if (generation !== this.generation || code !== DEEPGRAM_KEYTERM_LIMIT || this.asrWarning === code) return
-        this.asrWarning = code
-        this.publish({ warning: this.currentWarning() })
-      }
       await provider.connect({
         onReady: (ready) => {
           if (generation !== this.generation) return
@@ -756,7 +818,7 @@ export class SystemAudioSession {
         },
         onASR: (result) => {
           if (generation !== this.generation || !this.activeJob || !this.activeCut) return
-          acceptAsrWarning(result.asrWarning)
+          this.acceptAsrWarning(generation, result.asrWarning)
           if (asrOnly) {
             setPipelineActivity({ phase: 'listening', stageStartedAt: null })
             const caption = this.batchCaptionText(result.text.trim(), this.activeCut)
@@ -772,7 +834,7 @@ export class SystemAudioSession {
         },
         onFinal: (result) => {
           if (generation !== this.generation || !this.activeJob || !this.activeCut) return
-          acceptAsrWarning(result.asrWarning)
+          this.acceptAsrWarning(generation, result.asrWarning)
           const jobId = this.activeJob
           setPipelineActivity({ phase: 'listening', stageStartedAt: null })
           const cut = this.activeCut
@@ -832,7 +894,7 @@ export class SystemAudioSession {
           failRun(this.activeRunId, 'failed', reason)
           this.skipFragment(generation, reason, reason)
         },
-        onWarning: acceptAsrWarning,
+        onWarning: (code) => this.acceptAsrWarning(generation, code),
       })
       if (generation !== this.generation) return
       if (!provider.isReady()) throw new Error(t('systemAudio.notReady'))
@@ -840,17 +902,37 @@ export class SystemAudioSession {
         if (!provider.openLive) throw new Error(t('systemAudio.notReady'))
         let live: LiveAsrSession | null
         try {
-          live = await provider.openLive({ ...this.startOptions!, runId: ++sequence }, {
-            onResult: (result) => this.receiveLiveResult(generation, result),
-            onError: (error) => {
-              if (generation !== this.generation || (this.liveSessionId !== null && error.sessionId !== this.liveSessionId)) return
-              this.fail(error.message ? describeProviderError(error.message).message : t('systemAudio.notReady'), error.message || undefined)
-            },
-            onWarning: (warning) => {
-              if (generation !== this.generation || (this.liveSessionId !== null && warning.sessionId !== this.liveSessionId)) return
-              acceptAsrWarning(warning.code)
-            },
-          })
+          const opened = await this.openLiveHandle(generation)
+          if (generation !== this.generation) {
+            if (opened.live) {
+              try {
+                await opened.live.close()
+              } catch (error) {
+                this.preserveUnclosedLiveHandle(opened.live)
+                throw error
+              }
+            }
+            return
+          }
+          if (opened.context.fatalError !== null) {
+            if (opened.live) {
+              try {
+                await opened.live.close()
+              } catch (error) {
+                if (generation !== this.generation) {
+                  this.preserveUnclosedLiveHandle(opened.live)
+                  throw error
+                }
+                this.liveSession = opened.live
+                this.liveSessionId = opened.live.sessionId
+                this.fail(t('systemAudio.cleanupFailed'), errorMessage(error))
+                return
+              }
+            }
+            if (generation !== this.generation) return
+            throw new Error(opened.context.fatalError)
+          }
+          live = opened.live
         } catch (error) {
           // A specific provider code on the open (for example a rejected key) is the
           // explanation the user needs; the general catch would replace it with "not ready"
@@ -879,6 +961,8 @@ export class SystemAudioSession {
           this.liveSession = live
           this.liveSessionId = live.sessionId
           this.liveSelected = true
+          this.liveReconnectAttempts = 0
+          this.liveConnectedAt = performance.now()
           this.liveAccumulator = new LiveSpeechAccumulator({
             language: this.startOptions?.language ?? '',
             targetMs: this.plan.hardFrames * FRAME_MS,
@@ -1011,14 +1095,23 @@ export class SystemAudioSession {
   private sendLiveFrame(audio: Uint8Array, generation: number) {
     const live = this.liveSession
     const accumulator = this.liveAccumulator
-    if (!live || !accumulator || !this.liveSelected || generation !== this.generation) return
-    try {
-      live.sendAudio(audio.buffer as ArrayBuffer)
-    } catch (error) {
-      this.fail(describeProviderError(error).message, String(error))
+    if (!accumulator || !this.liveSelected || generation !== this.generation) return
+    if (!live || this.liveReconnect) {
+      accumulator.markFrameDropped()
       return
     }
-    if (generation !== this.generation || live !== this.liveSession) return
+    let sent = false
+    try {
+      live.sendAudio(audio.buffer as ArrayBuffer)
+      sent = generation === this.generation && live === this.liveSession && this.liveReconnect === null
+    } catch (error) {
+      this.handleLiveFailure(generation, live.sessionId, errorMessage(error))
+    }
+    if (generation !== this.generation) return
+    if (!sent) {
+      accumulator.markFrameDropped()
+      return
+    }
     const sendResult = accumulator.markFrameSent(audio)
     // A target crossing during silence must not flush the stream: Deepgram would finalize a
     // stray word into a phrase of its own. Flush only while speech is actually pending.
@@ -1190,7 +1283,9 @@ export class SystemAudioSession {
     if (!request) return
     this.armLiveSettleFallback(generation, request)
     void live.finalize().catch((error: unknown) => {
-      if (generation === this.generation && live === this.liveSession) this.fail(describeProviderError(error).message, String(error))
+      if (generation === this.generation && live === this.liveSession) {
+        this.handleLiveFailure(generation, live.sessionId, errorMessage(error))
+      }
     })
   }
 
@@ -1217,6 +1312,175 @@ export class SystemAudioSession {
   private clearLiveSettleFallback() {
     if (this.liveSettleTimer) clearTimeout(this.liveSettleTimer)
     this.liveSettleTimer = null
+  }
+
+  private failLiveError(message: string) {
+    this.fail(message ? describeProviderError(message).message : t('systemAudio.notReady'), message || undefined)
+  }
+
+  private handleLiveFailure(generation: number, sessionId: string, message: string) {
+    if (generation !== this.generation || !this.liveSelected) return
+    if (this.liveSessionId === null || sessionId !== this.liveSessionId) return
+    if (this.liveReconnect) return
+    if (!isLiveReconnectRetryable(message)) {
+      this.failLiveError(message)
+      return
+    }
+    if (performance.now() - this.liveConnectedAt >= LIVE_RECONNECT_STABLE_MS) this.liveReconnectAttempts = 0
+    if (this.liveReconnectAttempts >= LIVE_RECONNECT_DELAYS_MS.length) {
+      this.failLiveError(message)
+      return
+    }
+    const oldSession = this.liveSession
+    const state: LiveReconnectState = { lastError: message, timer: null }
+    this.liveReconnect = state
+    this.liveSession = null
+    this.liveSessionId = null
+    this.clearLiveSettleFallback()
+    // Confirmed speech before the drop is still valid; the unfinished interim tail belongs to
+    // the lost socket and cannot be continued by its replacement.
+    const accumulator = this.liveAccumulator
+    if (accumulator) {
+      const hadLiveText = accumulator.liveOriginal !== ''
+      accumulator.discardInterim()
+      const boundary = accumulator.confirmedBoundaryMs
+      if (boundary !== null) this.commitLivePhrase(boundary, 'gap', accumulator.audioMs)
+      else if (hadLiveText) {
+        this.lastLiveOriginal = ''
+        this.publish({ liveOriginal: '' })
+      }
+    }
+    if (generation !== this.generation || this.liveReconnect !== state) return
+    addRuntimeEvent('warn', 'system-audio', 'Live ASR connection lost; reconnecting', {
+      error: message || undefined,
+      sessionId,
+    })
+    this.setLiveReconnectWork(this.closeOldLiveAndReconnect(generation, state, oldSession))
+  }
+
+  private setLiveReconnectWork(operation: Promise<void>) {
+    this.liveReconnectWork = operation
+    void operation.catch(() => { }).finally(() => {
+      if (this.liveReconnectWork === operation) this.liveReconnectWork = null
+    })
+  }
+
+  private closeLiveSessionForReconnect(session: LiveAsrSession | null): Promise<void> {
+    const provider = this.provider
+    if (provider?.closeLive) return provider.closeLive()
+    return session ? session.close() : Promise.resolve()
+  }
+
+  private preserveUnclosedLiveHandle(live: LiveAsrSession | null) {
+    if (this.liveSession === null && live) {
+      this.liveSession = live
+      this.liveSessionId = live.sessionId
+    }
+  }
+
+  private async closeOldLiveAndReconnect(generation: number, state: LiveReconnectState, oldSession: LiveAsrSession | null) {
+    try {
+      await this.closeLiveSessionForReconnect(oldSession)
+    } catch (error) {
+      if (generation !== this.generation || this.liveReconnect !== state) {
+        this.preserveUnclosedLiveHandle(oldSession)
+        throw error
+      }
+      this.liveSession = oldSession
+      this.liveSessionId = oldSession?.sessionId ?? null
+      this.fail(t('systemAudio.cleanupFailed'), errorMessage(error))
+      return
+    }
+    if (generation !== this.generation || this.liveReconnect !== state) return
+    this.scheduleLiveReconnect(generation, state)
+  }
+
+  private scheduleLiveReconnect(generation: number, state: LiveReconnectState) {
+    if (generation !== this.generation || this.liveReconnect !== state) return
+    if (this.liveReconnectAttempts >= LIVE_RECONNECT_DELAYS_MS.length) {
+      this.failLiveError(state.lastError)
+      return
+    }
+    const delay = LIVE_RECONNECT_DELAYS_MS[this.liveReconnectAttempts]!
+    this.liveReconnectAttempts += 1
+    state.timer = setTimeout(() => {
+      state.timer = null
+      if (generation !== this.generation || this.liveReconnect !== state) return
+      this.setLiveReconnectWork(this.performLiveReconnect(generation, state))
+    }, delay)
+  }
+
+  private async performLiveReconnect(generation: number, state: LiveReconnectState) {
+    const provider = this.provider
+    if (!provider?.openLive || !this.liveSelected) {
+      if (generation === this.generation && this.liveReconnect === state) this.fail(t('systemAudio.notReady'))
+      return
+    }
+    let opened: { live: LiveAsrSession | null; context: LiveCallbackContext }
+    try {
+      opened = await this.openLiveHandle(generation)
+    } catch (error) {
+      if (generation !== this.generation || this.liveReconnect !== state) return
+      this.handleLiveReconnectFailure(generation, state, errorMessage(error))
+      return
+    }
+    if (generation !== this.generation || this.liveReconnect !== state || !this.liveSelected) {
+      if (opened.live) {
+        try {
+          await opened.live.close()
+        } catch (error) {
+          this.preserveUnclosedLiveHandle(opened.live)
+          throw error
+        }
+      }
+      return
+    }
+    if (opened.context.fatalError !== null) {
+      if (opened.live) {
+        try {
+          await opened.live.close()
+        } catch (error) {
+          if (generation !== this.generation || this.liveReconnect !== state) {
+            this.preserveUnclosedLiveHandle(opened.live)
+            throw error
+          }
+          this.liveSession = opened.live
+          this.liveSessionId = opened.live.sessionId
+          this.fail(t('systemAudio.cleanupFailed'), errorMessage(error))
+          return
+        }
+      }
+      if (generation !== this.generation || this.liveReconnect !== state) return
+      this.handleLiveReconnectFailure(generation, state, opened.context.fatalError)
+      return
+    }
+    if (!opened.live) {
+      this.fail(t('systemAudio.notReady'))
+      return
+    }
+    const live = opened.live
+    this.liveSession = live
+    this.liveSessionId = live.sessionId
+    this.liveAccumulator?.beginLiveSocket()
+    this.liveReconnect = null
+    this.liveConnectedAt = performance.now()
+    addRuntimeEvent('info', 'system-audio', 'Live ASR reconnected', { sessionId: live.sessionId })
+  }
+
+  private handleLiveReconnectFailure(generation: number, state: LiveReconnectState, message: string) {
+    if (generation !== this.generation || this.liveReconnect !== state) return
+    if (!isLiveReconnectRetryable(message)) {
+      this.failLiveError(message)
+      return
+    }
+    state.lastError = message
+    this.scheduleLiveReconnect(generation, state)
+  }
+
+  private cancelLiveReconnect() {
+    const state = this.liveReconnect
+    if (state?.timer) clearTimeout(state.timer)
+    this.liveReconnect = null
   }
 
   private closeLiveGap() {
@@ -1555,6 +1819,7 @@ export class SystemAudioSession {
   }
 
   private clearWork(preserveWarnings = false) {
+    this.cancelLiveReconnect()
     this.resetSegment()
     for (const timer of [this.processingTimer, this.captionTimer, this.liveSettleTimer]) if (timer) clearTimeout(timer)
     this.processingTimer = this.captionTimer = this.liveSettleTimer = null
@@ -1627,17 +1892,20 @@ export class SystemAudioSession {
     const provider = this.provider
     const captureStop = this.stopNativeCapture()
     const liveClose = closeLive ? this.closeLiveProvider() : Promise.resolve()
-    const [captureResult, liveResult] = await Promise.allSettled([captureStop, liveClose])
+    const reconnectWork = this.liveReconnectWork ?? Promise.resolve()
+    const [captureResult, liveResult, reconnectResult] = await Promise.allSettled([captureStop, liveClose, reconnectWork])
     if (!preserveProvider && this.provider === provider && this.liveSession === null
-      && closeLive && captureResult.status === 'fulfilled' && liveResult.status === 'fulfilled' && provider) {
+      && closeLive && captureResult.status === 'fulfilled' && liveResult.status === 'fulfilled'
+      && reconnectResult.status === 'fulfilled' && provider) {
       provider.disconnect()
       this.provider = null
     }
     if (this.liveSession === null && !preserveProvider
-      && captureResult.status === 'fulfilled' && liveResult.status === 'fulfilled') {
+      && captureResult.status === 'fulfilled' && liveResult.status === 'fulfilled'
+      && reconnectResult.status === 'fulfilled') {
       this.liveRequested = false
     }
-    const errors = [captureResult, liveResult]
+    const errors = [captureResult, liveResult, reconnectResult]
       .flatMap((result) => result.status === 'rejected' ? [String(result.reason)] : [])
     if (errors.length) throw new Error(errors.join('; '))
   }
@@ -1771,6 +2039,8 @@ export class SystemAudioSession {
       this.liveSession = null
       this.liveSessionId = null
       this.liveAccumulator = null
+      this.liveReconnectAttempts = 0
+      this.liveConnectedAt = 0
       this.liveDiscontinuityWarning = ''
       // The session is over: drop the frozen credentials with it.
       this.asrProfileSnapshot = undefined

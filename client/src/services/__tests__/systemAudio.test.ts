@@ -3137,6 +3137,17 @@ describe('system audio subtitle session', () => {
       return session.start({ deviceId: 'speakers', targetLanguage: asrOnly ? '' : 'ru', asrOnly })
     }
 
+    function emitLiveError(harness: LiveProviderHarness, index: number, message: string) {
+      const live = harness.sessions[index]
+      if (!live) throw new Error(`Missing live session ${index}`)
+      harness.callbacks[index]?.onError({
+        sessionId: live.sessionId,
+        message,
+        asrEngine: 'deepgram',
+        asrModel: 'nova-3',
+      })
+    }
+
     it('keeps live recognition opt-in and preserves the finished-clip path when disabled', async () => {
       const harness = createLiveProviderHarness()
       session = new SystemAudioSession({
@@ -4400,9 +4411,10 @@ describe('system audio subtitle session', () => {
       const harness = createLiveProviderHarness({ close: () => closing.promise })
       await useLiveSession(harness)
       const pausing = action === 'pause' ? session.pause() : Promise.resolve()
+      const errorMessage = 'sayit_error:provider_insufficient_balance:Recognition failed'
       if (action === 'error') {
         harness.callbacks[0]!.onError({
-          sessionId: harness.sessions[0]!.sessionId, message: 'Recognition failed',
+          sessionId: harness.sessions[0]!.sessionId, message: errorMessage,
           asrEngine: 'deepgram', asrModel: 'nova-3',
         })
       }
@@ -4413,7 +4425,7 @@ describe('system audio subtitle session', () => {
       await settle()
       expect(session.getSnapshot()).toMatchObject({
         state: action === 'pause' ? 'paused' : 'error',
-        error: action === 'pause' ? '' : describeProviderError('Recognition failed').message,
+        error: action === 'pause' ? '' : describeProviderError(errorMessage).message,
       })
       expect(leased).toBe(true)
     })
@@ -4586,11 +4598,36 @@ describe('system audio subtitle session', () => {
       expect(native.invoke.mock.calls.filter(([name]) => name === 'stop_system_audio_capture')).toHaveLength(2)
     })
 
-    it('surfaces live provider and Finalize failures without network recovery', async () => {
+    it('reconnects after a coded live Finalize transport failure instead of ending subtitles', async () => {
       const harness = createLiveProviderHarness()
       await useLiveSession(harness)
       const current = harness.sessions[0]!
-      current.finalize = vi.fn(async () => { throw new Error('Finalize failed') })
+      current.finalize = vi.fn(async () => { throw new Error('sayit_error:provider_timeout:Finalize failed') })
+      const captureId = (native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1] as { sessionId: number }).sessionId
+      const frame = captureFrame(captureId, 0.9)
+      deliverFrame(frame)
+      emitLiveIdle({
+        sessionId: captureId,
+        frameSequence: frame.frameSequence,
+        lastFrameCaptureEndUnixUs: frame.captureEndUnixUs,
+        lastAudioCaptureEndUnixUs: frame.captureEndUnixUs,
+        confirmedThroughUnixUs: frame.captureEndUnixUs + 512_000,
+      })
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(harness.provider.closeLive).toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('listening')
+    })
+
+    it('fails without reconnecting after an uncoded live Finalize failure', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      harness.sessions[0]!.finalize = vi.fn(async () => { throw new Error('Finalize failed') })
       const captureId = (native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1] as { sessionId: number }).sessionId
       const frame = captureFrame(captureId, 0.9)
       deliverFrame(frame)
@@ -4606,18 +4643,34 @@ describe('system audio subtitle session', () => {
       expect(session.getSnapshot().state).toBe('error')
       expect(session.getSnapshot().error).toBe(describeProviderError('Finalize failed').message)
       expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
-      expect(harness.provider.closeLive).toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+    })
+
+    it('fails without reconnecting after an uncoded live session error', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      const raw = 'Live ASR audio exceeded the 384000-byte pending limit'
+      emitLiveError(harness, 0, raw)
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toBe(describeProviderError(raw).message)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
     })
 
     it('surfaces a synchronous PCM send failure and does not fall back to batch recognition', async () => {
       const harness = createLiveProviderHarness()
       await useLiveSession(harness)
-      harness.sessions[0]!.sendAudio = vi.fn(() => { throw new Error('PCM send failed') })
+      const raw = 'sayit_error:provider_bad_request:PCM send failed'
+      harness.sessions[0]!.sendAudio = vi.fn(() => { throw new Error(raw) })
       frames(1, 0.9)
       await settle()
 
       expect(session.getSnapshot().state).toBe('error')
-      expect(session.getSnapshot().error).toBe(describeProviderError('PCM send failed').message)
+      expect(session.getSnapshot().error).toBe(describeProviderError(raw).message)
       expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
       expect(harness.provider.start).not.toHaveBeenCalled()
       expect(harness.provider.closeLive).toHaveBeenCalled()
@@ -4628,7 +4681,7 @@ describe('system audio subtitle session', () => {
       const harness = createLiveProviderHarness()
       await useLiveSession(harness)
       const sessionId = harness.sessions[0]!.sessionId
-      const raw = 'sayit_error:provider_unreachable:Deepgram Flux WebSocket reader failed'
+      const raw = 'sayit_error:provider_insufficient_balance:Deepgram Flux WebSocket reader failed'
       harness.callbacks[0]?.onError({ sessionId, message: raw, asrEngine: 'deepgram', asrModel: 'flux' })
       await settle()
 
@@ -4640,7 +4693,7 @@ describe('system audio subtitle session', () => {
     it('explains a failed live audio send instead of showing the raw envelope', async () => {
       const harness = createLiveProviderHarness()
       await useLiveSession(harness)
-      const raw = 'sayit_error:provider_unreachable:Deepgram Flux WebSocket reader failed'
+      const raw = 'sayit_error:provider_insufficient_balance:Deepgram Flux WebSocket reader failed'
       harness.sessions[0]!.sendAudio = vi.fn(() => { throw new Error(raw) })
       frames(1, 0.9)
       await settle()
@@ -4653,7 +4706,7 @@ describe('system audio subtitle session', () => {
     it('explains a failed live finalize instead of showing the raw envelope', async () => {
       const harness = createLiveProviderHarness()
       await useLiveSession(harness)
-      const raw = 'sayit_error:provider_unreachable:Deepgram Flux WebSocket reader failed'
+      const raw = 'sayit_error:provider_insufficient_balance:Deepgram Flux WebSocket reader failed'
       harness.sessions[0]!.finalize = vi.fn(async () => { throw new Error(raw) })
       const captureId = (native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1] as { sessionId: number }).sessionId
       const frame = captureFrame(captureId, 0.9)
@@ -4685,7 +4738,12 @@ describe('system audio subtitle session', () => {
       const warning = session.getSnapshot().warning
       frames(1, 0.9)
       emitLiveResult(harness, 0, { resultId: 1, text: 'Current phrase' })
-      harness.callbacks[0]?.onError({ sessionId, message: 'live provider failed', asrEngine: 'deepgram', asrModel: 'nova-3' })
+      harness.callbacks[0]?.onError({
+        sessionId,
+        message: 'sayit_error:provider_insufficient_balance:live provider failed',
+        asrEngine: 'deepgram',
+        asrModel: 'nova-3',
+      })
       await settle()
 
       expect(warning).not.toBe('')
@@ -4951,6 +5009,725 @@ describe('system audio subtitle session', () => {
 
       expect(session.getSnapshot()).toMatchObject({ caption: 'Recognized start and its tail', liveOriginal: '' })
       expect(polishRequests()).toHaveLength(0)
+    })
+
+    it('reconnects after a transient live error and accepts results from the new socket', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      frames(2, 0.9)
+      emitLiveResult(harness, 0, { resultId: 1, audioStartMs: 0, audioEndMs: 64, text: 'Before drop', isFinal: true })
+      await settle()
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:Deepgram WebSocket reader failed')
+      await settle()
+
+      expect(session.getSnapshot()).toMatchObject({ state: 'listening', liveRecognition: true, error: '' })
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(harness.provider.closeLive).toHaveBeenCalledTimes(1)
+      frames(3, 0.9)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(harness.order.indexOf('live.close')).toBeLessThan(harness.order.lastIndexOf('openLive'))
+      expect(harness.sessions[0]?.close).toHaveBeenCalled()
+      expect(harness.sentAudio[0]).toHaveLength(2)
+      expect(session.getSnapshot()).toMatchObject({ state: 'listening', liveRecognition: true, error: '' })
+
+      emitLiveResult(harness, 0, { resultId: 99, audioStartMs: 0, audioEndMs: 64, text: 'Stale socket', isFinal: true })
+      frames(2, 0.9)
+      expect(harness.sentAudio[1]).toHaveLength(2)
+      emitLiveResult(harness, 1, { resultId: 1, audioStartMs: 0, audioEndMs: 64, text: 'After drop', isFinal: true, speechFinal: true })
+      await settle()
+
+      expect(polishRequests().map((request) => request.text)).toEqual(['Before drop', 'After drop'])
+      expect(session.getSnapshot().state).toBe('listening')
+    })
+
+    it('commits confirmed text once and discards interim text when the live connection drops', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      frames(2, 0.9)
+      emitLiveResult(harness, 0, { resultId: 1, audioStartMs: 0, audioEndMs: 32, text: 'Confirmed', isFinal: true })
+      emitLiveResult(harness, 0, { resultId: 2, audioStartMs: 32, audioEndMs: 64, text: 'tail' })
+      await settle()
+      expect(session.getSnapshot().liveOriginal).toBe('Confirmed tail')
+
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+
+      expect(polishRequests().map((request) => request.text)).toEqual(['Confirmed'])
+      expect(session.getSnapshot().liveOriginal).toBe('Confirmed')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      'provider_bad_key',
+      'provider_forbidden',
+      'provider_no_model',
+      'provider_insufficient_balance',
+      'provider_bad_request',
+      'provider_invalid_audio',
+      'provider_rate_limit',
+    ] as const)('fails at once on non-retryable live error %s', async (code) => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      const raw = `sayit_error:${code}:permanent failure`
+      emitLiveError(harness, 0, raw)
+      await settle()
+
+      expect(session.getSnapshot()).toMatchObject({ state: 'error', error: describeProviderError(raw).message })
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(harness.provider.closeLive).toHaveBeenCalled()
+    })
+
+    it('retries a transport loss after 1 s and 2 s and fails with the last error', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, _callbacks, live) => {
+          opens += 1
+          if (opens === 2) throw new Error('sayit_error:provider_unreachable:first attempt failed')
+          if (opens === 3) throw new Error('sayit_error:provider_timeout:last attempt failed')
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:initial blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(999)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('listening')
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+      expect(session.getSnapshot()).toMatchObject({
+        state: 'error',
+        error: describeProviderError('sayit_error:provider_timeout:last attempt failed').message,
+      })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+    })
+
+    it('waits for the old live owner cleanup before opening a replacement', async () => {
+      const closing = deferred<void>()
+      const harness = createLiveProviderHarness({ close: () => closing.promise })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      expect(harness.provider.closeLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+
+      closing.resolve()
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(harness.order.indexOf('live.close')).toBeLessThan(harness.order.lastIndexOf('openLive'))
+    })
+
+    it('does not open a replacement when the old live owner cleanup fails', async () => {
+      const harness = createLiveProviderHarness({ close: async () => { throw new Error('cleanup failed') } })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(10_000)
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).not.toBe('')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['stop', 'pause'] as const)('cancels a pending live reconnect on %s', async (action) => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      if (action === 'stop') await session.stop()
+      else await session.pause()
+      await vi.advanceTimersByTimeAsync(10_000)
+      await settle()
+
+      expect(session.getSnapshot().state).toBe(action === 'stop' ? 'idle' : 'paused')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for a pending reconnect open to settle and closes the late session on stop', async () => {
+      const gate = deferred<void>()
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, _callbacks, live) => {
+          opens += 1
+          if (opens === 2) await gate.promise
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      let stopped = false
+      const stopping = session.stop().finally(() => { stopped = true })
+      await settle()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(stopped).toBe(false)
+      expect(session.getSnapshot().state).toBe('stopping')
+
+      gate.resolve()
+      await stopping
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('idle')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(harness.sessions[1]?.close).toHaveBeenCalled()
+    })
+
+    it('treats a live error during a reconnect open as that attempt failure without a nested reconnect', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onError({
+              sessionId: live.sessionId,
+              message: 'sayit_error:provider_unreachable:open blip',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+          }
+          if (opens === 3) throw new Error('sayit_error:provider_timeout:last open failed')
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(harness.sessions[1]?.close).toHaveBeenCalled()
+      expect(session.getSnapshot().state).toBe('listening')
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+      expect(session.getSnapshot()).toMatchObject({
+        state: 'error',
+        error: describeProviderError('sayit_error:provider_timeout:last open failed').message,
+      })
+    })
+
+    it('accounts a frame whose send triggers a synchronous live error and reconnects', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 1) {
+            live.sendAudio = vi.fn(() => {
+              callbacks.onError({
+                sessionId: live.sessionId,
+                message: 'sayit_error:provider_unreachable:send failed',
+                asrEngine: 'deepgram',
+                asrModel: 'nova-3',
+              })
+            })
+          }
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      frames(1, 0.9)
+      await settle()
+
+      expect(session.getSnapshot()).toMatchObject({ state: 'listening', liveRecognition: true })
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      frames(1, 0.9)
+      expect(harness.sentAudio[1]).toHaveLength(1)
+      emitLiveResult(harness, 1, { resultId: 1, audioStartMs: 0, audioEndMs: 32, text: 'Recovered', isFinal: true })
+      await settle()
+
+      expect(session.getSnapshot()).toMatchObject({ state: 'listening', liveOriginal: 'Recovered' })
+    })
+
+    it('counts short-lived reconnects toward the retry budget', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:drop 1')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      emitLiveError(harness, 1, 'sayit_error:provider_unreachable:drop 2')
+      await settle()
+      await vi.advanceTimersByTimeAsync(2_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+
+      emitLiveError(harness, 2, 'sayit_error:provider_unreachable:drop 3')
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+    })
+
+    it('resets the reconnect retry budget after a stable connection period', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:drop 1')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      emitLiveError(harness, 1, 'sayit_error:provider_unreachable:drop after stable')
+      await settle()
+      await vi.advanceTimersByTimeAsync(999)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+      expect(session.getSnapshot().state).toBe('listening')
+    })
+
+    it('fails immediately when a reconnect open reports a composed cleanup failure', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, _callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            throw new Error('Live ASR open failed: sayit_error:provider_timeout:boom; cleanup failed: Error: close failed')
+          }
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it('reports a fallback provider close rejection when stop cancels a pending reconnect', async () => {
+      const closing = deferred<void>()
+      const closeStarted = deferred<void>()
+      const harness = createLiveProviderHarness()
+      delete (harness.provider as Partial<LiveTestProvider>).closeLive
+      await useLiveSession(harness)
+      const oldClose = vi.fn(async () => {
+        harness.order.push('live.close')
+        if (oldClose.mock.calls.length === 1) {
+          closeStarted.resolve()
+          await closing.promise
+        }
+      })
+      harness.sessions[0]!.close = oldClose
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await closeStarted.promise
+      const stopping = session.stop()
+      await settle()
+      expect(session.getSnapshot().state).toBe('stopping')
+
+      closing.reject(new Error('old live close failed'))
+      await stopping
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toContain('old live close failed')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+
+      await session.stop()
+      await settle()
+      expect(oldClose).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('does not install a live handle whose error arrives between open and install', async () => {
+      const gate = deferred<LiveAsrSession>()
+      let reconnectCallbacks: LiveAsrCallbacks | undefined
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      vi.mocked(harness.provider.openLive).mockImplementationOnce((_options, callbacks) => {
+        reconnectCallbacks = callbacks
+        return gate.promise
+      })
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      const late: LiveAsrSession = {
+        sessionId: 'live-race',
+        sendAudio: vi.fn(),
+        finalize: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+      }
+      gate.resolve(late)
+      void Promise.resolve().then(() => {
+        reconnectCallbacks?.onError({
+          sessionId: late.sessionId,
+          message: 'sayit_error:provider_unreachable:post-open failure',
+          asrEngine: 'deepgram',
+          asrModel: 'nova-3',
+        })
+      })
+      await settle()
+
+      expect(late.close).toHaveBeenCalled()
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+      expect(session.getSnapshot().state).toBe('listening')
+    })
+
+    it('ignores a late Finalize rejection from the old socket after reconnect', async () => {
+      const finalize = deferred<void>()
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      const oldLive = harness.sessions[0]!
+      oldLive.finalize = vi.fn(() => finalize.promise)
+      const captureId = (native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1] as { sessionId: number }).sessionId
+      const frame = captureFrame(captureId, 0.9)
+      deliverFrame(frame)
+      emitLiveIdle({
+        sessionId: captureId,
+        frameSequence: frame.frameSequence,
+        lastFrameCaptureEndUnixUs: frame.captureEndUnixUs,
+        lastAudioCaptureEndUnixUs: frame.captureEndUnixUs,
+        confirmedThroughUnixUs: frame.captureEndUnixUs + 512_000,
+      })
+      await settle()
+      expect(oldLive.finalize).toHaveBeenCalledTimes(1)
+
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      finalize.reject(new Error('sayit_error:provider_unreachable:late finalize failed'))
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(harness.sessions[1]?.close).not.toHaveBeenCalled()
+      frames(1, 0.9)
+      expect(harness.sentAudio[1]).toHaveLength(1)
+    })
+
+    it('keeps a dictionary warning delivered while a reconnect opens', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onWarning({
+              sessionId: live.sessionId,
+              code: DEEPGRAM_KEYTERM_LIMIT,
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+          }
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(session.getSnapshot().warning).not.toBe('')
+    })
+
+    it('reports a close failure after an early error during reconnect open when stop cancels cleanup', async () => {
+      const closing = deferred<void>()
+      const closeStarted = deferred<void>()
+      let opens = 0
+      const lateClose = vi.fn(async () => {
+        if (lateClose.mock.calls.length === 1) {
+          closeStarted.resolve()
+          await closing.promise
+        }
+      })
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onError({
+              sessionId: live.sessionId,
+              message: 'sayit_error:provider_unreachable:early open error',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+            live.close = lateClose
+          }
+          return live
+        },
+      })
+      delete (harness.provider as Partial<LiveTestProvider>).closeLive
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await closeStarted.promise
+
+      const stopping = session.stop()
+      await settle()
+      closing.reject(new Error('early handle close failed'))
+      await stopping
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(session.getSnapshot().error).toContain('early handle close failed')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+
+      await session.stop()
+      await settle()
+      expect(lateClose).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('fails immediately when cleanup of an early-error reconnect handle rejects', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onError({
+              sessionId: live.sessionId,
+              message: 'sayit_error:provider_unreachable:early open error',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+            live.close = vi.fn(async () => {
+              throw new Error('sayit_error:provider_timeout:close failed')
+            })
+          }
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores an error carrying another live session id without poisoning the current socket', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      frames(1, 0.9)
+      harness.callbacks[0]?.onError({
+        sessionId: 'foreign-session',
+        message: 'sayit_error:provider_unreachable:stale',
+        asrEngine: 'deepgram',
+        asrModel: 'nova-3',
+      })
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('listening')
+      emitLiveResult(harness, 0, { resultId: 1, audioStartMs: 0, audioEndMs: 32, text: 'Still alive', isFinal: true })
+      await settle()
+
+      expect(session.getSnapshot().liveOriginal).toBe('Still alive')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the last settled live original when a later drop has no new interim text', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      frames(2, 0.9)
+      emitLiveResult(harness, 0, {
+        resultId: 1,
+        audioStartMs: 0,
+        audioEndMs: 64,
+        text: 'Settled phrase',
+        isFinal: true,
+        speechFinal: true,
+      })
+      await settle()
+      expect(session.getSnapshot().liveOriginal).toBe('Settled phrase')
+
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(session.getSnapshot().liveOriginal).toBe('Settled phrase')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it('drops interim-only live text when the connection drops', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      frames(1, 0.9)
+      emitLiveResult(harness, 0, { resultId: 1, audioStartMs: 0, audioEndMs: 32, text: 'partial' })
+      await settle()
+      expect(session.getSnapshot().liveOriginal).toBe('partial')
+
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+
+      expect(session.getSnapshot().liveOriginal).toBe('')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores an early error with another session id while a reconnect opens', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onError({
+              sessionId: 'foreign-session',
+              message: 'sayit_error:provider_bad_key:foreign open error',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+          }
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(harness.sessions[1]?.close).not.toHaveBeenCalled()
+      frames(1, 0.9)
+      expect(harness.sentAudio[1]).toHaveLength(1)
+    })
+
+    it('uses the matching early error when reconnect open reports foreign and own errors', async () => {
+      let opens = 0
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onError({
+              sessionId: 'foreign-session',
+              message: 'sayit_error:provider_bad_key:foreign open error',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+            callbacks.onError({
+              sessionId: live.sessionId,
+              message: 'sayit_error:provider_unreachable:own open error',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+          }
+          return live
+        },
+      })
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(harness.sessions[1]?.close).toHaveBeenCalled()
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2_000)
+      await settle()
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(3)
+      expect(session.getSnapshot().state).toBe('listening')
+    })
+
+    it('retries closing an early-error reconnect handle during fallback cleanup', async () => {
+      let opens = 0
+      const close = vi.fn(async () => {
+        if (close.mock.calls.length === 1) throw new Error('first close failed')
+      })
+      const harness = createLiveProviderHarness({
+        open: async (_options, callbacks, live) => {
+          opens += 1
+          if (opens === 2) {
+            callbacks.onError({
+              sessionId: live.sessionId,
+              message: 'sayit_error:provider_unreachable:early open error',
+              asrEngine: 'deepgram',
+              asrModel: 'nova-3',
+            })
+            live.close = close
+          }
+          return live
+        },
+      })
+      delete (harness.provider as Partial<LiveTestProvider>).closeLive
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      expect(close).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().state).toBe('error')
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it('fails the session and cancels a pending reconnect on a native timing error', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      emitLiveError(harness, 0, 'sayit_error:provider_unreachable:blip')
+      await settle()
+      const captureId = (native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1] as { sessionId: number }).sessionId
+      deliverFrame({ ...captureFrame(captureId, 0.9), captureEndUnixUs: Number.NaN })
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
     })
   })
 
