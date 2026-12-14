@@ -59,7 +59,7 @@ import {
   type VolumeState,
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
-import { RunHistoryWriter } from './runHistoryWriter'
+import { RunHistoryWriter, type WriteRunHistoryResult } from './runHistoryWriter'
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
@@ -2386,47 +2386,13 @@ export class RecorderOrchestrator {
       textContext: context.appContext?.textContext,
     })
     if (suppressLateFinalInsertion && baseText.trim()) {
-      try {
-        if (!(await getSetting<boolean>('historyEnabled'))) {
-          this.finishRun(runId)
-          return
-        }
-      } catch {
-        if (!this.isRunCurrent(runId)) return
-        addRuntimeEvent('warn', 'recorder', 'History setting unavailable; discarded late result', { runId })
-        this.finishRun(runId)
-        return
-      }
-      if (!this.isRunCurrent(runId)) return
+      if (!(await this.admitSuppressedLateFinal(runId))) return
     }
 
-    let textToPaste: string
-    try {
-      textToPaste = selectedEditWasApplied
-        ? await applyTextTransforms(baseText, { rawAsr })
-        : baseText
-    } catch (error) {
-      if (!this.isRunCurrent(runId)) return
-      addRuntimeEvent('warn', 'recorder', 'Text post-processing failed', { error: String(error), runId })
-      if (suppressLateFinalInsertion) {
-        this.finishRun(runId)
-      } else if (baseText && baseText.trim()) {
-        this.showFallbackAndReset(baseText, 'text_transform_failed', runId, warning)
-      } else {
-        if (this.state === 'processing') {
-          this.overlayService.showNoSpeech({
-            reason: 'text_transform_failed',
-            mode: this.provider.mode,
-            error: String(error),
-            runId,
-          })
-        }
-        this.finishRun(runId)
-        if (this.state === 'processing') this.resetToIdle({ keepOverlay: true })
-      }
-      return
-    }
-    if (!this.isRunCurrent(runId)) return
+    const textToPaste = selectedEditWasApplied
+      ? await this.transformFinalText(baseText, rawAsr, { runId, suppressLateFinalInsertion, warning })
+      : baseText
+    if (textToPaste === null || !this.isRunCurrent(runId)) return
 
     const hasText = Boolean(textToPaste && textToPaste.trim())
     const emptyAfterProcessing = !hasText && Boolean(result.asrText?.trim())
@@ -2434,8 +2400,6 @@ export class RecorderOrchestrator {
       && (this.state === 'processing' || options.source === 'late_after_timeout')
     const audioDur = context.audioDurationSec
     const wallSec = context.wallTimeSec > 0 ? context.wallTimeSec : audioDur
-    const promptResolution = context.promptResolution
-    const appContext = context.appContext
 
     if (showEmptyFailure) {
       this.run.processingCancelable = false
@@ -2459,8 +2423,118 @@ export class RecorderOrchestrator {
       contextApplied: result.contextApplied,
     })
 
-    const historyOutcome = await this.history.write({
-      runId,
+    const historyOutcome = await this.writeFinalHistory(result, context, {
+      textToPaste,
+      hasText,
+      audioDur,
+      wallSec,
+    })
+
+    if (!this.isRunCurrent(runId)) {
+      if (historyOutcome.status === 'written') {
+        await this.history.discard({
+          recordId: historyOutcome.recordId,
+          audioFilePath: historyOutcome.audioFilePath,
+        })
+      }
+      return
+    }
+    const historyWriteSucceeded = historyOutcome.status === 'written'
+    const historyRetryAvailable = historyWriteSucceeded
+      && emptyAfterProcessing
+      && Boolean(historyOutcome.audioFilePath)
+
+    if (suppressLateFinalInsertion && hasText && !historyWriteSucceeded) {
+      this.finishRun(runId)
+      return
+    }
+
+    if (!hasText) {
+      this.settleEmptyFinal(result, runId, { showEmptyFailure, historyRetryAvailable, audioDur, warning })
+      return
+    }
+
+    if (suppressLateFinalInsertion) {
+      this.finishRun(runId)
+      if (warning) this.overlayService.showAsrWarning()
+      return
+    }
+
+    await this.deliverFinalText(result, context, {
+      textToPaste,
+      audioDur,
+      wallSec,
+      allowWhenIdle: options.allowInsertionWhenIdle,
+      warning,
+      aiCleanupFailure,
+    })
+  }
+
+  /**
+   * A suppressed late final is kept only for History, so it goes on only when History is enabled.
+   * Returns false when the run is already settled here (History is off or its setting cannot be
+   * read) or is no longer current.
+   */
+  private async admitSuppressedLateFinal(runId: number): Promise<boolean> {
+    try {
+      if (!(await getSetting<boolean>('historyEnabled'))) {
+        this.finishRun(runId)
+        return false
+      }
+    } catch {
+      if (!this.isRunCurrent(runId)) return false
+      addRuntimeEvent('warn', 'recorder', 'History setting unavailable; discarded late result', { runId })
+      this.finishRun(runId)
+      return false
+    }
+    return this.isRunCurrent(runId)
+  }
+
+  /**
+   * Applies the text transforms to the final's text. When they throw, the failure is settled here
+   * (a suppressed late final is dropped, text falls back to the card, an empty result shows the
+   * no-speech toast) and null is returned.
+   */
+  private async transformFinalText(
+    baseText: string,
+    rawAsr: boolean,
+    failure: { runId: number; suppressLateFinalInsertion: boolean; warning: string | undefined },
+  ): Promise<string | null> {
+    const { runId, suppressLateFinalInsertion, warning } = failure
+    try {
+      return await applyTextTransforms(baseText, { rawAsr })
+    } catch (error) {
+      if (!this.isRunCurrent(runId)) return null
+      addRuntimeEvent('warn', 'recorder', 'Text post-processing failed', { error: String(error), runId })
+      if (suppressLateFinalInsertion) {
+        this.finishRun(runId)
+      } else if (baseText && baseText.trim()) {
+        this.showFallbackAndReset(baseText, 'text_transform_failed', runId, warning)
+      } else {
+        if (this.state === 'processing') {
+          this.overlayService.showNoSpeech({
+            reason: 'text_transform_failed',
+            mode: this.provider.mode,
+            error: String(error),
+            runId,
+          })
+        }
+        this.finishRun(runId)
+        if (this.state === 'processing') this.resetToIdle({ keepOverlay: true })
+      }
+      return null
+    }
+  }
+
+  /** Writes the final's History record as a revocable write of its run. */
+  private writeFinalHistory(
+    result: FinalResult,
+    context: TimedOutProcessingContext,
+    text: { textToPaste: string; hasText: boolean; audioDur: number; wallSec: number },
+  ): Promise<WriteRunHistoryResult> {
+    const { textToPaste, hasText, audioDur, wallSec } = text
+    return this.history.write({
+      runId: context.runId,
       mode: 'revocable',
       audioChunks: context.audioChunks,
       audioSaveFailureLog: 'Failed to save audio file',
@@ -2478,74 +2552,86 @@ export class RecorderOrchestrator {
           charCount: hasText ? textToPaste.length : 0,
           isEmpty: !hasText,
           ...finalFailReason(hasText, result.asrText),
-          ...this.buildHistoryMetadata(promptResolution, appContext),
+          ...this.buildHistoryMetadata(context.promptResolution, context.appContext),
           ...providerMeta,
           workMode: context.workMode,
         }
       },
     })
+  }
 
-    if (!this.isRunCurrent(runId)) {
-      if (historyOutcome.status === 'written') {
-        await this.history.discard({ recordId: historyOutcome.recordId, audioFilePath: historyOutcome.audioFilePath })
-      }
-      return
+  /**
+   * Settles a final with no text to insert: updates the recovery of the empty-after-processing
+   * card, or shows the no-speech toast while processing, or keeps the dropped-dictionary warning
+   * visible for a late result. Then finishes the run.
+   */
+  private settleEmptyFinal(
+    result: FinalResult,
+    runId: number,
+    empty: {
+      showEmptyFailure: boolean
+      historyRetryAvailable: boolean
+      audioDur: number
+      warning: string | undefined
+    },
+  ): void {
+    const { showEmptyFailure, historyRetryAvailable, audioDur, warning } = empty
+    if (showEmptyFailure) {
+      this.overlayService.updateFailureRecovery(historyRetryAvailable ? 'history' : 'none', runId)
+    } else if (this.state === 'processing') {
+      this.overlayService.showNoSpeech({
+        reason: 'final_empty',
+        mode: this.provider.mode,
+        audioSec: Number(audioDur.toFixed(1)),
+        asrMs: result.asrMs,
+        llmMs: result.llmMs,
+        asrLen: result.asrText?.length ?? 0,
+        llmLen: result.llmText?.length ?? 0,
+        runId,
+      }, warning ? t('asr.deepgramKeytermLimitToast') : undefined)
+    } else if (warning) {
+      // A late empty final has no card of its own; keep the dropped dictionary visible.
+      this.overlayService.showAsrWarning()
     }
-    const historyWriteSucceeded = historyOutcome.status === 'written'
-    const historyRetryAvailable = historyWriteSucceeded
-      && emptyAfterProcessing
-      && Boolean(historyOutcome.audioFilePath)
-
-    if (suppressLateFinalInsertion && hasText && !historyWriteSucceeded) {
-      this.finishRun(runId)
-      return
+    this.finishRun(runId)
+    if (this.state === 'processing') {
+      this.resetToIdle({ keepOverlay: true })
     }
+  }
 
-    if (!hasText) {
-      if (showEmptyFailure) {
-        this.overlayService.updateFailureRecovery(historyRetryAvailable ? 'history' : 'none', runId)
-      } else if (this.state === 'processing') {
-        this.overlayService.showNoSpeech({
-          reason: 'final_empty',
-          mode: this.provider.mode,
-          audioSec: Number(audioDur.toFixed(1)),
-          asrMs: result.asrMs,
-          llmMs: result.llmMs,
-          asrLen: result.asrText?.length ?? 0,
-          llmLen: result.llmText?.length ?? 0,
-          runId,
-        }, warning ? t('asr.deepgramKeytermLimitToast') : undefined)
-      } else if (warning) {
-        // A late empty final has no card of its own; keep the dropped dictionary visible.
-        this.overlayService.showAsrWarning()
-      }
-      this.finishRun(runId)
-      if (this.state === 'processing') {
-        this.resetToIdle({ keepOverlay: true })
-      }
-      return
-    }
-
-    if (suppressLateFinalInsertion) {
-      this.finishRun(runId)
-      if (warning) this.overlayService.showAsrWarning()
-      return
-    }
-
+  /**
+   * Records usage for a final with text and inserts it; an insertion that throws falls back to the
+   * card. Resolves only after the insertion: handleLateFinal keeps a new recording blocked until
+   * then.
+   */
+  private async deliverFinalText(
+    result: FinalResult,
+    context: TimedOutProcessingContext,
+    delivery: {
+      textToPaste: string
+      audioDur: number
+      wallSec: number
+      allowWhenIdle: boolean
+      warning: string | undefined
+      aiCleanupFailure: AiFailureReason | undefined
+    },
+  ): Promise<void> {
+    const runId = context.runId
+    const { textToPaste, audioDur, wallSec, allowWhenIdle, warning, aiCleanupFailure } = delivery
     // The single usage write point: the run is current, the text is non-empty,
     // and it is not a suppressed late final — independent of the history setting.
     void this.recordUsageFromFinal(
       runId,
       textToPaste,
       pickVoiceDurationSec({ holdSec: wallSec, audioSec: audioDur, asrSec: result.durationSec }),
-      promptResolution,
-      appContext,
+      context.promptResolution,
+      context.appContext,
     )
 
     this.run.textInsertionInFlight = true
     try {
       await this.handleTextInsertion(textToPaste, {
-        allowWhenIdle: options.allowInsertionWhenIdle,
+        allowWhenIdle,
         runId,
         probeResult: context.probeResult,
         warning,
@@ -2553,7 +2639,10 @@ export class RecorderOrchestrator {
       })
     } catch (error) {
       if (!this.isRunCurrent(runId)) return
-      addRuntimeEvent('error', 'recorder', 'Text insertion threw; showing fallback card', { error: String(error), runId })
+      addRuntimeEvent('error', 'recorder', 'Text insertion threw; showing fallback card', {
+        error: String(error),
+        runId,
+      })
       this.showFallbackAndReset(textToPaste, 'paste_exception', runId, warning)
     } finally {
       this.run.textInsertionInFlight = false
