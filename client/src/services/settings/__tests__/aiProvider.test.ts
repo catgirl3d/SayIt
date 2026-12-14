@@ -231,20 +231,31 @@ describe('checkApiUrl', () => {
 })
 
 describe('extractTestReply', () => {
-  const backendDetail = [
-    '耗时: 1240ms',
-    '模型: deepseek-v4-flash',
-    '发送: system="只回复「连接正常」四个字，不要输出任何其他内容。" user="测试"',
-    '回复: 连接正常',
+  const ollamaDetail = [
+    'Elapsed: 812ms',
+    'Model: qwen2.5:7b',
+    'Sent: "Reply with OK only. Do not output anything else."',
+    'Reply: OK',
+  ].join('\n')
+  const openAiCompatDetail = [
+    'Elapsed: 1240ms',
+    'Model: deepseek-v4-flash',
+    'Sent: system="Reply with OK only. Do not output anything else." user="Connection test"',
+    'Reply: OK',
   ].join('\n')
 
-  it('只取「回复」，不把内部测试提示词带出来', () => {
-    expect(extractTestReply(backendDetail)).toBe('连接正常')
-    expect(extractTestReply(backendDetail)).not.toContain('system=')
+  it('takes only the reply from the Ollama detail', () => {
+    expect(extractTestReply(ollamaDetail)).toBe('OK')
   })
 
-  it('没有回复行时返回空串', () => {
-    expect(extractTestReply('耗时: 5ms')).toBe('')
+  it('takes only the reply from the OpenAI-compatible detail', () => {
+    expect(extractTestReply(openAiCompatDetail)).toBe('OK')
+    expect(extractTestReply(openAiCompatDetail)).not.toContain('system=')
+    expect(extractTestReply(openAiCompatDetail)).not.toContain('Reply with OK only')
+  })
+
+  it('returns an empty string without a reply line', () => {
+    expect(extractTestReply('Elapsed: 5ms')).toBe('')
     expect(extractTestReply(undefined)).toBe('')
   })
 })
