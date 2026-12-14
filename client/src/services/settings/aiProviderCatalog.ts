@@ -747,13 +747,13 @@ export function checkApiUrl(url: string): string {
 /**
  * Extract the "Reply: xxx" sentence from the backend detail.
  *
- * The full detail is four lines, `latency/model/sent/reply` (see test_connection in ai_openai_compat.rs), where the "sent" line
- * shows the internal test prompt
- * (`system="只回复「连接正常」四个字…"`, i.e. "reply with only the words 'Connection OK'") verbatim to the user, which is backend debug information.
- * It must not appear in the success message. Only the "reply" is taken here; latency and model name come from structured fields.
+ * The native test detail has `Elapsed:`, `Model:`, `Sent:` and `Reply:` lines (see test_connection in
+ * ai_openai_compat.rs and ai_ollama.rs). The `Sent:` line carries the internal test prompt, which must
+ * not reach the user. Only the `Reply:` line is taken here, matched at the start of a line, while
+ * latency and the model come from structured fields.
  */
 export function extractTestReply(detail?: string): string {
-  const match = detail?.match(/^回复:\s*(.*)$/m) // i18n-allow: matches the Chinese response field returned by the provider
+  const match = detail?.match(/^Reply:\s*(.*)$/m)
   return match?.[1]?.trim() ?? ''
 }
 

@@ -58,6 +58,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
 - Testing an Ollama or OpenAI-compatible AI connection no longer reports success or an empty answer when the server replies with something that is not valid JSON, such as a proxy's web page. The test now fails instead. An Ollama test whose model returns no visible answer, or only its reasoning, now warns that the answer is empty instead of reporting success, as the OpenAI-compatible test already does.
+- The details of a successful AI connection test show the model's reply again.
 
 #### Speech Recognition and Models
 - When local recognition fails, dictation, computer subtitles and the recognition test in Settings now say that local recognition failed instead of "Connection failed.", and suggest changing the local model or hardware acceleration. History shows the same reason for a failed local dictation.

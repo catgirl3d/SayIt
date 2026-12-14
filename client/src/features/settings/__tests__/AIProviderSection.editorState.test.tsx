@@ -116,6 +116,26 @@ describe('AIProviderSection editor dirty state', () => {
     expect(write.profiles[0].check).toMatchObject({ ok: true, latencyMs: 120 })
   })
 
+  it('shows the model reply in the successful test details', async () => {
+    const detail = [
+      'Elapsed: 1240ms',
+      'Model: deepseek-v4-flash',
+      'Sent: system="Reply with OK only. Do not output anything else." user="Connection test"',
+      'Reply: OK',
+    ].join('\n')
+    coreMocks.invoke.mockImplementation(async (command: string) => command === 'list_remote_models'
+      ? catalog
+      : { ok: true, message: '', elapsed_ms: 120, detail })
+    const dialog = await openEditor()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: t('ai.testConnection') }))
+    const chip = await within(dialog).findByRole('button', { name: t('ai.checkDetails', { latency: '120ms' }) })
+    fireEvent.click(chip)
+    const details = await screen.findByRole('dialog', { name: t('ai.checkDetails', { latency: '120ms' }) })
+
+    expect(details.textContent).toContain(t('ai.detail.reply', { value: 'OK' }))
+  })
+
   it('a failed test also enables Save and persists the failed verdict', async () => {
     coreMocks.invoke.mockImplementation(async (command: string) => command === 'list_remote_models'
       ? catalog
