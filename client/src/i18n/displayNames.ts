@@ -40,6 +40,8 @@ const HISTORY_FAILURE_KEYS: Record<HistoryFailReasonCode, TranslationKey> = {
   server_quota_exceeded: 'err.server.quotaExceeded',
   server_busy: 'err.server.busy',
   server_asr_unavailable: 'err.server.asrUnavailable',
+  server_timeout: 'err.server.timeout',
+  server_recognition_failed: 'err.server.recognitionFailed',
   local_asr_failed: 'err.local.asrFailed',
   provider_failed: 'record.providerFailed',
 }

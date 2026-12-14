@@ -84,6 +84,8 @@ export type HistoryFailReasonCode =
   | 'server_quota_exceeded'
   | 'server_busy'
   | 'server_asr_unavailable'
+  | 'server_timeout'
+  | 'server_recognition_failed'
   | 'local_asr_failed'
   | 'provider_failed'
 

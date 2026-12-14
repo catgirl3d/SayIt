@@ -166,7 +166,7 @@ describe('websocket server errors', () => {
   })
 
   it.each([
-    { label: 'another code', extra: { code: 'timeout' } },
+    { label: 'another code', extra: { code: 'audio_too_long' } },
     { label: 'no code', extra: {} },
   ])('passes an error with $label through as plain text', async ({ extra }) => {
     const onError = vi.fn()

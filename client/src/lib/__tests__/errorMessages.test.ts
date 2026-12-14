@@ -23,8 +23,8 @@ describe('error code sources', () => {
   })
 
   it('treats a classified-only code in the envelope like an unknown code', () => {
-    expect(describeServerError('sayit_error:server_timeout:boom', false).code).toBe('connect_failed')
-    expect(describeServerError('sayit_error:server_timeout:Request timed out', false).code).toBe('connect_failed')
+    expect(describeServerError('sayit_error:server_unreachable:boom', false).code).toBe('connect_failed')
+    expect(describeServerError('sayit_error:server_unreachable:Request timed out', false).code).toBe('connect_failed')
     expect(describeProviderError('sayit_error:provider_reasoning_effort_invalid:boom').code).toBe('connect_failed')
   })
 })
@@ -35,7 +35,7 @@ describe('tagServerError', () => {
   })
 
   it.each([
-    ['another code', 'timeout'],
+    ['another code', 'audio_too_long'],
     ['no code', undefined],
     ['a non-string code', 429],
     ['a built-in object key', 'constructor'],
