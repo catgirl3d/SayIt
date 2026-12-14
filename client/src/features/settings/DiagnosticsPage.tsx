@@ -19,6 +19,7 @@ import DiagnosticsReportPanel from './DiagnosticsReportPanel'
 import { t } from '@/i18n'
 import { useLocale } from '@/i18n/useT'
 import { formatClockTime } from '@/lib/timeFormat'
+import { describeProviderError } from '@/lib/errorMessages'
 
 type HealthStatus = 'ok' | 'error' | 'unknown' | 'disabled'
 
@@ -27,6 +28,8 @@ interface HealthItem {
   label: string
   status: HealthStatus
   detail: string
+  /** Provider's original reason, shown below the readable headline; absent when there is none. */
+  rawDetail?: string
 }
 
 export async function checkCloudAsrHealth(profile: AsrProfile | null): Promise<HealthItem> {
@@ -56,14 +59,26 @@ export async function checkCloudAsrHealth(profile: AsrProfile | null): Promise<H
 
   try {
     const result = await testAsrConnection(profile, await getSpeechInputLanguage())
+    if (result.ok) {
+      return { id: 'asr', label: t('diagnostics.health.asr'), status: 'ok', detail: displayName }
+    }
+    const friendly = describeProviderError(result.message)
     return {
       id: 'asr',
       label: t('diagnostics.health.asr'),
-      status: result.ok ? 'ok' : 'error',
-      detail: result.ok ? displayName : `${displayName} — ${result.message}`,
+      status: 'error',
+      detail: `${displayName} — ${friendly.message}`,
+      rawDetail: friendly.detail || undefined,
     }
   } catch (err) {
-    return { id: 'asr', label: t('diagnostics.health.asr'), status: 'error', detail: `${displayName} — ${String(err)}` }
+    const friendly = describeProviderError(err)
+    return {
+      id: 'asr',
+      label: t('diagnostics.health.asr'),
+      status: 'error',
+      detail: `${displayName} — ${friendly.message}`,
+      rawDetail: friendly.detail || undefined,
+    }
   }
 }
 
@@ -210,9 +225,27 @@ export default function DiagnosticsPage() {
           const result = await invoke<{ ok: boolean; message: string }>('test_ai_connection', {
             config: buildAiProviderConfig(ai),
           })
-          items.push({ id: 'ai', label: t('diagnostics.health.ai'), status: result.ok ? 'ok' : 'error', detail: result.ok ? t('diagnostics.providerModel', { provider: displayName, model: ai.model }) : `${displayName} — ${result.message}` })
+          if (result.ok) {
+            items.push({ id: 'ai', label: t('diagnostics.health.ai'), status: 'ok', detail: t('diagnostics.providerModel', { provider: displayName, model: ai.model }) })
+          } else {
+            const friendly = describeProviderError(result.message)
+            items.push({
+              id: 'ai',
+              label: t('diagnostics.health.ai'),
+              status: 'error',
+              detail: `${displayName} — ${friendly.message}`,
+              rawDetail: friendly.detail || undefined,
+            })
+          }
         } catch (err) {
-          items.push({ id: 'ai', label: t('diagnostics.health.ai'), status: 'error', detail: `${displayName} — ${String(err)}` })
+          const friendly = describeProviderError(err)
+          items.push({
+            id: 'ai',
+            label: t('diagnostics.health.ai'),
+            status: 'error',
+            detail: `${displayName} — ${friendly.message}`,
+            rawDetail: friendly.detail || undefined,
+          })
         }
       }
     }
@@ -278,7 +311,10 @@ export default function DiagnosticsPage() {
                 <div key={item.id} className="flex items-center gap-3 rounded-md border px-3 py-2">
                   <StatusIcon status={item.status} />
                   <span className="text-sm font-medium">{item.label}</span>
-                  <span className="ml-auto text-sm text-muted-foreground">{item.detail}</span>
+                  <span className="ml-auto min-w-0 text-right text-sm text-muted-foreground">
+                    {item.detail}
+                    {item.rawDetail && <span className="block break-words text-xs">{item.rawDetail}</span>}
+                  </span>
                 </div>
               ))}
             </div>

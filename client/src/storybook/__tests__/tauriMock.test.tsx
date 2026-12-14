@@ -94,6 +94,22 @@ describe('Tauri story harness', () => {
     cleanup()
   })
 
+  it('drops undefined object properties on store_set, as JSON IPC does', async () => {
+    const cleanup = await tauriBeforeEach({ id: 'storybook-undefined-property', parameters: { tauri: {} } })
+
+    await invoke('store_set', { key: 'nested', value: { a: 1, b: undefined } })
+    const stored = await invoke<Record<string, unknown> | null>('store_get', { key: 'nested' })
+
+    expect(stored).toEqual({ a: 1 })
+    expect(stored !== null && 'b' in stored).toBe(false)
+    // Only object properties are dropped: an undefined array item is still a non-JSON value.
+    await expect(invoke('store_set', { key: 'nested-array', value: [1, undefined] })).rejects.toThrow(
+      'Tauri command "store_set" received a non-JSON value',
+    )
+
+    cleanup()
+  })
+
   it('delivers mocked events and stops after unlisten', async () => {
     const cleanup = await tauriBeforeEach({ id: 'storybook-events', parameters: { tauri: {} } })
     const callback = vi.fn()

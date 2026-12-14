@@ -25,7 +25,7 @@ import { ASR_PROVIDERS, emptyAsrProfile } from '@/services/settings/asrProviderC
 
 const checkCloudAsrHealth = Reflect.get(diagnosticsPage, 'checkCloudAsrHealth') as (
   profile: ReturnType<typeof emptyAsrProfile>,
-) => Promise<{ status: string; detail: string }>
+) => Promise<{ status: string; detail: string; rawDetail?: string }>
 
 describe('passive cloud ASR diagnostics', () => {
   beforeEach(() => {
@@ -79,5 +79,29 @@ describe('passive cloud ASR diagnostics', () => {
     const missingKey = await checkCloudAsrHealth(emptyAsrProfile('openai_transcribe'))
     expect(missingKey.status).toBe('error')
     expect(mocks.testAsrConnection).not.toHaveBeenCalled()
+  })
+
+  it('shows a readable reason and keeps the provider text below it when a rejected key fails the check', async () => {
+    const soniox = { ...emptyAsrProfile('soniox'), apiKey: 'soniox-key' }
+    mocks.testAsrConnection.mockResolvedValueOnce({
+      ok: false,
+      message: 'sayit_error:provider_bad_key:Soniox rejected the key (HTTP 401)',
+    })
+
+    const item = await checkCloudAsrHealth(soniox)
+    expect(item.status).toBe('error')
+    expect(item.detail).toContain(t('err.provider.badKey'))
+    expect(item.detail).not.toContain('sayit_error:')
+    expect(item.rawDetail).toBe('Soniox rejected the key (HTTP 401)')
+  })
+
+  it('shows a readable reason when the connection check itself throws a provider timeout', async () => {
+    const soniox = { ...emptyAsrProfile('soniox'), apiKey: 'soniox-key' }
+    mocks.testAsrConnection.mockRejectedValueOnce('sayit_error:provider_timeout:Soniox request timed out')
+
+    const item = await checkCloudAsrHealth(soniox)
+    expect(item.status).toBe('error')
+    expect(item.detail).toContain(t('err.provider.timeout'))
+    expect(item.detail).not.toContain('sayit_error:')
   })
 })
