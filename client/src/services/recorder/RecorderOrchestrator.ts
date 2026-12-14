@@ -1,5 +1,5 @@
 import * as bridge from '../bridge'
-import { startCapture, stopCapture } from '../audio'
+import { stopCapture } from '../audio'
 import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '../transcription'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
 import { DEEPGRAM_KEYTERM_LIMIT, type AiFailureReason } from '../transcription/types'
@@ -63,10 +63,11 @@ import { RunHistoryWriter } from './runHistoryWriter'
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
+import { openRunCapture, type RunCaptureOpening } from './runCapture'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
-import { classifyActiveMic, rememberWorkingMic, resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
+import { classifyActiveMic, rememberWorkingMic } from '../micRouting'
 import { ServerNotConfiguredError, WebSocketConnectError } from '../runtimeConfig'
 import { resolveContextAwareOutput } from '../contextAware'
 
@@ -1701,7 +1702,7 @@ export class RecorderOrchestrator {
     let resolveCaptureReady: () => void
     this.run.captureReady = new Promise<void>((resolve) => { resolveCaptureReady = resolve })
 
-    let captureOperation: Promise<unknown> | undefined
+    let capture: RunCaptureOpening | undefined
     try {
       const captureCallbacks = {
         onData: (buffer: ArrayBuffer) => {
@@ -1748,49 +1749,19 @@ export class RecorderOrchestrator {
         },
       }
 
-      const openCapture = async (plan: MicPlan, endpoints: CaptureEndpoint[]) => {
-        if (!this.isRunCurrent(runId)) return null
-        const opening = startCapture(
-          plan.deviceId || undefined,
-          captureCallbacks.onData,
-          captureCallbacks.onVolume,
-          captureCallbacks.onFrame,
-          this.settings.current.noiseSuppression,
-        )
-        captureOperation = opening
-        const captureResult = await opening
-        return this.isRunCurrent(runId) ? { captureResult, plan, endpoints } : null
-      }
-
-      // Resolve the route before opening gUM; provider connection and native/WebView metadata
-      // remain parallel, but neither branch owns the other branch's cleanup.
-      const captureTask = (async () => {
-        const initial = await resolveMicPlan(selectedMicId)
-        let opened = await openCapture(initial.plan, initial.endpoints)
-        if (!opened || !this.isRunCurrent(runId)) return opened
-
-        // A hidden-label auto route may become mappable after the first permissioned stream.
-        // The first stream is never sent to the provider; at most one sequential retry follows.
-        if (initial.plan.reason === 'unmapped') {
-          const retry = await resolveMicPlan('', {
-            openedDefaultLabel: opened.captureResult.label,
-          })
-          if (retry.plan.reason === 'virtual_avoided' && retry.plan.deviceId && this.isRunCurrent(runId)) {
-            captureOperation = stopCapture()
-            await captureOperation
-            if (!this.isRunCurrent(runId)) return null
-            opened = await openCapture(retry.plan, retry.endpoints)
-          }
-        }
-        return opened
-      })()
+      capture = openRunCapture({
+        selectedMicId,
+        isCurrent: () => this.isRunCurrent(runId),
+        callbacks: captureCallbacks,
+        noiseSuppression: () => this.settings.current.noiseSuppression,
+      })
 
       // Provider connection and microphone setup run in parallel, but start is sent only after
       // both complete. Promise.all does not cancel the other branch; the catch below invalidates
       // this run before stopping capture so a late resolver cannot open its route.
       const [, captureResult] = await Promise.all([
         provider.connect(this.buildProviderCallbacks()),
-        captureTask,
+        capture.opened,
       ])
       resolveCaptureReady!()
       if (!this.isRunCurrent(runId)) {
@@ -1890,6 +1861,7 @@ export class RecorderOrchestrator {
       addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
       // Wait for an in-flight open or close, not the whole route lookup. The invalidated run
       // cannot open another stream while cleanup waits.
+      const captureOperation = capture?.inFlight()
       if (captureOperation) {
         try {
           await captureOperation
