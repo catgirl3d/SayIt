@@ -25,9 +25,10 @@
 // full URL is available in the edit modal. Latency is the primary benchmark metric and remains visible.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { invoke } from '@tauri-apps/api/core'
 import { open as shellOpen } from '@tauri-apps/plugin-shell'
-import { ExternalLink, Info, Plus, RefreshCw } from 'lucide-react'
+import { Check, ExternalLink, Info, Plus, RefreshCw } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Feedback, FormatHint, type FeedbackTone } from '@/components/ui/feedback'
@@ -46,6 +47,7 @@ import {
 } from '@/services/transcription/serverAiSource'
 import { setEngineDraftDirty } from '@/stores/engineDraft'
 import { useAiEnabled, useAiEnabledReady } from '@/hooks/useAiEnabled'
+import { usePopover } from '@/hooks/usePopover'
 import { describeProviderError } from '@/lib/errorMessages'
 import {
   applyProviderSwitch,
@@ -64,7 +66,6 @@ import {
   isProfileComplete,
   lastProfileOf,
   newDraftProfile,
-  normalizeRemoteModels,
   profileSubtitle,
   profileTitle,
   providerLabel,
@@ -75,21 +76,19 @@ import {
   supportsServiceTier,
   type AiProfile,
   type AiProfileCheck,
-  type RemoteModel,
 } from '@/services/settings/aiProviderCatalog'
 import { loadAiProfiles, saveAiProfiles } from '@/services/settings/aiProfileStore'
 import { ConfirmDeleteModal } from './ConfirmDeleteModal'
 import { composeBatchSummary, type BatchSummaryKeys } from './batchSummary'
 import { helpIconClass, inputClass, linkClass } from './formStyles'
-import { ModelPicker, RecommendedModels } from './ModelPicker'
+import { ModelPicker } from './ModelPicker'
 import { ProfileCard } from './ProfileCard'
 import { useBatchTest, type BatchRunResult } from './useBatchTest'
+import { useRemoteModelCatalog } from './useRemoteModelCatalog'
 import { getLocale, t } from '@/i18n'
 import { useT } from '@/i18n/useT'
 
 interface TestResult { ok: boolean; message: string; elapsed_ms: number; detail?: string }
-
-interface FetchModelsResult { ok: boolean; models: RemoteModel[]; message: string }
 
 interface Notice {
   tone: FeedbackTone
@@ -107,6 +106,62 @@ interface TestOutcome {
   detail?: string
   /** Stable outcome code from describeProviderError, persisted for status rendering. */
   code?: string
+}
+
+interface DraftTestReport {
+  message: string
+  detail?: string
+  latencyMs: number
+}
+
+/**
+ * Inline verdict of the editor's connection test. The result no longer pushes the form: a compact
+ * chip sits beside the test button, and clicking it opens the full readout.
+ */
+function CheckResultChip({ report }: { report: DraftTestReport }) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  const { panelRef, panelStyle } = usePopover({
+    open,
+    onDismiss: () => setOpen(false),
+    anchorRef,
+    returnFocusRef: anchorRef,
+    placement: { align: 'start', gap: 6 },
+  })
+  const fast = latencyTone(report.latencyMs) === 'success'
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        aria-label={t('ai.checkDetails', { latency: formatLatency(report.latencyMs) })}
+        className={cn(
+          'inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium tabular-nums transition-colors',
+          fast ? 'bg-success/10 text-success-strong' : 'bg-warning/10 text-warning-strong',
+        )}
+      >
+        <Check className="h-3 w-3" aria-hidden />
+        {formatLatency(report.latencyMs)}
+      </button>
+      {open && createPortal(
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-label={t('ai.checkDetails', { latency: formatLatency(report.latencyMs) })}
+          style={panelStyle}
+          className="fixed z-[9999] max-w-sm rounded-lg border border-border bg-popover px-3.5 py-2.5 text-left text-xs leading-relaxed shadow-lg"
+        >
+          <p className="text-foreground">{report.message}</p>
+          {report.detail && <p className="mt-1.5 whitespace-pre-line break-words text-muted-foreground">{report.detail}</p>}
+        </div>,
+        document.body,
+      )}
+    </>
+  )
 }
 
 /** A 200 response whose visible answer was unusable, not a transport or credential failure. */
@@ -137,6 +192,14 @@ function draftSnapshot(draft: AiProfile, models: string[]): string {
     serviceTier: draft.serviceTier ?? '',
     models,
   })
+}
+
+/** The list a save would write for the current text and chips; shared by the input handler and the snapshot. */
+function pendingModelList(modelText: string, chipModels: string[], isNew: boolean): string[] {
+  const typed = modelText.trim()
+  if (!isNew) return typed ? [typed] : []
+  if (!typed || chipModels.includes(typed)) return chipModels
+  return [...chipModels, typed]
 }
 
 /** Summarize a test result into a persisted check outcome */
@@ -304,14 +367,12 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   /** List of model names to save under the shared provider endpoint and credentials */
   const [draftModels, setDraftModels] = useState<string[]>([])
   const [modelInput, setModelInput] = useState('')
-  /** The model field and its Load button: the model list spans this whole row, not just the field. */
-  const modelRowRef = useRef<HTMLDivElement>(null)
-  /** Remote models are a temporary selector catalog, not persisted profiles. */
-  const [availableModels, setAvailableModels] = useState<RemoteModel[]>([])
-  /** Whether the model catalog is being fetched from the endpoint. */
-  const [fetchingModels, setFetchingModels] = useState(false)
   /** Snapshot taken when opening the modal, used to determine unsaved changes */
   const [draftBaseline, setDraftBaseline] = useState('')
+  /** A connection test ran in this editor; its verdict can be persisted even without field edits. */
+  const [draftTestDirty, setDraftTestDirty] = useState(false)
+  /** Full success readout for the chip beside the test button. Cleared whenever the verdict is invalidated. */
+  const [draftTestReport, setDraftTestReport] = useState<DraftTestReport | null>(null)
   const [saving, setSaving] = useState(false)
   /** Another card is being switched active; also disables the other write paths. */
   const [activating, setActivating] = useState(false)
@@ -362,21 +423,33 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
    * model, and the field's text is that model (`draftModels` stays empty). `draft.model` is never
    * read for this, so the chips and the field text are the only source of truth.
    */
-  const pendingModels = ((): string[] => {
-    const typed = modelInput.trim()
-    if (!draftIsNew) return typed ? [typed] : []
-    if (!typed || draftModels.includes(typed)) return draftModels
-    return [...draftModels, typed]
-  })()
+  const pendingModels = pendingModelList(modelInput, draftModels, draftIsNew)
   const draftSignature = draft ? draftSnapshot(draft, pendingModels) : ''
   const draftDirty = draft !== null && draftSignature !== draftBaseline
+  const draftSignatureRef = useRef('')
+  draftSignatureRef.current = draftSignature
+  /** Configuration the in-editor verdict belongs to; a semantic edit makes it stale. */
+  const testedSignatureRef = useRef('')
   const draftKeyInherited = draft !== null
     && draftIsNew
     && draft.apiKey.trim() !== ''
     && lastProfileOf(profiles, draft.provider)?.apiKey === draft.apiKey
-  const busy = saving || activating || deleting || fetchingModels || testingDraft || checkingId !== '' || batch !== null
+  /**
+   * A test run is a change worth saving even when no field moved: the card's stored verdict
+   * would otherwise stay stale while the editor shows a newer one.
+   */
+  const editorDirty = draftDirty || draftTestDirty
+  const busy = saving || activating || deleting || testingDraft || checkingId !== '' || batch !== null
   const isChecking = (id: string) => checkingId === id || isRunning(id)
   const pendingDelete = profiles.find((p) => p.id === pendingDeleteId) ?? null
+  const modelCatalog = useRemoteModelCatalog(
+    draft ? { provider: draft.provider, apiUrl: draft.apiUrl, apiKey: draft.apiKey } : null,
+  )
+  const modelHint = modelCatalog.blocked === 'key'
+    ? t('ai.modelNeedsKey')
+    : modelCatalog.blocked === 'url'
+      ? t('ai.modelNeedsUrl')
+      : undefined
 
   useEffect(() => {
     let cancelled = false
@@ -405,7 +478,16 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     }
   }, [])
 
-  useEffect(() => { setEngineDraftDirty(draftDirty) }, [draftDirty])
+  useEffect(() => { setEngineDraftDirty(editorDirty) }, [editorDirty])
+
+  // A test describes one configuration. Raw text edits that save the same trimmed model list keep
+  // it; a real provider/key/URL/model change drops both the persisted verdict and the success chip.
+  useEffect(() => {
+    if (!draftTestDirty || draftSignature === testedSignatureRef.current) return
+    setDraft((prev) => (prev ? { ...prev, check: undefined } : null))
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
+  }, [draftSignature, draftTestDirty])
 
   async function handleServerAiSource(next: ServerAiSource) {
     if (savingServerAiSource || next === serverAiSource) return
@@ -455,19 +537,21 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     setDraftIsNew(isNew)
     setDraftModels([])
     setModelInput(isNew ? '' : model)
-    setAvailableModels([])
     setDraftBaseline(draftSnapshot(profile, models))
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
     setNotice(null)
   }
 
   function closeEditor() {
-    if (saving || fetchingModels || testingDraft) return
+    if (saving || testingDraft) return
     setDraft(null)
     setDraftIsNew(false)
     setDraftModels([])
     setModelInput('')
-    setAvailableModels([])
     setDraftBaseline('')
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
     setNotice(null)
     setEngineDraftDirty(false)
   }
@@ -483,7 +567,13 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       return
     }
     setModelInput('')
-    if (value && !draftModels.includes(value)) setDraftModels([...draftModels, value])
+    if (value && !draftModels.includes(value)) {
+      // A name typed but not committed already counts as a model; turning it into a chip keeps the
+      // same saved configuration, so a connection verdict for it remains valid.
+      const alreadyCounted = modelInput.trim() === value
+      setDraftModels([...draftModels, value])
+      if (!alreadyCounted) clearDraftCheck()
+    }
   }
 
   function removeModel(name: string) {
@@ -503,47 +593,6 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     if (!message) return false
     setNotice({ tone: 'warning', scope: 'editor', message })
     return true
-  }
-
-  /**
-   * Load a temporary model catalog for the configured chat endpoint.
-   * The catalog is kept separate from draftModels: each fetched name is an option, not a new profile.
-   */
-  async function handleFetchModels() {
-    if (!draft || busy) return
-    const apiUrl = effectiveApiUrl(draft.provider, draft.apiUrl)
-    if (rejectUnusableDraftUrl(apiUrl)) return
-
-    setFetchingModels(true)
-    setAvailableModels([])
-    setNotice(null)
-    try {
-      const result = await invoke<FetchModelsResult>('list_remote_models', {
-        config: {
-          provider: draft.provider,
-          api_url: apiUrl,
-          api_key: draft.apiKey,
-          model: '',
-        },
-      })
-      if (!result.ok) {
-        const friendly = describeProviderError(result.message)
-        setNotice({ tone: 'error', scope: 'editor', message: friendly.message, detail: friendly.detail })
-        return
-      }
-      const models = normalizeRemoteModels(result.models)
-      if (models.length === 0) {
-        setNotice({ tone: 'warning', scope: 'editor', message: t('ai.msg.noModels') })
-        return
-      }
-      setAvailableModels(models)
-      setNotice({ tone: 'success', scope: 'editor', message: t('ai.msg.modelsLoaded', { count: models.length }) })
-    } catch (err) {
-      const friendly = describeProviderError(err)
-      setNotice({ tone: 'error', scope: 'editor', message: friendly.message, detail: friendly.detail })
-    } finally {
-      setFetchingModels(false)
-    }
   }
 
   async function handleActivate(id: string) {
@@ -594,7 +643,6 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     const next = applyProviderSwitch(draft, draftIsNew ? draftModels : pendingModels, value, profiles)
     if (draftIsNew) setDraftModels(next.models)
     else setModelInput(next.models[0] ?? '')
-    setAvailableModels([])
     setDraft({
       ...draft,
       provider: next.provider,
@@ -603,19 +651,25 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
       reasoningEffort: next.reasoningEffort,
       check: undefined,
     })
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
     setNotice(null)
   }
 
   function patchDraft(patch: Partial<AiProfile>) {
     if (!draft) return
-    if ('provider' in patch || 'apiUrl' in patch) setAvailableModels([])
     setDraft({ ...draft, ...patch, check: undefined })
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
     setNotice(null)
   }
 
   /** A change to the model set makes the last test result describe a different configuration. */
   function clearDraftCheck() {
+    testedSignatureRef.current = ''
     setDraft((prev) => (prev ? { ...prev, check: undefined } : null))
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
   }
 
   async function runTest(profile: AiProfile): Promise<TestOutcome> {
@@ -676,23 +730,32 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
 
     setTestingDraft(true)
     setNotice(null)
+    setDraftTestReport(null)
 
     const testProfile: AiProfile = {
       ...draft,
       ...base,
       model: testModel,
     }
+    const testSignature = draftSignature
 
     const outcome = await runTest(testProfile)
     setTestingDraft(false)
 
+    // Fields stay editable while the request runs; a verdict for the old configuration must not
+    // be attached to the new one.
+    if (draftSignatureRef.current !== testSignature) return
+
+    // Both verdicts are worth persisting: a red card is more honest than leaving the old green one.
+    testedSignatureRef.current = testSignature
+    setDraft((prev) => (prev ? { ...prev, check: outcomeToCheck(outcome) } : null))
+    setDraftTestDirty(true)
+
     if (outcome.ok) {
-      setDraft((prev) => (prev ? { ...prev, check: outcomeToCheck(outcome) } : null))
-      setNotice({
-        tone: latencyTone(outcome.elapsedMs),
-        scope: 'editor',
+      setDraftTestReport({
         message: successMessage(testModel, outcome.elapsedMs),
         detail: successDetail(testProfile, outcome),
+        latencyMs: outcome.elapsedMs,
       })
     } else {
       setNotice({
@@ -710,7 +773,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
    * avoiding unwanted billable API calls when users simply want to save or configure endpoints.
    */
   async function handleSave() {
-    if (!draft || busy) return
+    if (!draft || busy || !editorDirty) return
 
     // A model name typed without pressing Enter still counts.
     const models = pendingModels
@@ -725,10 +788,12 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     if (rejectUnusableDraftUrl(base.apiUrl)) return
 
     // The first model reuses the current profile ID (editing modifies it), and additional models each become a new profile card.
+    // A verdict from the editor is written only while it still describes the configuration being saved.
+    const testStillValid = draftTestDirty && draftSignature === testedSignatureRef.current
     const targets: AiProfile[] = models.length === 0
-      ? [{ ...draft, ...base, model: '' }]
+      ? [{ ...draft, ...base, model: '', check: testStillValid ? draft.check : undefined }]
       : models.map((model, index) => index === 0
-        ? { ...draft, ...base, model }
+        ? { ...draft, ...base, model, check: testStillValid ? draft.check : undefined }
         : { ...blankProfile(draft.provider), ...base, model })
 
     // Preserve check outcome if the configuration has not changed at all, or preserve the outcome from in-modal testing.
@@ -774,8 +839,9 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
     setDraftIsNew(false)
     setDraftModels([])
     setModelInput('')
-    setAvailableModels([])
     setDraftBaseline('')
+    setDraftTestDirty(false)
+    setDraftTestReport(null)
     setEngineDraftDirty(false)
     setSaving(false)
 
@@ -1040,7 +1106,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
           <Modal
             title={draftIsNew ? t('ai.editorNew') : t('ai.editorEdit')}
             onClose={closeEditor}
-            locked={saving || fetchingModels || testingDraft}
+            locked={saving || testingDraft}
             showCloseButton
             panelClassName="w-[520px]"
           >
@@ -1116,39 +1182,27 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
                 <label htmlFor="ai-model" className="mb-1 block text-sm text-muted-foreground">
                   {t('ai.model')}
                 </label>
-                <div ref={modelRowRef} className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <ModelPicker
-                      models={availableModels}
-                      value={draftModels}
-                      multiple={draftIsNew}
-                      onAdd={addModel}
-                      onRemove={removeModel}
-                      inputValue={modelInput}
-                      onInputChange={(text) => { setModelInput(text); clearDraftCheck(); setNotice(null) }}
-                      inputId="ai-model"
-                      anchorRef={modelRowRef}
-                      recommended={draftProvider.recommendedModels}
-                      placeholder={draftIsNew && draftModels.length > 0 ? t('ai.modelAddPlaceholder') : t('ai.modelPlaceholder')}
-                    />
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-9 shrink-0"
-                    onClick={() => void handleFetchModels()}
-                    disabled={busy || fetchingModels}
-                  >
-                    <RefreshCw className={cn('mr-1 h-3.5 w-3.5', fetchingModels && 'animate-spin')} aria-hidden />
-                    {fetchingModels ? t('ai.fetchingModels') : t('ai.fetchModels')}
-                  </Button>
-                </div>
-
-                <RecommendedModels
-                  models={draftProvider.recommendedModels ?? []}
-                  chosen={pendingModels}
-                  onPick={addModel}
-                  disabled={busy}
+                <ModelPicker
+                  models={modelCatalog.models}
+                  status={modelCatalog.status}
+                  error={modelCatalog.error}
+                  hint={modelHint}
+                  onRefresh={modelCatalog.reload}
+                  canRefresh={modelCatalog.canLoad}
+                  value={draftModels}
+                  multiple={draftIsNew}
+                  onAdd={addModel}
+                  onRemove={removeModel}
+                  inputValue={modelInput}
+                  onInputChange={(text) => {
+                    // The effect above compares the semantic signature, so a raw edit that saves the
+                    // same model list does not throw away a verdict; a real change clears it.
+                    setModelInput(text)
+                    setNotice(null)
+                  }}
+                  inputId="ai-model"
+                  recommended={draftProvider.recommendedModels}
+                  placeholder={draftIsNew && draftModels.length > 0 ? t('ai.modelAddPlaceholder') : t('ai.modelPlaceholder')}
                 />
                 {draftIsNew && <p className="mt-1.5 text-[11px] text-muted-foreground">{t('ai.multiModelHint')}</p>}
               </div>
@@ -1203,7 +1257,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
               {/* Dedicated test action on the left allows validating credentials without persisting or closing.
                   Cancel and Save actions on the right follow standard modal dialog conventions. */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -1215,6 +1269,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
                     <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', testingDraft && 'animate-spin')} aria-hidden />
                     {testingDraft ? t('ai.testingConnection') : t('ai.testConnection')}
                   </Button>
+                  {draftTestReport && <CheckResultChip report={draftTestReport} />}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button
@@ -1232,7 +1287,7 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
                     size="sm"
                     className="h-9"
                     onClick={() => void handleSave()}
-                    disabled={busy}
+                    disabled={busy || !editorDirty}
                   >
                     {saving
                       ? t('common.saving')

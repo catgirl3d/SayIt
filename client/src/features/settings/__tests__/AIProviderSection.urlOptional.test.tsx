@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import AIProviderSection from '../AIProviderSection'
+import { resetModelCatalogCache } from '../useRemoteModelCatalog'
 import { blankProfile, checkApiUrl, type AiProfile } from '@/services/settings/aiProviderCatalog'
+import { MODEL_FETCH_DEBOUNCE_MS } from '../useRemoteModelCatalog'
 
 // OpenRouter is the first provider whose URL field may be left blank: the editor
 // promises the official endpoint instead. These tests pin the whole promise down
@@ -67,7 +69,12 @@ beforeEach(() => {
   storeMocks.getSetting.mockImplementation(async (key: string, fallback: unknown) =>
     key === 'workMode' ? 'local' : getDefault(key, fallback))
   profileStoreMocks.saveAiProfiles.mockResolvedValue(undefined)
+  coreMocks.invoke.mockImplementation(async (command: string) => command === 'list_remote_models'
+    ? { ok: true, models: [{ id: 'model-a', name: 'Model A' }], message: '' }
+    : { ok: true, models: [], message: '', elapsed_ms: 0, detail: '' })
 })
+
+beforeEach(() => { resetModelCatalogCache() })
 
 describe('AIProviderSection optional API URL', () => {
   it('saves the official endpoint when an optional URL is cleared', async () => {
@@ -136,8 +143,8 @@ describe('AIProviderSection optional API URL', () => {
 
     const urlInput = await openEditor(openrouter, t('ai.apiUrlOptional'))
     fireEvent.change(urlInput, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
 
+    // The editor loads the list on its own; clearing the field resolves to the official endpoint.
     await waitFor(() => expect(coreMocks.invoke).toHaveBeenCalledWith('list_remote_models', {
       config: {
         provider: 'openrouter',
@@ -147,11 +154,9 @@ describe('AIProviderSection optional API URL', () => {
       },
     }))
 
-    // A non-empty catalog turns the same model field into a combobox over the catalog.
-    const field = await screen.findByRole('combobox', { name: t('ai.model') })
+    const field = screen.getByRole('combobox', { name: t('ai.model') })
     fireEvent.click(field)
-    const listbox = await screen.findByRole('listbox')
-    expect(within(listbox).getByRole('option', { name: /DeepSeek V4\.1 Flash/ })).toBeTruthy()
+    await screen.findByRole('option', { name: /DeepSeek V4\.1 Flash/ })
   })
 
   it('keeps a trimmed custom URL when saving an optional provider', async () => {
@@ -195,19 +200,21 @@ describe('AIProviderSection optional API URL', () => {
     fireEvent.click(screen.getByRole('button', { name: t('ai.testConnection') }))
 
     expect(await screen.findByText(t('ai.err.apiUrlEmpty'))).toBeTruthy()
-    expect(coreMocks.invoke).not.toHaveBeenCalled()
+    expect(coreMocks.invoke.mock.calls.filter(([command]) => command === 'test_ai_connection')).toHaveLength(0)
   })
 
-  it('refuses to load models for a required provider with a cleared URL', async () => {
+  it('does not request the model list through an unusable required URL', async () => {
     profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [deepseek], activeId: deepseek.id })
     render(<AIProviderSection />)
 
     const urlInput = await openEditor(deepseek, t('ai.apiUrl'))
-    fireEvent.change(urlInput, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
+    fireEvent.change(urlInput, { target: { value: 'api.deepseek.com' } })
+    await new Promise((resolve) => { window.setTimeout(resolve, MODEL_FETCH_DEBOUNCE_MS + 150) })
 
-    expect(await screen.findByText(t('ai.err.apiUrlEmpty'))).toBeTruthy()
-    expect(coreMocks.invoke).not.toHaveBeenCalled()
+    const calls = coreMocks.invoke.mock.calls
+      .filter(([command]) => command === 'list_remote_models')
+    expect(calls.some(([, payload]) =>
+      (payload as { config: { api_url: string } }).config.api_url === 'api.deepseek.com')).toBe(false)
   })
 })
 
@@ -247,14 +254,9 @@ const draftUrlCases = [
 
 const draftUrlActions = [
   {
-    action: 'loading models',
-    label: t('ai.fetchModels'),
-    expectBlocked: () => expect(coreMocks.invoke).not.toHaveBeenCalled(),
-  },
-  {
     action: 'testing the connection',
     label: t('ai.testConnection'),
-    expectBlocked: () => expect(coreMocks.invoke).not.toHaveBeenCalled(),
+    expectBlocked: () => expect(coreMocks.invoke.mock.calls.filter(([command]) => command === 'test_ai_connection')).toHaveLength(0),
   },
   {
     action: 'saving',
