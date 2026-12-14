@@ -92,7 +92,7 @@ import uk from '@/i18n/locales/uk.json'
 import { DEFAULTS, getDefault } from '@/services/defaults'
 import { setLocale, t } from '@/i18n'
 import { historyFailureReasonDisplay } from '@/i18n/displayNames'
-import { describeProviderError } from '@/lib/errorMessages'
+import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages'
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
@@ -393,11 +393,7 @@ describe('recorder failure cards', () => {
     await flushMicrotasks()
   })
 
-  it.each([
-    { stableCode: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded' },
-    { stableCode: 'server_busy', messageKey: 'err.server.busy' },
-    { stableCode: 'server_asr_unavailable', messageKey: 'err.server.asrUnavailable' },
-  ] as const)('reports $stableCode with its own message and history code', async ({ stableCode, messageKey }) => {
+  it.each(TAGGED_SERVER_ERRORS)('reports $code with its own message and history code', async ({ code, messageKey }) => {
     const historyStarted = deferred<Record<string, unknown>>()
     harness.addHistory.mockImplementation((record: Record<string, unknown>) => {
       historyStarted.resolve(record)
@@ -406,8 +402,8 @@ describe('recorder failure cards', () => {
 
     const recorder = new RecorderOrchestrator()
     prepareRun(recorder, 43)
-    const detail = `Server error for ${stableCode}.`
-    callbacksFor(recorder).onError?.(`sayit_error:${stableCode}:${detail}`)
+    const detail = `Server error for ${code}.`
+    callbacksFor(recorder).onError?.(`sayit_error:${code}:${detail}`)
 
     expect(latestPayload('present_overlay')).toMatchObject({
       state: 'failure',
@@ -418,7 +414,7 @@ describe('recorder failure cards', () => {
 
     const archived = await historyStarted.promise
     expect(archived).toMatchObject({
-      failReasonCode: stableCode,
+      failReasonCode: code,
       failReason: detail,
     })
     await flushMicrotasks()

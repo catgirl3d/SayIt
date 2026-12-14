@@ -12,12 +12,6 @@ import {
   tagServerError,
 } from '../errorMessages'
 
-const TAGGED_SERVER_ERROR_CASES = [
-  ['server_quota_exceeded', 'err.server.quotaExceeded', 'none'],
-  ['server_busy', 'err.server.busy', 'retry'],
-  ['server_asr_unavailable', 'err.server.asrUnavailable', 'none'],
-] as const
-
 describe('error code sources', () => {
   it('lists the native, server-tagged, and classified-only codes without repeats', () => {
     const allCodes = [
@@ -36,12 +30,8 @@ describe('error code sources', () => {
 })
 
 describe('tagServerError', () => {
-  it.each([
-    ['quota_exceeded', 'server_quota_exceeded'],
-    ['provider_busy', 'server_busy'],
-    ['server_disabled', 'server_asr_unavailable'],
-  ] as const)('tags the Worker code %s as %s', (workerCode, stableCode) => {
-    expect(tagServerError(workerCode, 'server detail')).toBe(`sayit_error:${stableCode}:server detail`)
+  it.each(TAGGED_SERVER_ERRORS)('tags the Worker code $serverCode as $code', ({ serverCode, code }) => {
+    expect(tagServerError(serverCode, 'server detail')).toBe(`sayit_error:${code}:server detail`)
   })
 
   it.each([
@@ -59,12 +49,12 @@ describe('tagServerError', () => {
  * 每条错误都必须给出「发生了什么 + 往哪查」，并把原文降级到 detail。
  */
 describe('describeServerError', () => {
-  it.each(TAGGED_SERVER_ERROR_CASES)(
-    'maps the tagged server code %s to its own message',
-    (stableCode, messageKey, action) => {
-      const result = describeServerError(`sayit_error:${stableCode}:server detail`, true)
+  it.each(TAGGED_SERVER_ERRORS)(
+    'maps the tagged server code $code to its own message',
+    ({ code, messageKey, action }) => {
+      const result = describeServerError(`sayit_error:${code}:server detail`, true)
 
-      expect(result.code).toBe(stableCode)
+      expect(result.code).toBe(code)
       expect(result.message).toBe(en[messageKey])
       expect(result.action).toBe(action)
       expect(result.detail).toBe('server detail')
@@ -145,12 +135,12 @@ describe('describeProviderError', () => {
     expect(result.detail).toBe('HTTP 418 translated detail')
   })
 
-  it.each(TAGGED_SERVER_ERROR_CASES)(
-    'maps the tagged server code %s to its own message',
-    (stableCode, messageKey, action) => {
-      const result = describeProviderError(`sayit_error:${stableCode}:server detail`)
+  it.each(TAGGED_SERVER_ERRORS)(
+    'maps the tagged server code $code to its own message',
+    ({ code, messageKey, action }) => {
+      const result = describeProviderError(`sayit_error:${code}:server detail`)
 
-      expect(result.code).toBe(stableCode)
+      expect(result.code).toBe(code)
       expect(result.message).toBe(en[messageKey])
       expect(result.action).toBe(action)
       expect(result.detail).toBe('server detail')

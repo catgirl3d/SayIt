@@ -22,6 +22,7 @@ import {
   recordedAppDisplayName,
   recordedPromptPresetDisplayName,
 } from '../displayNames'
+import { TAGGED_SERVER_ERRORS } from '@/lib/errorMessages'
 
 /**
  * 这些测试锁的是 i18n 的**不变量**，不是具体文案。
@@ -290,28 +291,24 @@ describe('历史失败原因显示', () => {
       .toBe(en['recorder.processingTimeoutTitle'])
   })
 
-  it('localizes the exhausted free-server quota in the active locale', () => {
-    const record = { failReasonCode: 'server_quota_exceeded' as const }
-
-    setLocale('en')
-    expect(historyFailureReasonDisplay(record)).toBe(en['err.server.quotaExceeded'])
-
-    setLocale('uk')
-    expect(historyFailureReasonDisplay(record)).toBe(uk['err.server.quotaExceeded'])
-  })
-
-  it.each([
-    { code: 'server_busy', key: 'err.server.busy' },
-    { code: 'server_asr_unavailable', key: 'err.server.asrUnavailable' },
-    { code: 'local_asr_failed', key: 'err.local.asrFailed' },
-  ] as const)('localizes $code history failures in the active locale', ({ code, key }) => {
+  it.each(TAGGED_SERVER_ERRORS)('localizes the $code history failure in the active locale', ({ code, messageKey }) => {
     const record = { failReasonCode: code }
 
     setLocale('en')
-    expect(historyFailureReasonDisplay(record)).toBe(en[key])
+    expect(historyFailureReasonDisplay(record)).toBe(en[messageKey])
 
     setLocale('uk')
-    expect(historyFailureReasonDisplay(record)).toBe(uk[key])
+    expect(historyFailureReasonDisplay(record)).toBe(uk[messageKey])
+  })
+
+  it('localizes a local recognition failure in the active locale', () => {
+    const record = { failReasonCode: 'local_asr_failed' as const }
+
+    setLocale('en')
+    expect(historyFailureReasonDisplay(record)).toBe(en['err.local.asrFailed'])
+
+    setLocale('uk')
+    expect(historyFailureReasonDisplay(record)).toBe(uk['err.local.asrFailed'])
   })
 
   it('老记录没有 code 时原样显示', () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connect, disconnect } from '../websocket'
 import { WebSocketConnectError } from '../runtimeConfig'
+import { TAGGED_SERVER_ERRORS } from '@/lib/errorMessages'
 
 vi.mock('../runtimeConfig', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../runtimeConfig')>()
@@ -154,18 +155,14 @@ describe('websocket server errors', () => {
     latestSocket().onmessage?.({ data: JSON.stringify(payload) })
   }
 
-  it.each([
-    ['quota_exceeded', 'server_quota_exceeded'],
-    ['provider_busy', 'server_busy'],
-    ['server_disabled', 'server_asr_unavailable'],
-  ] as const)('tags the server code %s as %s', async (workerCode, stableCode) => {
+  it.each(TAGGED_SERVER_ERRORS)('tags the server code $serverCode as $code', async ({ serverCode, code }) => {
     const onError = vi.fn()
     await openConnection({ onError })
 
-    const message = `Server error for ${workerCode}.`
-    deliver({ type: 'error', code: workerCode, message })
+    const message = `Server error for ${serverCode}.`
+    deliver({ type: 'error', code: serverCode, message })
 
-    expect(onError).toHaveBeenCalledWith(`sayit_error:${stableCode}:${message}`)
+    expect(onError).toHaveBeenCalledWith(`sayit_error:${code}:${message}`)
   })
 
   it.each([
