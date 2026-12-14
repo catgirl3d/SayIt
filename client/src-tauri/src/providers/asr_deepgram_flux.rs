@@ -487,6 +487,7 @@ async fn wait_for_connected(
 }
 
 async fn connect_and_wait_ready(
+    base: &str,
     config: &AsrProviderConfig,
     sample_rate: u32,
     cancel: Option<&OpenCancellation>,
@@ -495,7 +496,7 @@ async fn connect_and_wait_ready(
     let hint = resolve_flux_language_hint(config)?;
     let language_hints = hint.into_iter().collect::<Vec<_>>();
     let url = super::asr_deepgram_flux_protocol::build_listen_url(
-        FLUX_WS_BASE,
+        base,
         &model,
         sample_rate,
         &language_hints,
@@ -739,24 +740,22 @@ async fn cleanup_flux_session(mut session: FluxSession) -> FluxCleanupOutcome {
         asr_deepgram_live::CloseOutcome::Closed => {}
     }
     if let Some(asr_deepgram_live::TaskRetirement::Failed(error)) = ping_result.as_ref() {
-        cleanup_error.get_or_insert_with(|| {
-            diag::fail_code(
-                SCOPE,
-                "task_cleanup",
-                ErrorCode::ConnectFailed,
-                format!("Deepgram Flux task failed during cleanup: {}", error),
-            )
-        });
+        // `fail_code` logs each failure when it is built, so building it eagerly records every
+        // cleanup failure; only the first one is kept.
+        cleanup_error.get_or_insert(diag::fail_code(
+            SCOPE,
+            "task_cleanup",
+            ErrorCode::ConnectFailed,
+            format!("Deepgram Flux task failed during cleanup: {}", error),
+        ));
     }
     if let Some(asr_deepgram_live::TaskRetirement::Failed(error)) = reader_result.as_ref() {
-        cleanup_error.get_or_insert_with(|| {
-            diag::fail_code(
-                SCOPE,
-                "task_cleanup",
-                ErrorCode::ConnectFailed,
-                format!("Deepgram Flux task failed during cleanup: {}", error),
-            )
-        });
+        cleanup_error.get_or_insert(diag::fail_code(
+            SCOPE,
+            "task_cleanup",
+            ErrorCode::ConnectFailed,
+            format!("Deepgram Flux task failed during cleanup: {}", error),
+        ));
     }
     let cleanup_pending = cleanup_requires_background(
         ping_result.as_ref(),
@@ -831,6 +830,13 @@ async fn await_background_task(
     }
 }
 
+/// Runs Flux session cleanup.
+///
+/// The receiver gets an error only when the cleanup keeps the slot reserved (a timeout
+/// moved the teardown to the background). A cleanup that released the slot reports success
+/// even if it hit an error: the frontend's `closeLiveOwner` treats a resolved close as
+/// confirmation that the native session is gone, and every cleanup failure is already
+/// logged by `diag::fail_code`. This is the same rule as Deepgram Nova's `CleanupOutcome`.
 fn spawn_flux_cleanup(
     session: FluxSession,
     generation: u64,
@@ -852,13 +858,12 @@ fn spawn_flux_cleanup(
             let _ = sender.send(Some(error));
             return;
         }
-        let error = cleanup.error;
         drop(cleanup.session);
         match release {
             FluxCleanupRelease::Opening => clear_opening(generation).await,
             FluxCleanupRelease::Closing => clear_closing(generation).await,
         }
-        let _ = sender.send(error);
+        let _ = sender.send(None);
     });
     receiver
 }
@@ -961,6 +966,19 @@ pub async fn deepgram_flux_stream_open(
     sample_rate: u32,
     session_id: String,
 ) -> Result<Option<AsrWarningCode>, String> {
+    let emitter: EventEmitter = Arc::new(move |event, payload| {
+        let _ = app.emit(event, payload);
+    });
+    open_live_session(FLUX_WS_BASE, config, sample_rate, session_id, emitter).await
+}
+
+async fn open_live_session(
+    base: &str,
+    config: AsrProviderConfig,
+    sample_rate: u32,
+    session_id: String,
+    emitter: EventEmitter,
+) -> Result<Option<AsrWarningCode>, String> {
     require_session_id(&session_id)?;
     validate_sample_rate(sample_rate)?;
     if config.api_key.trim().is_empty() {
@@ -969,17 +987,15 @@ pub async fn deepgram_flux_stream_open(
     resolve_flux_language_hint(&config)?;
     let reservation = reserve_open(session_id.clone()).await?;
     let mut reservation_guard = OpenReservationGuard::new(reservation.generation);
-    let emitter: EventEmitter = Arc::new(move |event, payload| {
-        let _ = app.emit(event, payload);
-    });
-    let ws = match connect_and_wait_ready(&config, sample_rate, Some(&reservation.cancel)).await {
-        Ok(ws) => ws,
-        Err(error) => {
-            clear_opening(reservation.generation).await;
-            reservation_guard.commit();
-            return Err(error);
-        }
-    };
+    let ws =
+        match connect_and_wait_ready(base, &config, sample_rate, Some(&reservation.cancel)).await {
+            Ok(ws) => ws,
+            Err(error) => {
+                clear_opening(reservation.generation).await;
+                reservation_guard.commit();
+                return Err(error);
+            }
+        };
     if reservation.cancel.is_requested() {
         let mut ws = ws;
         let _ = asr_deepgram_live::close_stream(&mut ws).await;
@@ -1241,7 +1257,8 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     if let Err(error) = resolve_flux_language_hint(config) {
         return test_failure(start, error);
     }
-    let ws = match connect_and_wait_ready(config, pcm_stream::SAMPLE_RATE, None).await {
+    let ws = match connect_and_wait_ready(FLUX_WS_BASE, config, pcm_stream::SAMPLE_RATE, None).await
+    {
         Ok(ws) => ws,
         Err(error) => return test_failure(start, error),
     };
@@ -1264,10 +1281,62 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::SinkExt;
     use std::sync::Mutex as StdMutex;
 
     static FLUX_TEST_LOCK: once_cell::sync::Lazy<StdMutex<()>> =
         once_cell::sync::Lazy::new(|| StdMutex::new(()));
+
+    /// Accepts the handshake and resets the TCP connection (RST) on the test's signal.
+    /// A plain drop (FIN) does not make the close fail, while RST does. The signal is
+    /// sent only after the client has read the handshake response and the first Connected
+    /// frame; an RST right after 101 can discard that response.
+    async fn spawn_reset_socket_fixture()
+    -> (String, tokio::sync::oneshot::Sender<()>, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (reset_tx, reset_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(tungstenite::Message::Text(r#"{"type":"Connected"}"#.into()))
+                .await
+                .unwrap();
+            reset_rx.await.unwrap();
+            ws.get_ref().set_zero_linger().unwrap();
+            drop(ws);
+        });
+        (format!("ws://{}/v2/listen", address), reset_tx, server)
+    }
+
+    /// Accepts the handshake, sends the Connected frame, then reads until the client's
+    /// Close frame or the end of the stream so a normal client close completes.
+    async fn spawn_connected_fixture() -> (String, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(tungstenite::Message::Text(r#"{"type":"Connected"}"#.into()))
+                .await
+                .unwrap();
+            while let Some(message) = ws.next().await {
+                if let Ok(tungstenite::Message::Close(_)) = message {
+                    break;
+                }
+            }
+        });
+        (format!("ws://{}/v2/listen", address), server)
+    }
+
+    fn flux_test_config() -> AsrProviderConfig {
+        AsrProviderConfig {
+            provider: "deepgram_flux".to_string(),
+            api_key: "fixture-key".to_string(),
+            app_id: String::new(),
+            extra: serde_json::json!({}),
+        }
+    }
 
     #[test]
     fn terminal_error_guard_emits_once_and_suppresses_shutdown_errors() {
@@ -1449,6 +1518,75 @@ mod tests {
         assert!(error.contains("cleanup is still in progress"), "{error}");
 
         *FLUX_SESSION.lock().await = None;
+    }
+
+    #[tokio::test]
+    async fn close_releases_a_live_session_whose_socket_was_reset() {
+        let _test_lock = FLUX_TEST_LOCK.lock().unwrap();
+        *FLUX_SESSION.lock().await = None;
+
+        let (reset_url, reset, reset_server) = spawn_reset_socket_fixture().await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_live_session(
+            &reset_url,
+            flux_test_config(),
+            16000,
+            "reset-owner".to_string(),
+            emitter,
+        )
+        .await
+        .unwrap();
+        reset.send(()).unwrap();
+
+        let payload = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (event, payload) = rx.recv().await.unwrap();
+                if event == asr_deepgram_live::DEEPGRAM_LIVE_ERROR_EVENT
+                    && payload["sessionId"] == "reset-owner"
+                {
+                    return payload;
+                }
+            }
+        })
+        .await
+        .expect("a reset socket reports its owner");
+        let decoded = crate::error_protocol::decode(payload["message"].as_str().unwrap());
+        assert!(
+            decoded.is_some(),
+            "the live error must be an envelope: {payload}"
+        );
+        assert!(
+            matches!(
+                FLUX_SESSION.lock().await.as_ref(),
+                Some(FluxSlot::Live(session)) if session.session_id == "reset-owner"
+            ),
+            "the reset must leave the live owner installed"
+        );
+
+        deepgram_flux_stream_close("reset-owner".to_string())
+            .await
+            .unwrap();
+        assert!(FLUX_SESSION.lock().await.is_none());
+
+        let (healthy_url, healthy_server) = spawn_connected_fixture().await;
+        open_live_session(
+            &healthy_url,
+            flux_test_config(),
+            16000,
+            "next-owner".to_string(),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        deepgram_flux_stream_close("next-owner".to_string())
+            .await
+            .unwrap();
+        assert!(FLUX_SESSION.lock().await.is_none());
+        reset_server.await.unwrap();
+        healthy_server.await.unwrap();
     }
 
     #[test]
