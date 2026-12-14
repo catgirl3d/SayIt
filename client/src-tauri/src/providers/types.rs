@@ -1,4 +1,4 @@
-// ASR / AI 供应商的公共类型和 trait 定义
+// Shared types for ASR and AI providers.
 
 use serde::{Deserialize, Serialize};
 

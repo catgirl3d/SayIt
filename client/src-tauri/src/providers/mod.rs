@@ -1,4 +1,4 @@
-// 转写供应商模块 — ASR 和 AI 的 trait 定义及具体实现
+// Transcription providers: shared helpers and concrete ASR/AI implementations.
 
 pub mod ai_ollama;
 pub mod ai_openai_compat;

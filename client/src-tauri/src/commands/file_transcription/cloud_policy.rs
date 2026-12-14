@@ -154,12 +154,7 @@ fn profile(provider: &str) -> Profile {
         },
         // WebSocket transports: no documented safe long-session limit, so the
         // window stays conservative and the provider keeps its own budgets.
-        "doubao_v2"
-        | "qwen_audio_stream"
-        | "qwen_omni"
-        | "qwen_omni_35_plus"
-        | "qwen_omni_35_flash"
-        | "qwen_omni_38_realtime" => conservative,
+        "doubao_v2" | "qwen_audio_stream" | "qwen_omni" => conservative,
         _ => conservative,
     }
 }
@@ -270,9 +265,6 @@ mod tests {
             "doubao_v2",
             "qwen_audio_stream",
             "qwen_omni",
-            "qwen_omni_35_plus",
-            "qwen_omni_35_flash",
-            "qwen_omni_38_realtime",
             "gemini_live",
             "mystery-provider",
         ] {
