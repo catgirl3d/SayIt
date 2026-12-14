@@ -35,7 +35,6 @@ import { applyTextTransforms } from '../textPostProcess'
 import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
-import { resolvePromptRouting } from '../personalization/promptRouter'
 import { getUserStats } from '../personalization/store'
 import type { PromptResolution, UserStats } from '../personalization/types'
 import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
@@ -63,17 +62,13 @@ import { StartHandshake } from './startHandshake'
 import { RunHistoryWriter } from './runHistoryWriter'
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext } from './runContext'
+import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
 import { classifyActiveMic, rememberWorkingMic, resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
 import { ServerNotConfiguredError, WebSocketConnectError } from '../runtimeConfig'
-import {
-  describeTextContextForLog,
-  resolveContextAwareOutput,
-  usableTextContext,
-  withContextAwareInstructions,
-} from '../contextAware'
+import { resolveContextAwareOutput } from '../contextAware'
 
 type StateTransition =
   | ['idle', 'recording']
@@ -1610,44 +1605,19 @@ export class RecorderOrchestrator {
       this.run.probeResult = null
       recordingContextFailed = true
     }
-    const textContext = usableTextContext(activeAppContext?.textContext)
-    // Read the raw capture before it is deleted: selection_too_long is decided on the original
-    // context, and the diagnostic must survive the usable-context filtering.
-    const textContextLog = describeTextContextForLog({
+    const normalizedContext = normalizeRecordingContext(activeAppContext, {
       featureOn: this.settings.current.contextAwareWriting,
       aiOn: this.settings.current.aiEnabled,
       captureFailed: recordingContextFailed,
-      diag: activeAppContext?.textContextDiag,
-      raw: activeAppContext?.textContext,
-      usable: textContext,
     })
-    if (activeAppContext) {
-      if (textContext) activeAppContext.textContext = textContext
-      else delete activeAppContext.textContext
-    }
-    this.run.appContext = activeAppContext
-
-    this.run.promptResolution = resolvePromptRouting({
-      appContext: activeAppContext,
-      presets: this.settings.current.presets,
-      activePresetId: this.settings.current.activePresetId,
-      appRules: this.settings.current.appPromptRules,
-      userStats: this.settings.current.userStats,
-      hotwords: this.settings.current.hotwords,
-      injectHotwords: this.settings.current.injectHotwords,
-      speechLanguage: this.settings.current.language,
+    const textContext = normalizedContext.textContext
+    const textContextLog = normalizedContext.textContextLog
+    this.run.appContext = normalizedContext.appContext
+    this.run.promptResolution = resolveRunPrompt({
+      appContext: normalizedContext.appContext,
+      textContext,
+      settings: this.settings.current,
     })
-    if (textContext) {
-      this.run.promptResolution = {
-        ...this.run.promptResolution,
-        systemPrompt: withContextAwareInstructions(
-          this.run.promptResolution.systemPrompt,
-          textContext,
-          this.settings.current.contextSelectionEditPrompt,
-        ),
-        summary: `${this.run.promptResolution.summary} | Text context: ${textContext.selectedText ? 'selection' : 'caret'}`,
-      }
-    }
 
     // Freeze the selection-edit service for this run: editing settings mid-recording must not
     // change the model an in-flight request uses. The lookup needs a usable selection, so the
@@ -1717,32 +1687,15 @@ export class RecorderOrchestrator {
     }
 
     const runAi = this.freezeRunAiConfig()
-    const promptOpts = this.run.promptResolution
-      ? {
-        runId,
-        systemPrompt: runAi.aiEnabled ? this.run.promptResolution.systemPrompt : undefined,
-        disableAi: !runAi.aiEnabled,
-        aiMinDurationSec: runAi.aiMinDurationSec,
-        clientMeta: this.settings.current.clientRuntimeInfo,
-        appContext: activeAppContext,
-        textContext,
-        selectionAiConfig,
-        hotwords: this.settings.current.hotwords.length > 0 ? this.settings.current.hotwords : undefined,
-        language: this.settings.current.language,
-        streamingDisplay: this.settings.current.streamingDisplay,
-      }
-      : {
-        runId,
-        disableAi: !runAi.aiEnabled,
-        aiMinDurationSec: runAi.aiMinDurationSec,
-        clientMeta: this.settings.current.clientRuntimeInfo,
-        appContext: activeAppContext,
-        textContext,
-        selectionAiConfig,
-        hotwords: this.settings.current.hotwords.length > 0 ? this.settings.current.hotwords : undefined,
-        language: this.settings.current.language,
-        streamingDisplay: this.settings.current.streamingDisplay,
-      }
+    const promptOpts = buildStartOptions({
+      runId,
+      ai: runAi,
+      promptResolution: this.run.promptResolution,
+      settings: this.settings.current,
+      appContext: activeAppContext,
+      textContext,
+      selectionAiConfig,
+    })
 
     // Wrap the async setup so stopRecording can wait for it
     let resolveCaptureReady: () => void
