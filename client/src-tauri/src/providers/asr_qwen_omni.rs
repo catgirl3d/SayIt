@@ -251,7 +251,8 @@ fn finish_response(
     elapsed_ms: u64,
     context: &str,
 ) -> Result<AsrResult, String> {
-    let has_transcript = !result_text.trim().is_empty() || !input_transcript.trim().is_empty();
+    let result_chars = result_text.chars().count();
+    let input_chars = input_transcript.chars().count();
 
     match &end {
         ResponseEnd::TimedOut(message) => {
@@ -274,45 +275,38 @@ fn finish_response(
                 format!("Qwen Omni error [{}]: {}", event_code, message),
             ));
         }
-        ResponseEnd::Closed { code, reason } if !has_transcript => {
+        ResponseEnd::Closed { code, reason } => {
             return Err(diag::fail_code(
                 SCOPE,
                 "closed_before_response",
                 *code,
                 format!(
-                    "Server closed the connection before response.done and returned no transcript ({}) {}",
-                    reason, context
+                    "Server closed the connection before response.done ({}; partial_chars={} input_chars={}) {}",
+                    reason, result_chars, input_chars, context
                 ),
             ));
         }
-        ResponseEnd::StreamEnded if !has_transcript => {
+        ResponseEnd::StreamEnded => {
             return Err(diag::fail_code(
                 SCOPE,
                 "stream_ended_before_response",
                 ErrorCode::ConnectFailed,
                 format!(
-                    "WebSocket stream ended before response.done and returned no transcript; {}",
-                    context
+                    "WebSocket stream ended before response.done (partial_chars={} input_chars={}); {}",
+                    result_chars, input_chars, context
                 ),
             ));
         }
-        ResponseEnd::ReceiveError { code, error } if !has_transcript => {
+        ResponseEnd::ReceiveError { code, error } => {
             return Err(diag::fail_code(
                 SCOPE,
                 "recv",
                 *code,
-                format!("Failed to receive message: {}", error),
-            ));
-        }
-        ResponseEnd::ReceiveError { error, .. } => {
-            diag::log(
-                SCOPE,
-                "recv_error_after_result",
-                &format!(
-                    "A result was already received; treating as success: {}",
-                    diag::truncate(error, 200)
+                format!(
+                    "Failed to receive message: {} (partial_chars={} input_chars={}) {}",
+                    error, result_chars, input_chars, context
                 ),
-            );
+            ));
         }
         _ => {}
     }
@@ -416,9 +410,9 @@ fn apply_event(event: &serde_json::Value, transcript: &mut OmniTranscript) -> Ev
     EventStep::Continue
 }
 
-/// Whether this end condition is the upload-speed rejection. A matching close
-/// or server error after partial text must be retried instead of being
-/// returned as a truncated success.
+/// Whether this end condition is the upload-speed rejection: a close, receive
+/// error or server error that carries the speed-limit reason. It is retried as a
+/// rate limit instead of failing like any other early end.
 fn rate_limited_end(end: &ResponseEnd) -> Option<(&'static str, String)> {
     match end {
         ResponseEnd::Closed { reason, .. } if is_rate_limited(reason) => {
@@ -896,9 +890,10 @@ async fn run_attempt(session: &OmniSession<'_>, pacing: Pacing) -> Result<AsrRes
         audio_sec, elapsed_ms, model, total_chunks
     );
 
-    // `finish_response` keeps partial text on ordinary closes. A speed-limit
-    // close is different: the audio was cut off before the server finished, so
-    // returning the partial text as success would silently truncate the note.
+    // Every end before response.done fails in `finish_response`. The upload-speed
+    // rejection is the one special case: the audio was cut off before the server
+    // finished, so `rate_limited_end` sends it to a retry as a rate limit instead
+    // of failing at once.
     if let Some((stage, reason)) = rate_limited_end(&end) {
         return Err(attempt_failure(
             stage,
@@ -1128,21 +1123,74 @@ mod response_end_tests {
     }
 
     #[test]
-    fn nonempty_partial_text_survives_close_eof_and_receive_error() {
-        for end in [
+    fn early_end_after_partial_text_is_an_error() {
+        for (end, expected_code) in [
+            (
+                ResponseEnd::Closed {
+                    code: ErrorCode::ConnectFailed,
+                    reason: "code=1006".to_string(),
+                },
+                "connect_failed",
+            ),
+            (ResponseEnd::StreamEnded, "connect_failed"),
+            (
+                ResponseEnd::ReceiveError {
+                    code: ErrorCode::ProviderUnreachable,
+                    error: "socket reset".to_string(),
+                },
+                "provider_unreachable",
+            ),
+        ] {
+            let error = finish("partial transcript", end)
+                .expect_err("an early end must fail even after partial text");
+            let (code, detail) =
+                crate::error_protocol::decode(&error).expect("error carries the code envelope");
+            assert_eq!(code, expected_code);
+            assert!(
+                detail.contains("partial_chars=18"),
+                "partial size missing from error: {error}"
+            );
+            assert!(
+                !error.contains("partial transcript"),
+                "transcript text leaked into the error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn early_end_with_only_an_input_transcript_is_an_error() {
+        let error = finish_response(
+            String::new(),
+            "heard words".to_string(),
             ResponseEnd::Closed {
                 code: ErrorCode::ConnectFailed,
                 reason: "code=1006".to_string(),
             },
-            ResponseEnd::StreamEnded,
-            ResponseEnd::ReceiveError {
-                code: ErrorCode::ProviderUnreachable,
-                error: "socket reset".to_string(),
-            },
-        ] {
-            let result = finish("partial transcript", end).expect("nonempty partial is retained");
-            assert_eq!(result.text, "partial transcript");
-        }
+            1,
+            "audio_sec=1.0",
+        )
+        .expect_err("an early end must fail even with an input transcript");
+        assert!(
+            error.contains("input_chars=11"),
+            "input transcript size missing from error: {error}"
+        );
+        assert!(
+            !error.contains("heard words"),
+            "input transcript text leaked into the error: {error}"
+        );
+    }
+
+    #[test]
+    fn completed_response_falls_back_to_the_input_transcript() {
+        let result = finish_response(
+            String::new(),
+            "heard words".to_string(),
+            ResponseEnd::Completed,
+            1,
+            "audio_sec=1.0",
+        )
+        .expect("a completed response with no answer still succeeds");
+        assert_eq!(result.text, "heard words");
     }
 
     #[test]
