@@ -30,6 +30,7 @@ import {
   clearCapturedInsertionTarget,
   startInsertionTargetTracking,
   stopInsertionTargetTracking,
+  type TextInsertionAttempt,
 } from '../textInsertion'
 import { applyTextTransforms } from '../textPostProcess'
 import type { ActiveAppContext } from '../../types/appContext'
@@ -63,13 +64,13 @@ import { RunHistoryWriter } from './runHistoryWriter'
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
-import { openRunCapture, type RunCaptureOpening } from './runCapture'
+import { openRunCapture, type OpenedRunCapture, type RunCaptureOpening } from './runCapture'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
 import { classifyActiveMic, rememberWorkingMic } from '../micRouting'
 import { ServerNotConfiguredError, WebSocketConnectError } from '../runtimeConfig'
-import { resolveContextAwareOutput } from '../contextAware'
+import { resolveContextAwareOutput, type TextContextLog } from '../contextAware'
 
 type StateTransition =
   | ['idle', 'recording']
@@ -353,8 +354,8 @@ export class RecorderOrchestrator {
     }
   }
 
-  /** 若已开启「录音时静音系统声音」，在就绪提示音播放之后再静音系统输出。
-   *  延迟略长于提示音时长（~150ms），避免把提示音也一起静掉。 */
+  /** If "mute system audio while recording" is enabled, mute system output after the ready tone
+   *  finishes. The delay is slightly longer than the tone (~150 ms) so the tone itself is not muted. */
   private scheduleSystemMuteIfEnabled() {
     if (!this.settings.current.muteSystemAudio) return
     this.clearSystemMuteTimer()
@@ -392,7 +393,7 @@ export class RecorderOrchestrator {
     })
   }
 
-  /** 未就绪时的简短提示文案（按当前工作模式区分）。 */
+  /** Short message shown when the provider is not ready, by current work mode. */
   private notReadyMessage(): string {
     switch (this.provider.mode) {
       case 'server':
@@ -1497,31 +1498,18 @@ export class RecorderOrchestrator {
     }
   }
 
-  // This run keeps the AI settings it started with: changing them mid-recording must not
-  // change what this run does or what the overlay says.
-  private freezeRunAiConfig() {
-    const runAi = {
-      aiEnabled: this.settings.current.aiEnabled,
-      aiMinDurationSec: this.settings.current.aiMinDurationSec,
-    }
-    this.run.aiConfig = runAi
-    return runAi
-  }
-
-  private async startRecordingInner() {
-    const provider = this.provider
-    const providerMode = provider.mode
+  private admitStart(provider: TranscriptionProvider, providerMode: WorkMode): boolean {
     if (providerMode === 'local' && !this.fileTranscriptionAdmissionReady) {
       addRuntimeEvent('info', 'recorder', 'Ignored local start while file transcription admission is restoring')
       this.overlayService.showError(t('filesUnavailable'))
-      return
+      return false
     }
     if (providerMode === 'local' && this.fileTranscriptionReservation) {
       addRuntimeEvent('info', 'recorder', 'Ignored local start while file transcription owns local admission', {
         blockedMode: this.fileTranscriptionReservation.blockedMode,
       })
       this.overlayService.showError(t('filesBusy'))
-      return
+      return false
     }
     if (
       this.subtitleModeActive
@@ -1536,17 +1524,165 @@ export class RecorderOrchestrator {
         textInsertionInFlight: this.run.textInsertionInFlight,
         finalizingLateRunId: this.finalizingLateRunId,
       })
-      return
+      return false
     }
 
-    // 未就绪（如 server 模式后端未连接）：给出告警，不进入录音，避免悬浮窗卡住关不掉
+    // Not ready (for example, the server-mode backend is not connected): warn and do not enter
+    // recording, so the overlay does not get stuck where it cannot be closed.
     if (!provider.isReady()) {
       this.handsFreeMode = false
       addRuntimeEvent('warn', 'recorder', 'Provider not ready; ignored start-recording request', { mode: providerMode })
       this.overlayService.showError(this.notReadyMessage())
       this.ensureConnection()
-      return
+      return false
     }
+    return true
+  }
+
+  private logRunStart(input: {
+    selectedMicId: string
+    targetCapture: TextInsertionAttempt
+    appContext: ActiveAppContext | null
+    promptResolution: PromptResolution
+    textContextLog: TextContextLog | null
+  }) {
+    addRuntimeEvent('info', 'recorder', 'Recording started', {
+      micId: input.selectedMicId || 'default',
+      preset: input.promptResolution.preset.id || input.promptResolution.preset.name || 'none',
+      targetCapture: input.targetCapture,
+      appContext: this.summarizeAppContext(input.appContext),
+      promptRouting: {
+        appId: input.promptResolution.appId,
+        appName: input.promptResolution.appName,
+        presetId: input.promptResolution.preset.id,
+        presetName: input.promptResolution.preset.name,
+        promptRuleId: input.promptResolution.matchedRule?.id,
+        summary: input.promptResolution.summary,
+      },
+      // Reason codes and counts only; see describeTextContextForLog.
+      ...(input.textContextLog && { textContext: input.textContextLog }),
+    })
+    addRuntimeEvent('info', 'personalization', 'Prompt routing resolved', {
+      appContext: this.summarizeAppContext(input.appContext),
+      appId: input.promptResolution.appId,
+      appName: input.promptResolution.appName,
+      presetId: input.promptResolution.preset.id,
+      presetName: input.promptResolution.preset.name,
+      promptRuleId: input.promptResolution.matchedRule?.id,
+      summary: input.promptResolution.summary,
+    })
+  }
+
+  /**
+   * Hands-free runs have no held key, so this timer enforces MAX_RECORDING_SEC: warn
+   * RECORDING_COUNTDOWN_SEC before the limit, then stop. A held PTT key is released at the same
+   * limit by the Rust keyboard hook's hard_timeout_release.
+   */
+  private armHandsFreeTimer() {
+    if (!this.handsFreeMode) return
+    this.handsFreeAutoStopId = setTimeout(() => {
+      if (this.state === 'recording' && this.handsFreeMode) {
+        addRuntimeEvent('warn', 'recorder', 'Hands-free recording is approaching the five-minute limit')
+        this.overlayService.showTimeoutWarning()
+        // Auto-stop after 1 more minute
+        this.handsFreeAutoStopId = setTimeout(() => {
+          if (this.state === 'recording' && this.handsFreeMode) {
+            addRuntimeEvent('warn', 'recorder', 'Hands-free recording reached five minutes and stopped automatically')
+            void this.stopRecording()
+          }
+        }, RECORDING_COUNTDOWN_SEC * 1000)
+      }
+      // Derived from the same constants as the limit, so changing the limit cannot leave the
+      // reminder at the old time.
+    }, (MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
+  }
+
+  private announceCaptureSource(runId: number, opened: OpenedRunCapture, selectedMicId: string) {
+    const activeMic = opened.captureResult
+    const avoidedVirtual = opened.plan.reason === 'virtual_avoided'
+    const micSource = describeMicSource(
+      activeMic,
+      selectedMicId,
+      t('mic.title'),
+      avoidedVirtual ? 'avoided-virtual' : undefined,
+    )
+    if (micSourceChanged(this.lastMicSourceIdentity, micSource.identity)) {
+      this.lastMicSourceIdentity = micSource.identity
+      const label = avoidedVirtual
+        ? t('mic.avoidedVirtualHint', { name: micSource.label })
+        : micSource.label
+      this.overlayService.showMicSourceHint({ mode: micSource.mode, label })
+      addRuntimeEvent('info', 'recorder', 'Input source reminder shown', {
+        mode: micSource.mode,
+        label,
+      })
+    }
+    // The early mute result describes the original Windows default, not its replacement.
+    if (avoidedVirtual) {
+      this.volume = dropSystemMuteClue(this.volume)
+    }
+    const probeSequence = ++this.micMuteProbeSequence
+    if (activeMic.label || !avoidedVirtual) {
+      void this.checkMicMuted(activeMic.label || null, runId, probeSequence)
+    }
+  }
+
+  private async abortFailedStart(
+    runId: number,
+    provider: TranscriptionProvider,
+    error: unknown,
+    capture: RunCaptureOpening | undefined,
+  ) {
+    this.run.acceptingAudio = false
+    this.startHandshake.dropStopRequest()
+    // Invalidate the pending route before stopping capture, even if teardown takes time.
+    this.finishRun(runId)
+    // A failed start must not leave system output muted.
+    this.restoreSystemMuteIfNeeded()
+    addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
+    // Wait for an in-flight open or close, not the whole route lookup. The invalidated run
+    // cannot open another stream while cleanup waits.
+    const captureOperation = capture?.inFlight()
+    if (captureOperation) {
+      try {
+        await captureOperation
+      } catch (captureError) {
+        if (captureError !== error) {
+          addRuntimeEvent('warn', 'audio', 'Capture operation also failed during recording start', { error: String(captureError) })
+        }
+      }
+    }
+    try {
+      await stopCapture()
+    } catch (stopError) {
+      addRuntimeEvent('warn', 'audio', 'Could not stop capture after a failed recording start', { error: String(stopError) })
+    }
+    provider.cancel()
+    // Show the error in the overlay so the user knows what happened.
+    const errMsg = String(error)
+    if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: matches the underlying Chinese error text
+      this.overlayService.showError(t('recorder.microphoneUnavailable'))
+    } else {
+      this.overlayService.showError(t('recorder.startFailed'))
+    }
+    this.resetToIdle({ keepOverlay: true })
+  }
+
+  // This run keeps the AI settings it started with: changing them mid-recording must not
+  // change what this run does or what the overlay says.
+  private freezeRunAiConfig() {
+    const runAi = {
+      aiEnabled: this.settings.current.aiEnabled,
+      aiMinDurationSec: this.settings.current.aiMinDurationSec,
+    }
+    this.run.aiConfig = runAi
+    return runAi
+  }
+
+  private async startRecordingInner() {
+    const provider = this.provider
+    const providerMode = provider.mode
+    if (!this.admitStart(provider, providerMode)) return
 
     // Before the new run is created, retire the old provider generation left over from the
     // timeout grace period; the existing connect flow below sets up a new socket for
@@ -1628,30 +1764,12 @@ export class RecorderOrchestrator {
     if (!this.isRunCurrent(runId)) return
 
     const selectedMicId = this.settings.current.micId
-    addRuntimeEvent('info', 'recorder', 'Recording started', {
-      micId: selectedMicId || 'default',
-      preset: this.run.promptResolution.preset.id || this.run.promptResolution.preset.name || 'none',
+    this.logRunStart({
+      selectedMicId,
       targetCapture,
-      appContext: this.summarizeAppContext(activeAppContext || null),
-      promptRouting: {
-        appId: this.run.promptResolution.appId,
-        appName: this.run.promptResolution.appName,
-        presetId: this.run.promptResolution.preset.id,
-        presetName: this.run.promptResolution.preset.name,
-        promptRuleId: this.run.promptResolution.matchedRule?.id,
-        summary: this.run.promptResolution.summary,
-      },
-      // Reason codes and counts only; see describeTextContextForLog.
-      ...(textContextLog && { textContext: textContextLog }),
-    })
-    addRuntimeEvent('info', 'personalization', 'Prompt routing resolved', {
-      appContext: this.summarizeAppContext(activeAppContext || null),
-      appId: this.run.promptResolution.appId,
-      appName: this.run.promptResolution.appName,
-      presetId: this.run.promptResolution.preset.id,
-      presetName: this.run.promptResolution.preset.name,
-      promptRuleId: this.run.promptResolution.matchedRule?.id,
-      summary: this.run.promptResolution.summary,
+      appContext: normalizedContext.appContext,
+      promptResolution: this.run.promptResolution,
+      textContextLog,
     })
 
     this.run.completion = 'open'
@@ -1666,26 +1784,6 @@ export class RecorderOrchestrator {
     this.audioStatsTotalFrames = 0
     this.volume = resetVolumeTracking(this.volume)
     resetWaveformBarState(this.overlayWaveState, this.overlayService.getBarCount(), 3)
-
-    // Hands-free mode: arm a 5-minute auto-stop timer
-    // is handled by the Rust keyboard hook's hard_timeout_release)
-    const armHandsFreeTimer = () => {
-      if (!this.handsFreeMode) return
-      this.handsFreeAutoStopId = setTimeout(() => {
-        if (this.state === 'recording' && this.handsFreeMode) {
-          addRuntimeEvent('warn', 'recorder', 'Hands-free recording is approaching the five-minute limit')
-          this.overlayService.showTimeoutWarning()
-          // Auto-stop after 1 more minute
-          this.handsFreeAutoStopId = setTimeout(() => {
-            if (this.state === 'recording' && this.handsFreeMode) {
-              addRuntimeEvent('warn', 'recorder', 'Hands-free recording reached five minutes and stopped automatically')
-              void this.stopRecording()
-            }
-          }, RECORDING_COUNTDOWN_SEC * 1000)
-        }
-        // 与上限统一由常量推导，避免"改了上限忘了改提醒时机"
-      }, (MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
-    }
 
     const runAi = this.freezeRunAiConfig()
     const promptOpts = buildStartOptions({
@@ -1812,35 +1910,11 @@ export class RecorderOrchestrator {
       // non-streaming model too.
       void this.applyStreamingActive()
       this.overlayService.startListeningTicker(runId)
-      const avoidedVirtual = captureResult.plan.reason === 'virtual_avoided'
-      const micSource = describeMicSource(
-        activeMic,
-        selectedMicId,
-        t('mic.title'),
-        avoidedVirtual ? 'avoided-virtual' : undefined,
-      )
-      if (micSourceChanged(this.lastMicSourceIdentity, micSource.identity)) {
-        this.lastMicSourceIdentity = micSource.identity
-        const label = avoidedVirtual
-          ? t('mic.avoidedVirtualHint', { name: micSource.label })
-          : micSource.label
-        this.overlayService.showMicSourceHint({ mode: micSource.mode, label })
-        addRuntimeEvent('info', 'recorder', 'Input source reminder shown', {
-          mode: micSource.mode,
-          label,
-        })
-      }
-      // The early mute result describes the original Windows default, not its replacement.
-      if (avoidedVirtual) {
-        this.volume = dropSystemMuteClue(this.volume)
-      }
-      const probeSequence = ++this.micMuteProbeSequence
-      if (activeMic.label || !avoidedVirtual) {
-        void this.checkMicMuted(activeMic.label || null, runId, probeSequence)
-      }
-      // 就绪提示音已触发，稍后再静音系统输出（避免把提示音一起静掉）
+      this.announceCaptureSource(runId, captureResult, selectedMicId)
+      // The ready tone has already been triggered; mute system output a little later so the
+      // tone itself is not muted.
       this.scheduleSystemMuteIfEnabled()
-      armHandsFreeTimer()
+      this.armHandsFreeTimer()
 
       // Check if PTT up arrived while we were initializing
       if (stopRequested) {
@@ -1852,39 +1926,7 @@ export class RecorderOrchestrator {
     } catch (error) {
       resolveCaptureReady!()
       if (!this.isRunCurrent(runId)) return
-      this.run.acceptingAudio = false
-      this.startHandshake.dropStopRequest()
-      // Invalidate the pending route before stopping capture, even if teardown takes time.
-      this.finishRun(runId)
-      // A failed start must not leave system output muted.
-      this.restoreSystemMuteIfNeeded()
-      addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
-      // Wait for an in-flight open or close, not the whole route lookup. The invalidated run
-      // cannot open another stream while cleanup waits.
-      const captureOperation = capture?.inFlight()
-      if (captureOperation) {
-        try {
-          await captureOperation
-        } catch (captureError) {
-          if (captureError !== error) {
-            addRuntimeEvent('warn', 'audio', 'Capture operation also failed during recording start', { error: String(captureError) })
-          }
-        }
-      }
-      try {
-        await stopCapture()
-      } catch (stopError) {
-        addRuntimeEvent('warn', 'audio', 'Could not stop capture after a failed recording start', { error: String(stopError) })
-      }
-      provider.cancel()
-      // 在悬浮窗显示错误信息，让用户知道发生了什么
-      const errMsg = String(error)
-      if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: 匹配底层中文错误串
-        this.overlayService.showError(t('recorder.microphoneUnavailable'))
-      } else {
-        this.overlayService.showError(t('recorder.startFailed'))
-      }
-      this.resetToIdle({ keepOverlay: true })
+      await this.abortFailedStart(runId, provider, error, capture)
     }
   }
 
