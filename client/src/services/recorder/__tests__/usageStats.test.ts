@@ -50,6 +50,7 @@ vi.mock('../../transcription', () => ({ getProvider: vi.fn(() => provider) }))
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { RunHistoryWriter } from '../runHistoryWriter'
+import { RecorderSettings } from '../recorderSettings'
 import { getDefault } from '@/services/defaults'
 
 type TestOrchestrator = Record<string, unknown> & {
@@ -69,11 +70,11 @@ function createOrchestrator() {
     currentActiveAppContext: null,
     currentPromptResolution: null,
     history: new RunHistoryWriter(() => true),
+    settings: new RecorderSettings(),
     runCompletion: 'open',
     processingTimeoutId: null,
     recordedChunks: [],
     state: 'processing',
-    userStatsRefreshVersion: 0,
     wallTimeAtStopSec: 2,
   })
   orchestrator.clearProcessingTimeout = vi.fn()

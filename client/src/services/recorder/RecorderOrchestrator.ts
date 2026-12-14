@@ -12,7 +12,6 @@ import {
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
 import {
-  getActivePresetId,
   getPromptPresets,
   getSetting,
   recordUsage,
@@ -23,7 +22,6 @@ import {
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
 import { PCM_BYTES_PER_SAMPLE, PCM_SAMPLE_RATE } from '../pcmFormat'
-import { loadActiveHotwords } from '../hotwords/settings'
 import { invoke } from '@tauri-apps/api/core'
 import { createWaveformBarState, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
 import { elapsedSecFromPerf, pickVoiceDurationSec } from '../timeModel'
@@ -35,18 +33,13 @@ import {
 } from '../textInsertion'
 import { applyTextTransforms } from '../textPostProcess'
 import type { ActiveAppContext } from '../../types/appContext'
-import type { ClientRuntimeInfo } from '../../types/appApi'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
-import { createDefaultUserStats } from '../personalization/defaults'
 import { resolvePromptRouting } from '../personalization/promptRouter'
-import {
-  getAppPromptRules,
-  getUserStats,
-} from '../personalization/store'
-import type { AppPromptRule, PromptResolution, UserStats } from '../personalization/types'
+import { getUserStats } from '../personalization/store'
+import type { PromptResolution, UserStats } from '../personalization/types'
 import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
-import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, normalizeAiMinDurationSec } from './types'
+import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
   buildStatsAppId as _buildStatsAppId,
@@ -68,17 +61,14 @@ import {
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
 import { RunHistoryWriter } from './runHistoryWriter'
+import { RecorderSettings } from './recorderSettings'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
 import { classifyActiveMic, rememberWorkingMic, resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
-import { normalizeSpeechInputLanguage } from '../speechInputLanguage'
 import { ServerNotConfiguredError, WebSocketConnectError } from '../runtimeConfig'
 import {
-  CONTEXT_SELECTION_EDIT_PROMPT,
-  CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY,
   describeTextContextForLog,
-  normalizeContextSelectionEditPrompt,
   resolveContextAwareOutput,
   usableTextContext,
   withContextAwareInstructions,
@@ -230,48 +220,13 @@ export class RecorderOrchestrator {
   private lastPTTUpAt = 0
   private lastPTTUpUsedModifier = false
 
-  private cachedMicId = ''
   /** Last successfully opened input route in this app process. Kept in memory on purpose. */
   private lastMicSourceIdentity: string | null = null
-  /**
-   * 是否让浏览器对麦克风做降噪。默认开（底噪大的机器需要），
-   * 但降噪是按"人听得舒服"优化的，可能削掉 ASR 要的细节，所以可关。
-   */
-  private noiseSuppression = true
-  /** 是否在录音期间静音系统输出（防外放被麦克风回采）。默认关闭。 */
-  private cachedMuteSystemAudio = false
-  /** Keep the last capture endpoint initialized between dictations so recording starts sooner. */
-  private cachedMicKeepReady = false
-  /** 插入文本后是否自动还原剪贴板为插入前内容。默认开启。 */
-  private cachedProtectClipboard = true
-  private cachedSuppressLateFinalInsertion = false
+  readonly settings = new RecorderSettings()
   /** 标记本次录音是否已施加系统静音，用于配对恢复。 */
   private systemMuteApplied = false
   /** 延迟静音定时器（等提示音播完再静音）。 */
   private systemMuteTimerId: ReturnType<typeof setTimeout> | null = null
-  private cachedPresets: PromptPreset[] = []
-  private cachedActivePresetId = 'intent'
-  private cachedAiEnabled = true
-  /** 0 = 所有语音都用 AI；正数 = 达到门槛才调用 AI。 */
-  private cachedAiMinDurationSec = 0
-  /** Reads bounded editor text only when explicitly enabled; default is false. */
-  private cachedContextAwareWriting = false
-  /** User-visible selection-edit prompt. Cached with other recording settings. */
-  private cachedContextSelectionEditPrompt = CONTEXT_SELECTION_EDIT_PROMPT
-  private cachedClientRuntimeInfo: ClientRuntimeInfo | null = null
-  /** 客户端运行时信息是否已成功采集一次。它是进程内静态元数据（区域/内存/主机名等），
-   *  只需启动时取一次，不该挂在每次改设置都触发的刷新热路径上。失败时保持 false 以便重试。 */
-  private clientRuntimeInfoLoaded = false
-  private cachedAppPromptRules: AppPromptRule[] = []
-  private cachedUserStats: UserStats = createDefaultUserStats()
-  // Profile reads outlive dictations; the latest refresh owns the cache.
-  private userStatsRefreshVersion = 0
-  private cachedHotwords: string[] = []
-  /** 是否把热词注入 AI 提示词（默认关，用户可在热词页开启）。 */
-  private cachedInjectHotwords = false
-  private cachedLanguage = normalizeSpeechInputLanguage(undefined)
-  /** 是否开启流式实时显示（识别过程中把中间结果实时显示在悬浮窗）。默认关闭。 */
-  private cachedStreamingDisplay = false
   private currentActiveAppContext: ActiveAppContext | null = null
   private currentPromptResolution: PromptResolution | null = null
   /** Probe result captured at startRecording time (before audio capture begins).
@@ -344,10 +299,10 @@ export class RecorderOrchestrator {
       set currentActiveAppContext(value) { recorder.currentActiveAppContext = value },
       get currentPromptResolution() { return recorder.currentPromptResolution },
       set currentPromptResolution(value) { recorder.currentPromptResolution = value },
-      get cachedPresets() { return recorder.cachedPresets },
-      set cachedPresets(value) { recorder.cachedPresets = value },
-      get cachedUserStats() { return recorder.cachedUserStats },
-      set cachedUserStats(value) { recorder.cachedUserStats = value },
+      get cachedPresets() { return recorder.settings.current.presets },
+      set cachedPresets(value) { recorder.settings.setPromptPresets(value) },
+      get cachedUserStats() { return recorder.settings.current.userStats },
+      set cachedUserStats(value) { recorder.settings.setUserStats(value) },
       get finalizingLateRunId() { return recorder.finalizingLateRunId },
       set finalizingLateRunId(value) { recorder.finalizingLateRunId = value },
       get timedOutProcessingContext() { return recorder.timedOutProcessingContext },
@@ -362,8 +317,8 @@ export class RecorderOrchestrator {
       set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
       get textInsertionInFlight() { return recorder.textInsertionInFlight },
       set textInsertionInFlight(value) { recorder.textInsertionInFlight = value },
-      get cachedAiEnabled() { return recorder.cachedAiEnabled },
-      get cachedMicId() { return recorder.cachedMicId },
+      get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
+      get cachedMicId() { return recorder.settings.current.micId },
       get subtitleModeActive() { return recorder.subtitleModeActive },
       get overlayService() { return recorder.overlayService },
       freezeRunAiConfig: () => { recorder.freezeRunAiConfig() },
@@ -427,7 +382,7 @@ export class RecorderOrchestrator {
   /** 若已开启「录音时静音系统声音」，在就绪提示音播放之后再静音系统输出。
    *  延迟略长于提示音时长（~150ms），避免把提示音也一起静掉。 */
   private scheduleSystemMuteIfEnabled() {
-    if (!this.cachedMuteSystemAudio) return
+    if (!this.settings.current.muteSystemAudio) return
     this.clearSystemMuteTimer()
     this.systemMuteTimerId = setTimeout(() => {
       this.systemMuteTimerId = null
@@ -478,19 +433,20 @@ export class RecorderOrchestrator {
   /** 通过快捷键切换当前润色模式，并在空闲时用悬浮窗提示。 */
   private async handlePresetSwitch(presetId: string) {
     try {
-      // 优先用已缓存的预设列表，避免 IPC 等待导致的延时
-      let target = this.cachedPresets.find((p) => p.id === presetId)
+      // Prefer the cached preset list to avoid waiting on IPC.
+      let target = this.settings.current.presets.find((p) => p.id === presetId)
       if (!target) {
         const presets = await getPromptPresets()
         target = presets.find((p) => p.id === presetId)
-        this.cachedPresets = presets
+        this.settings.setPromptPresets(presets)
       }
       if (!target) {
         addRuntimeEvent('warn', 'recorder', 'Failed to switch cleanup preset: preset not found', { presetId })
         return
       }
-      // 立即生效：更新录音器缓存 + 通知 UI + 悬浮窗提示（均无需等待 IPC）
-      this.cachedActivePresetId = presetId
+      // Apply immediately: update the recorder cache, notify the UI, and show the overlay hint
+      // (none of these waits on IPC).
+      this.settings.setActivePresetId(presetId)
       setActivePresetKnown(presetId, target.name)
       if (this.state === 'idle' && !this.subtitleModeActive) {
         this.overlayService.showPresetSwitched(target.name)
@@ -572,8 +528,9 @@ export class RecorderOrchestrator {
 
     startInsertionTargetTracking()
     await this.refreshRuntimeSettings()
-    // 静态机器信息只在启动采集一次；不 await，避免拖慢建连（clientMeta 可空，采集期间为 null 无碍）。
-    void this.ensureClientRuntimeInfo()
+    // Static machine info is collected once at startup and not awaited, so it does not delay the
+    // connection (clientMeta is nullable; null while collecting is harmless).
+    void this.settings.ensureClientRuntimeInfo()
     this.ensureConnection()
 
     // 快捷键切换润色模式（由 Rust global_shortcut 触发）
@@ -717,44 +674,8 @@ export class RecorderOrchestrator {
     this.provider.disconnect()
   }
 
-  /** 仅更新 AI 整理开关的缓存值，无 IPC/热词/语言等全量刷新。
-   *  供标题栏/设置页的开关按钮使用，避免快速切换时卡顿。 */
-  setAiEnabledCache(next: boolean) {
-    this.cachedAiEnabled = next
-  }
-
   showAiEnabledToast(enabled: boolean) {
     if (this.state === 'idle' && !this.subtitleModeActive) this.overlayService.showAiCleanupToggled(enabled)
-  }
-
-  /** 仅更新当前润色模式（preset）的缓存值，无 IPC/热词/语言等全量刷新。
-   *  供设置页点击切换润色模式使用，避免快速切换时卡顿。 */
-  setActivePresetCache(id: string) {
-    this.cachedActivePresetId = id
-  }
-
-  /** 新建、编辑或删除预设后同步最新列表，避免 active id 指向尚未进入运行时缓存的新预设。 */
-  setPromptPresetsCache(presets: PromptPreset[]) {
-    this.cachedPresets = presets.map((preset) => ({ ...preset }))
-  }
-
-  /** 热词变更后同步下一次录音使用的快照；当前录音仍使用开始时已捕获的 StartOptions。 */
-  setHotwordsCache(words: string[]) {
-    this.cachedHotwords = Array.from(new Set(words.map((word) => word.trim()).filter(Boolean)))
-  }
-
-  /** Update the speech language used by the next recording. */
-  setSpeechLanguageCache(language: string) {
-    this.cachedLanguage = normalizeSpeechInputLanguage(language)
-  }
-
-  /** 仅更新「流式实时显示」开关缓存，供外观设置切换后立即生效。 */
-  setStreamingDisplayCache(next: boolean) {
-    this.cachedStreamingDisplay = next
-  }
-
-  setSuppressLateFinalInsertionCache(next: boolean) {
-    this.cachedSuppressLateFinalInsertion = next
   }
 
   /** Decide at recording start whether the live-caption bubble is active (reads the
@@ -780,114 +701,15 @@ export class RecorderOrchestrator {
   }
 
   async refreshRuntimeSettings() {
-    const refreshVersion = ++this.userStatsRefreshVersion
-    try {
-      this.cachedSuppressLateFinalInsertion = Boolean(await getSetting<boolean>('suppressLateFinalInsertion'))
-    } catch {
-      addRuntimeEvent('warn', 'recorder', 'Late-insertion setting unavailable; suppressing late result insertion')
-      this.cachedSuppressLateFinalInsertion = true
-    }
-
-    let userStatsPromise!: Promise<UserStats>
-    const runtimeSettingsPromise = Promise.all([
-      getSetting<string>('selectedMic'),
-      getSetting<boolean>('muteSystemAudioWhileRecording'),
-      getSetting<boolean>('protectClipboard'),
-      getPromptPresets(),
-      getActivePresetId(),
-      getSetting<boolean>('aiEnabled'),
-      getSetting<number>('aiMinDurationSec'),
-      getSetting<boolean>('contextAwareWritingEnabled'),
-      getSetting(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT),
-      getAppPromptRules(),
-      (userStatsPromise = getUserStats()),
-      getSetting<boolean>('streamingDisplayEnabled'),
-      getSetting<boolean>('injectHotwordsToPrompt'),
-      getSetting<boolean>('micNoiseSuppression'),
-      getSetting<boolean>('micKeepReady'),
-    ])
-    const [runtimeSettingsResult, userStatsResult] = await Promise.allSettled([
-      runtimeSettingsPromise,
-      userStatsPromise,
-    ])
-    if (userStatsResult.status === 'fulfilled') {
-      this.applyUserStats(userStatsResult.value, refreshVersion)
-    }
-    if (runtimeSettingsResult.status === 'rejected') throw runtimeSettingsResult.reason
-
-    const [
-      micId,
-      muteSystemAudio,
-      protectClipboard,
-      presets,
-      activePresetId,
-      aiEnabled,
-      aiMinDurationSec,
-      contextAwareWriting,
-      contextSelectionEditPrompt,
-      appPromptRules,
-      ,
-      streamingDisplay,
-      injectHotwords,
-      noiseSuppression,
-      micKeepReady,
-    ] = runtimeSettingsResult.value
-
-    this.noiseSuppression = Boolean(noiseSuppression)
-    this.cachedMicId = String(micId || '')
-    this.cachedMuteSystemAudio = Boolean(muteSystemAudio)
-    const nextMicKeepReady = Boolean(micKeepReady)
-    if (this.cachedMicKeepReady && !nextMicKeepReady) {
+    const { micKeepReadyTurnedOff } = await this.settings.refresh()
+    if (micKeepReadyTurnedOff) {
       void bridge.releaseMicEndpoint().catch((error) => {
         addRuntimeEvent('warn', 'audio', 'Failed to release the kept microphone endpoint', { error: String(error) })
       })
     }
-    this.cachedMicKeepReady = nextMicKeepReady
-    this.cachedProtectClipboard = Boolean(protectClipboard)
-    this.cachedInjectHotwords = Boolean(injectHotwords)
-    this.cachedPresets = presets
-    this.cachedActivePresetId = activePresetId
-    this.cachedAiEnabled = Boolean(aiEnabled)
-    this.cachedAiMinDurationSec = normalizeAiMinDurationSec(aiMinDurationSec)
-    this.cachedContextAwareWriting = Boolean(contextAwareWriting)
-    this.cachedContextSelectionEditPrompt = normalizeContextSelectionEditPrompt(contextSelectionEditPrompt)
-    this.cachedAppPromptRules = appPromptRules
-    this.cachedStreamingDisplay = Boolean(streamingDisplay)
     await this.overlayService.refreshSettings()
     this.overlayService.scheduleReadySoundPrewarm()
-
-    // Hotwords and server language are independent, so load them in parallel rather than sequentially to reduce total latency.
-    // This path runs on every AI cleanup toggle change and similar refreshes.
-    // Client runtime info (locale/memory/hostname) is process-static metadata, already moved out of this hot path
-    // and collected once at startup by ensureClientRuntimeInfo(), so changing a setting does not re-collect it.
-    const [hotwordsResult, languageResult] = await Promise.allSettled([
-      loadActiveHotwords(),
-      getSetting('speechInput.language').then((lang) => {
-        return normalizeSpeechInputLanguage(lang)
-      }),
-    ])
-
-    this.cachedHotwords = hotwordsResult.status === 'fulfilled' ? hotwordsResult.value : []
-    this.cachedLanguage = languageResult.status === 'fulfilled' ? languageResult.value : 'auto'
-  }
-
-  private applyUserStats(stats: UserStats, refreshVersion: number): boolean {
-    if (refreshVersion !== this.userStatsRefreshVersion) return false
-    this.cachedUserStats = stats
-    return true
-  }
-
-  /** 采集一次客户端运行时信息并缓存。静态元数据，进程内只成功采集一次；
-   *  失败不置位 loaded，留待下次重试（避免把 unknown/0 永久缓存）。
-   *  clientMeta 本就可空，采集期间为 null 不影响业务。 */
-  async ensureClientRuntimeInfo() {
-    if (this.clientRuntimeInfoLoaded) return
-    try {
-      this.cachedClientRuntimeInfo = await bridge.getClientRuntimeInfo()
-      this.clientRuntimeInfoLoaded = true
-    } catch {
-      this.cachedClientRuntimeInfo = null
-    }
+    await this.settings.refreshHotwordsAndLanguage()
   }
 
   /** 工作模式或服务地址变更后强制重连 provider。
@@ -964,7 +786,7 @@ export class RecorderOrchestrator {
     const probeSequence = ++this.micMuteProbeSequence
     // 空值与 Web Media 的 "default" 都表示跟随 Windows 当前默认录音端点。
     // 直接把 null 交给原生层查询该端点的 GetMute；deviceId 只用于定位，不参与静音判定。
-    if (!this.cachedMicId || this.cachedMicId === 'default') {
+    if (!this.settings.current.micId || this.settings.current.micId === 'default') {
       await this.checkMicMuted(null, runId, probeSequence)
       return
     }
@@ -973,7 +795,7 @@ export class RecorderOrchestrator {
       const devices = await navigator.mediaDevices.enumerateDevices()
       if (probeSequence !== this.micMuteProbeSequence || !this.isRunCurrent(runId)) return
       const inputs = devices.filter((device) => device.kind === 'audioinput')
-      const selected = inputs.find((device) => device.deviceId === this.cachedMicId)
+      const selected = inputs.find((device) => device.deviceId === this.settings.current.micId)
 
       const label = selected?.label?.trim() || ''
       // 指定设备却无法取得名称时不能回退查系统默认端点，否则可能把另一支麦克风的状态报过来。
@@ -1595,7 +1417,7 @@ export class RecorderOrchestrator {
 
     // Target was editable → paste (pass the captured probe so Rust uses the original hwnd)
     const pasteStartedAt = Date.now()
-    const result = await this.pasteService.pasteText(text, probe, this.cachedProtectClipboard)
+    const result = await this.pasteService.pasteText(text, probe, this.settings.current.protectClipboard)
     if (!this.isRunCurrent(runId)) return
 
     if (result.ok) {
@@ -1718,8 +1540,8 @@ export class RecorderOrchestrator {
   // change what this run does or what the overlay says.
   private freezeRunAiConfig() {
     const runAi = {
-      aiEnabled: this.cachedAiEnabled,
-      aiMinDurationSec: this.cachedAiMinDurationSec,
+      aiEnabled: this.settings.current.aiEnabled,
+      aiMinDurationSec: this.settings.current.aiMinDurationSec,
     }
     this.activeRunAiConfig = runAi
     return runAi
@@ -1809,7 +1631,7 @@ export class RecorderOrchestrator {
     try {
       // AI is the only consumer of editor text. If cleanup is off, do not read the text even when
       // the preference remains enabled, so the privacy boundary matches actual behavior.
-      const includeTextContext = this.cachedContextAwareWriting && this.cachedAiEnabled
+      const includeTextContext = this.settings.current.contextAwareWriting && this.settings.current.aiEnabled
       const recordingContext = await bridge.getRecordingContext(includeTextContext)
       activeAppContext = recordingContext.appContext as unknown as ActiveAppContext
       this.cachedProbeResult = recordingContext.probe as unknown as ProbeResult
@@ -1830,8 +1652,8 @@ export class RecorderOrchestrator {
     // Read the raw capture before it is deleted: selection_too_long is decided on the original
     // context, and the diagnostic must survive the usable-context filtering.
     const textContextLog = describeTextContextForLog({
-      featureOn: this.cachedContextAwareWriting,
-      aiOn: this.cachedAiEnabled,
+      featureOn: this.settings.current.contextAwareWriting,
+      aiOn: this.settings.current.aiEnabled,
       captureFailed: recordingContextFailed,
       diag: activeAppContext?.textContextDiag,
       raw: activeAppContext?.textContext,
@@ -1845,13 +1667,13 @@ export class RecorderOrchestrator {
 
     this.currentPromptResolution = resolvePromptRouting({
       appContext: activeAppContext,
-      presets: this.cachedPresets,
-      activePresetId: this.cachedActivePresetId,
-      appRules: this.cachedAppPromptRules,
-      userStats: this.cachedUserStats,
-      hotwords: this.cachedHotwords,
-      injectHotwords: this.cachedInjectHotwords,
-      speechLanguage: this.cachedLanguage,
+      presets: this.settings.current.presets,
+      activePresetId: this.settings.current.activePresetId,
+      appRules: this.settings.current.appPromptRules,
+      userStats: this.settings.current.userStats,
+      hotwords: this.settings.current.hotwords,
+      injectHotwords: this.settings.current.injectHotwords,
+      speechLanguage: this.settings.current.language,
     })
     if (textContext) {
       this.currentPromptResolution = {
@@ -1859,7 +1681,7 @@ export class RecorderOrchestrator {
         systemPrompt: withContextAwareInstructions(
           this.currentPromptResolution.systemPrompt,
           textContext,
-          this.cachedContextSelectionEditPrompt,
+          this.settings.current.contextSelectionEditPrompt,
         ),
         summary: `${this.currentPromptResolution.summary} | Text context: ${textContext.selectedText ? 'selection' : 'caret'}`,
       }
@@ -1869,10 +1691,10 @@ export class RecorderOrchestrator {
     // change the model an in-flight request uses. The lookup needs a usable selection, so the
     // common dictation path pays only the selection check. A run canceled or superseded while
     // the lookup is in flight must not continue to start the provider.
-    const selectionAiConfig = this.cachedAiEnabled ? await loadSelectionAiConfig(textContext) : null
+    const selectionAiConfig = this.settings.current.aiEnabled ? await loadSelectionAiConfig(textContext) : null
     if (!this.isRunCurrent(runId)) return
 
-    const selectedMicId = this.cachedMicId
+    const selectedMicId = this.settings.current.micId
     addRuntimeEvent('info', 'recorder', 'Recording started', {
       micId: selectedMicId || 'default',
       preset: this.currentPromptResolution.preset.id || this.currentPromptResolution.preset.name || 'none',
@@ -1939,25 +1761,25 @@ export class RecorderOrchestrator {
         systemPrompt: runAi.aiEnabled ? this.currentPromptResolution.systemPrompt : undefined,
         disableAi: !runAi.aiEnabled,
         aiMinDurationSec: runAi.aiMinDurationSec,
-        clientMeta: this.cachedClientRuntimeInfo,
+        clientMeta: this.settings.current.clientRuntimeInfo,
         appContext: activeAppContext,
         textContext,
         selectionAiConfig,
-        hotwords: this.cachedHotwords.length > 0 ? this.cachedHotwords : undefined,
-        language: this.cachedLanguage,
-        streamingDisplay: this.cachedStreamingDisplay,
+        hotwords: this.settings.current.hotwords.length > 0 ? this.settings.current.hotwords : undefined,
+        language: this.settings.current.language,
+        streamingDisplay: this.settings.current.streamingDisplay,
       }
       : {
         runId,
         disableAi: !runAi.aiEnabled,
         aiMinDurationSec: runAi.aiMinDurationSec,
-        clientMeta: this.cachedClientRuntimeInfo,
+        clientMeta: this.settings.current.clientRuntimeInfo,
         appContext: activeAppContext,
         textContext,
         selectionAiConfig,
-        hotwords: this.cachedHotwords.length > 0 ? this.cachedHotwords : undefined,
-        language: this.cachedLanguage,
-        streamingDisplay: this.cachedStreamingDisplay,
+        hotwords: this.settings.current.hotwords.length > 0 ? this.settings.current.hotwords : undefined,
+        language: this.settings.current.language,
+        streamingDisplay: this.settings.current.streamingDisplay,
       }
 
     // Wrap the async setup so stopRecording can wait for it
@@ -2018,7 +1840,7 @@ export class RecorderOrchestrator {
           captureCallbacks.onData,
           captureCallbacks.onVolume,
           captureCallbacks.onFrame,
-          this.noiseSuppression,
+          this.settings.current.noiseSuppression,
         )
         captureOperation = opening
         const captureResult = await opening
@@ -2066,7 +1888,7 @@ export class RecorderOrchestrator {
         label: activeMic.label,
         isVirtual: classifyActiveMic(activeMic.label, captureResult.endpoints),
       }
-      if (this.cachedMicKeepReady && activeMic.label) {
+      if (this.settings.current.micKeepReady && activeMic.label) {
         void bridge.holdMicEndpoint(activeMic.label).catch((error) => {
           addRuntimeEvent('warn', 'audio', 'Failed to hold the microphone endpoint ready', { error: String(error) })
         })
@@ -2392,7 +2214,7 @@ export class RecorderOrchestrator {
         workMode: this.provider.mode,
         audioDurationSec: audioDur,
         wallTimeSec,
-        suppressLateFinalInsertion: this.cachedSuppressLateFinalInsertion,
+        suppressLateFinalInsertion: this.settings.current.suppressLateFinalInsertion,
         promptResolution: this.currentPromptResolution ? { ...this.currentPromptResolution } : null,
         appContext: this.currentActiveAppContext ? { ...this.currentActiveAppContext } : null,
         audioChunks: this.recordedChunks.slice(),
@@ -2892,10 +2714,10 @@ export class RecorderOrchestrator {
     }
     void bridge.emit('stats-updated')
 
-    const refreshVersion = ++this.userStatsRefreshVersion
+    const refreshVersion = this.settings.beginUserStatsRefresh()
     try {
       const nextStats = await getUserStats()
-      if (!this.applyUserStats(nextStats, refreshVersion)) return
+      if (!this.settings.applyUserStats(nextStats, refreshVersion)) return
       addRuntimeEvent('info', 'personalization', 'usage recorded', {
         appId,
         appName: promptResolution?.appName,
@@ -2904,7 +2726,7 @@ export class RecorderOrchestrator {
         totalSessions: nextStats.totalSessions,
       })
     } catch (error) {
-      if (refreshVersion !== this.userStatsRefreshVersion) return
+      if (!this.settings.isLatestUserStatsRefresh(refreshVersion)) return
       addRuntimeEvent('warn', 'personalization', 'failed to refresh usage profile', { error: String(error) })
     }
   }

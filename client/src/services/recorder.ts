@@ -34,9 +34,9 @@ export async function refreshRecorderSettings() {
   await orchestrator.refreshRuntimeSettings()
 }
 
-/** 轻量：仅同步 AI 整理开关到录音器缓存，无 IPC，避免快速切换时卡顿 */
+/** Lightweight: sync only the AI cleanup toggle, no IPC, so rapid switches do not stall. */
 export function setAiEnabledCache(next: boolean) {
-  orchestrator.setAiEnabledCache(next)
+  orchestrator.settings.setAiEnabled(next)
 }
 
 /** AI 开关由全局快捷键切换后，在空闲状态用悬浮窗确认结果。 */
@@ -44,34 +44,34 @@ export function showAiEnabledToast(enabled: boolean) {
   orchestrator.showAiEnabledToast(enabled)
 }
 
-/** 轻量：仅同步当前润色模式到录音器缓存，无 IPC，避免快速切换时卡顿 */
+/** Lightweight: sync only the active cleanup preset, no IPC, so rapid switches do not stall. */
 export function setActivePresetCache(id: string) {
-  orchestrator.setActivePresetCache(id)
+  orchestrator.settings.setActivePresetId(id)
 }
 
-/** 轻量：同步最新润色模式列表，保证新建/编辑后的预设可被下一次录音解析 */
+/** Lightweight: sync the preset list so a created or edited preset resolves on the next recording. */
 export function setPromptPresetsCache(presets: PromptPreset[]) {
-  orchestrator.setPromptPresetsCache(presets)
+  orchestrator.settings.setPromptPresets(presets)
 }
 
-/** 轻量：同步下一次录音使用的热词快照，无需切换语音引擎或全量刷新设置 */
+/** Lightweight: sync the hotword snapshot for the next recording without a full settings refresh. */
 export function setHotwordsCache(words: string[]) {
-  orchestrator.setHotwordsCache(words)
+  orchestrator.settings.setHotwords(words)
 }
 
 /** Update the speech language used by the next recording. */
 export function setSpeechLanguageCache(language: string) {
-  orchestrator.setSpeechLanguageCache(language)
+  orchestrator.settings.setSpeechLanguage(language)
 }
 
-/** 轻量：仅同步「流式实时显示」开关到录音器缓存，无 IPC，切换后立即生效 */
+/** Lightweight: sync only the live-caption toggle, no IPC, so it applies immediately. */
 export function setStreamingDisplayCache(next: boolean) {
-  orchestrator.setStreamingDisplayCache(next)
+  orchestrator.settings.setStreamingDisplay(next)
 }
 
 /** Update late-result insertion behavior without reloading unrelated settings. */
 export function setSuppressLateFinalInsertionCache(next: boolean) {
-  orchestrator.setSuppressLateFinalInsertionCache(next)
+  orchestrator.settings.setSuppressLateFinalInsertion(next)
 }
 
 /** 仅刷新 overlay 显示设置（主题/长度/时长）— 轻量，避免触发全量录音缓存刷新 */

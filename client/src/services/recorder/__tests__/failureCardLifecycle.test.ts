@@ -1066,7 +1066,7 @@ describe('recorder failure cards', () => {
   it('applies explicit late-insertion cache changes in both directions without rereading the setting', async () => {
     const recorder = new RecorderOrchestrator()
 
-    recorder.setSuppressLateFinalInsertionCache(true)
+    recorder.settings.setSuppressLateFinalInsertion(true)
     const suppressedCallbacks = await enterTimeoutGrace(recorder, 192, false)
     expect(recorder.testSeam().timedOutProcessingContext).toMatchObject({
       runId: 192,
@@ -1087,7 +1087,7 @@ describe('recorder failure cards', () => {
     expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(0)
     expect(harness.addHistory).toHaveBeenCalledTimes(1)
 
-    recorder.setSuppressLateFinalInsertionCache(false)
+    recorder.settings.setSuppressLateFinalInsertion(false)
     const insertionCallbacks = await enterTimeoutGrace(recorder, 193, false)
     harness.addHistory.mockClear()
     const insertionHistory = deferred<Record<string, unknown>>()
@@ -1589,7 +1589,7 @@ describe('recorder settings cache', () => {
     const recorder = new RecorderOrchestrator()
     await recorder.refreshRuntimeSettings()
 
-    recorder.setHotwordsCache(['  alpha ', 'alpha', '', 'beta'])
+    recorder.settings.setHotwords(['  alpha ', 'alpha', '', 'beta'])
     const { start } = await startRealRecording(recorder)
 
     expect(start.mock.calls[0]?.[0]).toMatchObject({ hotwords: ['alpha', 'beta'] })
@@ -1612,6 +1612,7 @@ describe('recorder settings cache', () => {
     }]
     const recorder = new RecorderOrchestrator()
     await recorder.refreshRuntimeSettings()
+    const previousRules = recorder.settings.current.appPromptRules
 
     harness.settings.set('selectedMic', 'new-mic')
     harness.settings.set('aiEnabled', false)
@@ -1640,6 +1641,7 @@ describe('recorder settings cache', () => {
     expect(seam.cachedAiEnabled).toBe(true)
     expect(seam.cachedPresets).toEqual([{ id: 'intent', name: 'Intent', systemPrompt: 'Old base', builtin: true }])
     expect(seam.cachedUserStats).toBe(PROFILE_AFTER_USAGE)
+    expect(recorder.settings.current.appPromptRules).toBe(previousRules)
 
     const { start } = await startRealRecording(recorder)
     const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
@@ -1652,6 +1654,8 @@ describe('recorder settings cache', () => {
     configureRealPromptFixture()
     const recorder = new RecorderOrchestrator()
     await recorder.refreshRuntimeSettings()
+    recorder.settings.setHotwords(['stale'])
+    recorder.settings.setSpeechLanguage('ru')
 
     harness.settingGates.set('builtinSetWords', Promise.reject(new Error('hotwords unavailable')))
     harness.settingGates.set('speechInput.language', Promise.reject(new Error('language unavailable')))
@@ -1753,12 +1757,14 @@ describe('recorder settings cache', () => {
     const { start } = await startRealRecording(recorder)
     const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
     expect(options.systemPrompt).toContain('Base')
+    expect(recorder.settings.current.activePresetId).toBe('intent')
     await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
   })
 
   it.each([
     { name: 'clamps a value above the maximum', raw: 999_999, expected: MAX_RECORDING_SEC },
     { name: 'turns non-numeric input into zero', raw: 'not-a-number', expected: 0 },
+    { name: 'clamps a negative value to zero', raw: -5, expected: 0 },
   ])('$name for aiMinDurationSec', async ({ raw, expected }) => {
     configureRealPromptFixture()
     harness.settings.set('aiEnabled', true)
