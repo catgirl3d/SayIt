@@ -105,7 +105,7 @@ import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
-import { MAX_RECORDING_SEC } from '../types'
+import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
@@ -3293,6 +3293,46 @@ describe('start handshake', () => {
 
     expect(stop).not.toHaveBeenCalled()
     expect(recorder.getState()).toBe('recording')
+    recorder.cleanup()
+  })
+
+  it('drops hands-free mode when the provider is not ready, so the next PTT recording stops on release', async () => {
+    const { recorder, provider } = await createHandshakeRecorder()
+    vi.mocked(provider.isReady).mockReturnValue(false)
+    const handsFree = harness.listeners.get('toggle-hands-free')
+    expect(handsFree).toBeTypeOf('function')
+
+    handsFree?.({ payload: undefined })
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('idle')
+
+    vi.mocked(provider.isReady).mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(500)
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    dispatchPTT('ptt-up')
+
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    recorder.cleanup()
+  })
+
+  it('warns and auto-stops a hands-free recording at the recording limit', async () => {
+    const { recorder } = await createHandshakeRecorder()
+    const warning = vi.spyOn(recorder.testSeam().overlayService, 'showTimeoutWarning')
+    const handsFree = harness.listeners.get('toggle-hands-free')
+    expect(handsFree).toBeTypeOf('function')
+
+    handsFree?.({ payload: undefined })
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    await vi.advanceTimersByTimeAsync((MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
+    expect(warning).toHaveBeenCalledTimes(1)
+    expect(recorder.getState()).toBe('recording')
+
+    await vi.advanceTimersByTimeAsync(RECORDING_COUNTDOWN_SEC * 1000)
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
     recorder.cleanup()
   })
 

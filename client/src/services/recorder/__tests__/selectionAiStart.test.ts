@@ -89,8 +89,10 @@ vi.mock('@/services/transcription/selectionAi', () => ({
 }))
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { OverlayService } from '../OverlayService'
 import type { CaptureEndpoint } from '@/services/micRouting'
 import { getDefault } from '@/services/defaults'
+import { t } from '@/i18n'
 
 const snapshot = {
   provider: 'openai',
@@ -119,6 +121,14 @@ beforeEach(() => {
   harness.events.clear()
   harness.settings.set('aiEnabled', true)
   harness.settings.set('contextAwareWritingEnabled', true)
+  harness.recordingContext.appContext.textContext = {
+    source: 'uia',
+    textBefore: 'prefix',
+    selectedText: 'Original selection',
+    textAfter: 'suffix',
+    selectionTruncated: false,
+  }
+  harness.recordingContext.appContext.textContextDiag = { result: 'captured', depth: 1, elapsedMs: 12 }
   harness.runtimeEvents.length = 0
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'get_recording_context') return harness.recordingContext
@@ -231,6 +241,146 @@ describe('selection-edit service freeze at recording start', () => {
     await recovered.startRecording()
     await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
     expect(harness.provider.start.mock.calls[0][0]).toMatchObject({ selectionAiConfig: snapshot })
+  })
+})
+
+describe('recording start pipeline', () => {
+  it.each([
+    { contextWriting: true, aiEnabled: true, expected: true },
+    { contextWriting: false, aiEnabled: true, expected: false },
+    { contextWriting: true, aiEnabled: false, expected: false },
+    { contextWriting: false, aiEnabled: false, expected: false },
+  ])('requests editor text only when context writing and AI are both on ($contextWriting/$aiEnabled)', async ({ contextWriting, aiEnabled, expected }) => {
+    harness.settings.set('contextAwareWritingEnabled', contextWriting)
+    harness.settings.set('aiEnabled', aiEnabled)
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const call = harness.invoke.mock.calls.find(([command]) => command === 'get_recording_context')
+      expect(call?.[1]).toEqual({ includeTextContext: expected })
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('starts with null context when native context capture fails', async () => {
+    const originalInvoke = harness.invoke.getMockImplementation()!
+    harness.invoke.mockImplementation((command: string, args?: unknown) => (
+      command === 'get_recording_context'
+        ? Promise.reject(new Error('native context unavailable'))
+        : originalInvoke(command, args)
+    ))
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const options = harness.provider.start.mock.calls[0][0] as Record<string, unknown>
+      expect(options).toMatchObject({ appContext: null, textContext: null })
+      const started = harness.runtimeEvents.find(([, , message]) => message === 'Recording started')
+      expect((started?.[3] as { textContext?: unknown }).textContext).toEqual({ result: 'capture_error' })
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('adds context-aware instructions and the text-context summary', async () => {
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const options = harness.provider.start.mock.calls[0][0] as { systemPrompt?: string }
+      expect(options.systemPrompt).toContain('You are a "Selected Text Editor"')
+      const routed = harness.runtimeEvents.find(([, , message]) => message === 'Prompt routing resolved')
+      expect((routed?.[3] as { summary?: string }).summary).toMatch(/\| Text context: selection$/)
+
+      await recorder.testSeam().cancelRecording(recorder.testSeam().activeRunId)
+      harness.recordingContext.appContext.textContext = {
+        source: 'uia',
+        textBefore: 'prefix',
+        selectedText: '',
+        textAfter: 'suffix',
+        selectionTruncated: false,
+      }
+      harness.provider.start.mockClear()
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const caretOptions = harness.provider.start.mock.calls[0][0] as { systemPrompt?: string }
+      expect(caretOptions.systemPrompt).toContain('[Context-Aware Writing: Highest Priority Rules]')
+      const caretRouted = [...harness.runtimeEvents].reverse().find(([, , message]) => message === 'Prompt routing resolved')
+      expect((caretRouted?.[3] as { summary?: string }).summary).toMatch(/\| Text context: caret$/)
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('publishes the waiting overlay before native context capture resolves', async () => {
+    const pending = deferred<unknown>()
+    const originalInvoke = harness.invoke.getMockImplementation()!
+    harness.invoke.mockImplementation((command: string, args?: unknown) => (
+      command === 'get_recording_context' ? pending.promise : originalInvoke(command, args)
+    ))
+    const recorder = await createRecorder()
+    try {
+      const starting = recorder.startRecording()
+      await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith('get_recording_context', expect.any(Object)))
+      expect(harness.invoke.mock.calls.some(([command, raw]) => (
+        command === 'present_overlay'
+        && (raw as { data?: { state?: string } }).data?.state === 'waiting'
+      ))).toBe(true)
+      pending.resolve(harness.recordingContext)
+      await starting
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('shows the input-source reminder once for the same source', async () => {
+    const hint = vi.spyOn(OverlayService.prototype, 'showMicSourceHint')
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      await recorder.testSeam().cancelRecording(recorder.testSeam().activeRunId)
+      harness.provider.start.mockClear()
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      expect(hint).toHaveBeenCalledTimes(1)
+    } finally {
+      recorder.cleanup()
+      hint.mockRestore()
+    }
+  })
+
+  it('shows the avoided-virtual hint when the default route is replaced', async () => {
+    const cable = 'CABLE Output'
+    const physical = { name: 'USB Microphone', enumerator: 'USB', isVirtual: false, isDefault: false, isDefaultCommunications: true }
+    const virtual = { name: cable, enumerator: 'ROOT', isVirtual: true, isDefault: true, isDefaultCommunications: false }
+    harness.captureEndpoints.mockResolvedValue([virtual, physical])
+    harness.startCapture
+      .mockResolvedValueOnce({ label: virtual.name, deviceId: 'default', groupId: 'cable' })
+      .mockResolvedValueOnce({ label: physical.name, deviceId: 'usb-mic', groupId: 'usb' })
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        enumerateDevices: async () => harness.startCapture.mock.calls.length === 0 ? [] : [{
+          deviceId: 'usb-mic', groupId: 'usb', kind: 'audioinput', label: physical.name,
+        }],
+      },
+    })
+    const hint = vi.spyOn(OverlayService.prototype, 'showMicSourceHint')
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      expect(hint).toHaveBeenCalledWith({
+        mode: expect.any(String),
+        label: t('mic.avoidedVirtualHint', { name: physical.name }),
+      })
+    } finally {
+      recorder.cleanup()
+      hint.mockRestore()
+    }
   })
 })
 
