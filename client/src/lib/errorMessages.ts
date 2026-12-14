@@ -16,7 +16,6 @@ export type ErrorActionHint = 'reset_url' | 'check_key' | 'switch_source' | 'ret
 
 /** Error codes produced only by the client-side classification here; they never arrive in the envelope. */
 export const CLASSIFIED_ERROR_CODES = [
-  'server_timeout',
   'server_unreachable',
   'server_forbidden',
   'server_not_sayit',
@@ -25,7 +24,7 @@ export const CLASSIFIED_ERROR_CODES = [
 ] as const
 
 interface TaggedServerError {
-  /** Error code sent by the SayIt server (the Cloudflare ASR Worker). */
+  /** Error code sent by the SayIt server (the Cloudflare ASR Worker or a self-hosted SayIt backend). */
   serverCode: string
   /**
    * Typed as string on purpose: the literal codes come from `as const` on
@@ -42,6 +41,8 @@ export const TAGGED_SERVER_ERRORS = [
   { serverCode: 'quota_exceeded', code: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded', action: 'none' },
   { serverCode: 'provider_busy', code: 'server_busy', messageKey: 'err.server.busy', action: 'retry' },
   { serverCode: 'server_disabled', code: 'server_asr_unavailable', messageKey: 'err.server.asrUnavailable', action: 'none' },
+  { serverCode: 'timeout', code: 'server_timeout', messageKey: 'err.server.timeout', action: 'retry' },
+  { serverCode: 'recognition_failed', code: 'server_recognition_failed', messageKey: 'err.server.recognitionFailed', action: 'retry' },
 ] as const satisfies readonly TaggedServerError[]
 
 type EnvelopeErrorCode =

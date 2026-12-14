@@ -1173,6 +1173,7 @@
   "err.server.quotaExceeded": "Today's free limit on this server is used up. It resets at 00:00 UTC. To keep dictating now, connect your own key in Cloud API.",
   "err.server.busy": "The server is busy right now. Try again in a minute.",
   "err.server.asrUnavailable": "Recognition on this server is temporarily unavailable. Try later, or switch to Cloud API or local mode.",
+  "err.server.recognitionFailed": "Recognition failed on the server. Try again, or switch to Cloud API or local mode if it keeps failing.",
   "err.connectFailed": "Connection failed.",
   "err.local.asrFailed": "Local recognition failed. Try again, or change the local model or hardware acceleration in Settings.",
   "err.provider.timeout": "The provider took too long to respond. Try again shortly.",

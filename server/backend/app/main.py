@@ -22,7 +22,7 @@ from .asr_corrections import router as asr_corrections_router
 from .client_ip import build_client_ip_resolver, websocket_client_ip
 from .config import load_config
 from .db import Database
-from .errors import public_error_message
+from .errors import is_timeout, public_error_message
 from .llm import LLMEngine
 from .logging_setup import attach_database_log_handler, bind_log_context, configure_logging, reset_log_context
 from .ratelimit import RateLimitMiddleware
@@ -405,6 +405,7 @@ async def _run_asr_llm(
 
     if not asr_engine:
         result["error"] = "ASR not loaded"
+        result["error_code"] = "server_disabled"
         return result
 
     # Strip hotword context when audio has no detectable speech energy,
@@ -728,14 +729,14 @@ async def ws_transcribe(ws: WebSocket):
             public_message, ref = public_error_message(exc, where="pipeline", cid=cid, sid=current_session_id)
             if telemetry:
                 telemetry.mark_failure(current_session_id, cid, "pipeline_exception", f"ref={ref} {exc}")
-            await ws.send_json({"type": "error", "message": public_message})
+            await ws.send_json({"type": "error", "code": "timeout" if is_timeout(exc) else "recognition_failed", "message": public_message})
             await ws.send_json({"type": "done"})
             return
 
         if error := result.get("error"):
             if telemetry:
                 telemetry.mark_failure(current_session_id, cid, "pipeline_error", str(error))
-            await ws.send_json({"type": "error", "message": str(error)})
+            await ws.send_json({"type": "error", "code": result.get("error_code", "recognition_failed"), "message": str(error)})
             await ws.send_json({"type": "done"})
             return
 
@@ -841,7 +842,7 @@ async def ws_transcribe(ws: WebSocket):
                     if pcm_total_bytes + len(raw) > _MAX_PCM_BYTES:
                         logger.warning("PCM buffer limit exceeded (%d bytes), dropping session", pcm_total_bytes)
                         active = False
-                        await ws.send_json({"type": "error", "message": "Audio too long"})
+                        await ws.send_json({"type": "error", "code": "audio_too_long", "message": "Audio too long"})
                         await ws.send_json({"type": "done"})
                     else:
                         pcm_buffers.append(raw)
@@ -952,7 +953,7 @@ async def ws_transcribe(ws: WebSocket):
         if telemetry:
             telemetry.mark_failure(session_id, cid, "ws_exception", "Unexpected websocket failure")
         try:
-            await ws.send_json({"type": "error", "message": "Unexpected websocket failure"})
+            await ws.send_json({"type": "error", "code": "recognition_failed", "message": "Unexpected websocket failure"})
         except RuntimeError:
             pass
     finally:
