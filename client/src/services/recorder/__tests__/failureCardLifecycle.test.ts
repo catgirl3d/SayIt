@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ActiveAppContext } from '@/types/appContext'
-import type { PromptResolution, UserStats } from '@/services/personalization/types'
+import type { AppPromptRule, PromptResolution, UserStats } from '@/services/personalization/types'
 import type { PromptPreset } from '@/services/store'
 import type { ProbeResult } from '../PasteService'
 import { OVERLAY_EXIT_HIDE_DELAY_MS } from '../OverlayService'
@@ -33,6 +33,7 @@ const harness = vi.hoisted(() => ({
     probe: { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' },
   } as RecordingContextFixture,
   promptPresets: [] as PromptPreset[],
+  appPromptRules: [] as AppPromptRule[],
   startCapture: vi.fn(),
   saveRecordingAudio: vi.fn(),
   stopCapture: vi.fn(),
@@ -81,7 +82,7 @@ vi.mock('@/services/audioFileService', () => ({
   saveRecordingAudio: (...args: unknown[]) => harness.saveRecordingAudio(...args),
 }))
 vi.mock('@/services/personalization/store', () => ({
-  getAppPromptRules: vi.fn(async () => []),
+  getAppPromptRules: vi.fn(async () => harness.appPromptRules),
   getUserStats: (...args: unknown[]) => harness.getUserStats(...args),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => harness.invoke(...args) }))
@@ -281,6 +282,7 @@ beforeEach(async () => {
     probe: { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' },
   }
   harness.promptPresets = []
+  harness.appPromptRules = []
   harness.settings.set('historyEnabled', true)
   harness.settings.set('audioRetentionEnabled', true)
   harness.listeners.clear()
@@ -1578,6 +1580,195 @@ describe('recorder failure cards', () => {
       audioFilePath: 'history/recording.wav',
       isEmpty: true,
     })
+  })
+})
+
+describe('recorder settings cache', () => {
+  it('applies trimmed and deduplicated hotwords to the next recording without a full refresh', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    recorder.setHotwordsCache(['  alpha ', 'alpha', '', 'beta'])
+    const { start } = await startRealRecording(recorder)
+
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ hotwords: ['alpha', 'beta'] })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('keeps the previous microphone, AI, presets, and app rules when a refresh fails', async () => {
+    configureRealPromptFixture()
+    harness.settings.set('selectedMic', 'old-mic')
+    harness.settings.set('aiEnabled', true)
+    harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Old base', builtin: true }]
+    harness.appPromptRules = [{
+      id: 'old-rule',
+      appId: 'Code.exe',
+      name: 'Old rule',
+      enabled: true,
+      presetId: 'intent',
+      promptAppend: '',
+      matcher: { processNames: ['Code.exe'] },
+    }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    harness.settings.set('selectedMic', 'new-mic')
+    harness.settings.set('aiEnabled', false)
+    harness.settings.set('suppressLateFinalInsertion', true)
+    harness.promptPresets = [
+      { id: 'intent', name: 'Intent', systemPrompt: 'New base', builtin: true },
+      { id: 'new', name: 'New', systemPrompt: 'New preset', builtin: true },
+    ]
+    harness.appPromptRules = [{
+      id: 'new-rule',
+      appId: 'Code.exe',
+      name: 'New rule',
+      enabled: true,
+      presetId: 'new',
+      promptAppend: '',
+      matcher: { processNames: ['Code.exe'] },
+    }]
+    harness.unrelatedSettingsReadError = true
+    harness.getUserStats.mockResolvedValue(PROFILE_AFTER_USAGE)
+
+    await expect(recorder.refreshRuntimeSettings()).rejects.toThrow('microphone setting unavailable')
+    harness.unrelatedSettingsReadError = false
+
+    const seam = recorder.testSeam()
+    expect(seam.cachedMicId).toBe('old-mic')
+    expect(seam.cachedAiEnabled).toBe(true)
+    expect(seam.cachedPresets).toEqual([{ id: 'intent', name: 'Intent', systemPrompt: 'Old base', builtin: true }])
+    expect(seam.cachedUserStats).toBe(PROFILE_AFTER_USAGE)
+
+    const { start } = await startRealRecording(recorder)
+    const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
+    expect(options.systemPrompt).toContain('Old base')
+    expect(options.systemPrompt).not.toContain('New preset')
+    await cancelRealRecording(recorder, seam.activeRunId)
+  })
+
+  it('falls back to no hotwords and auto language when their reads fail', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    harness.settingGates.set('builtinSetWords', Promise.reject(new Error('hotwords unavailable')))
+    harness.settingGates.set('speechInput.language', Promise.reject(new Error('language unavailable')))
+    await expect(recorder.refreshRuntimeSettings()).resolves.toBeUndefined()
+
+    const { start } = await startRealRecording(recorder)
+    const options = start.mock.calls[0]?.[0] as { hotwords?: string[]; language?: string }
+    expect(options.hotwords).toBeUndefined()
+    expect(options.language).toBe('auto')
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('passes client runtime info to the next recording after init', async () => {
+    configureRealPromptFixture()
+    const clientMeta = {
+      userId: 'user-1',
+      userName: 'Alina',
+      deviceId: 'device-1',
+      hostname: 'desktop',
+      clientVersion: '1.0.0',
+      platform: 'windows',
+      osVersion: '11',
+      localIp: '127.0.0.1',
+      systemLocale: 'en-US',
+      cpuCores: 8,
+      memoryMb: 16384,
+    }
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => (
+      command === 'get_client_runtime_info' ? clientMeta : defaultInvoke?.(command, args)
+    ))
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith('get_client_runtime_info'))
+    await flushMicrotasks()
+
+    const { start } = await startRealRecording(recorder)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ clientMeta })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('starts with null client metadata when its collection fails', async () => {
+    configureRealPromptFixture()
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_client_runtime_info') throw new Error('runtime info unavailable')
+      return defaultInvoke?.(command, args)
+    })
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith('get_client_runtime_info'))
+    await flushMicrotasks()
+
+    const { start } = await startRealRecording(recorder)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ clientMeta: null })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('rereads presets for a shortcut switch when the target is not cached', async () => {
+    configureRealPromptFixture()
+    harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    harness.promptPresets = [
+      { id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true },
+      { id: 'new', name: 'New', systemPrompt: 'New preset', builtin: true },
+    ]
+
+    harness.listeners.get('switch-preset')?.({ payload: { presetId: 'new' } })
+    await vi.waitFor(() => expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Cleanup preset switched by shortcut',
+      expect.objectContaining({ presetId: 'new', name: 'New' }),
+    ))
+
+    const { start } = await startRealRecording(recorder)
+    await vi.waitFor(() => {
+      const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
+      expect(options.systemPrompt).toContain('New preset')
+    })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('keeps the active preset and warns when a shortcut target does not exist', async () => {
+    configureRealPromptFixture()
+    harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+
+    harness.listeners.get('switch-preset')?.({ payload: { presetId: 'missing' } })
+    await vi.waitFor(() => expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      'Failed to switch cleanup preset: preset not found',
+      { presetId: 'missing' },
+    ))
+
+    const { start } = await startRealRecording(recorder)
+    const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
+    expect(options.systemPrompt).toContain('Base')
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it.each([
+    { name: 'clamps a value above the maximum', raw: 999_999, expected: MAX_RECORDING_SEC },
+    { name: 'turns non-numeric input into zero', raw: 'not-a-number', expected: 0 },
+  ])('$name for aiMinDurationSec', async ({ raw, expected }) => {
+    configureRealPromptFixture()
+    harness.settings.set('aiEnabled', true)
+    harness.settings.set('aiMinDurationSec', raw)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    const { start } = await startRealRecording(recorder)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ aiMinDurationSec: expected })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
   })
 })
 
