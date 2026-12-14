@@ -364,6 +364,35 @@ describe('recorder failure cards', () => {
     await flushMicrotasks()
   })
 
+  it('reports a local recognition failure with its own message and history code', async () => {
+    const historyStarted = deferred<Record<string, unknown>>()
+    harness.addHistory.mockImplementation((record: Record<string, unknown>) => {
+      historyStarted.resolve(record)
+      return Promise.resolve()
+    })
+
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 47)
+    const detail = 'The model has not been downloaded'
+    callbacksFor(recorder).onError?.(`sayit_error:local_asr_failed:${detail}`)
+
+    const card = latestPayload('present_overlay')
+    expect(card).toMatchObject({
+      state: 'failure',
+      failureTitle: en['recorder.recognitionFailedTitle'],
+      failureDetail: en['err.local.asrFailed'],
+      cardToken: 47,
+    })
+    expect(card?.failureDetail).not.toBe(en['err.connectFailed'])
+
+    const archived = await historyStarted.promise
+    expect(archived).toMatchObject({
+      failReasonCode: 'local_asr_failed',
+      failReason: detail,
+    })
+    await flushMicrotasks()
+  })
+
   it.each([
     { stableCode: 'server_quota_exceeded', messageKey: 'err.server.quotaExceeded' },
     { stableCode: 'server_busy', messageKey: 'err.server.busy' },

@@ -287,7 +287,7 @@ export function describeServerError(error: unknown, hasCustomUrl: boolean): Frie
   }
 }
 
-/** Cloud API provider errors (credential checks and one-shot transcription tests). */
+/** Recognition and AI provider errors, cloud and local: dictation, subtitles, connection checks and tests. */
 export function describeProviderError(error: unknown): FriendlyError {
   const { code: stableCode, text } = decodeError(error)
   // A recognized code is final: text and HTTP status only classify errors without one.
@@ -342,6 +342,14 @@ export function describeProviderError(error: unknown): FriendlyError {
       message: t('err.provider.insufficientBalance'),
       detail: text,
       action: 'none',
+    }
+  }
+  if (stableCode === 'local_asr_failed') {
+    return {
+      code: 'local_asr_failed',
+      message: t('err.local.asrFailed'),
+      detail: text,
+      action: 'retry',
     }
   }
   if (stableCode === 'provider_invalid_audio') {

@@ -79,7 +79,7 @@ export const LocalFailure: Story = {
     tauri: {
       commands: {
         get_test_audio_b64: () => testAudioBase64,
-        run_asr_benchmark: () => { throw new Error('local model is unavailable') },
+        run_asr_benchmark: () => Promise.reject('sayit_error:local_asr_failed:The model has not been downloaded'),
       },
       settings: { 'localAsr.modelId': 'nemotron-asr-streaming-0.6b-gguf' },
     },
@@ -88,7 +88,9 @@ export const LocalFailure: Story = {
     const canvas = within(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
     await waitFor(() => {
-      expect(canvas.getByRole('alert')).toBeInTheDocument()
+      const alert = canvas.getByRole('alert')
+      expect(alert).toHaveTextContent('Local recognition failed.')
+      expect(alert).not.toHaveTextContent('Connection failed.')
     })
   },
 }

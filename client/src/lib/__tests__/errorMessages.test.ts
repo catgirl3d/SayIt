@@ -297,6 +297,16 @@ describe('describeProviderError', () => {
     expect(result.action).toBe('none')
   })
 
+  it('maps a local recognition failure to its own message instead of a connection failure', () => {
+    const detail = 'The model has not been downloaded'
+    const result = describeProviderError(`sayit_error:local_asr_failed:${detail}`)
+
+    expect(result.code).toBe('local_asr_failed')
+    expect(result.message).toBe(en['err.local.asrFailed'])
+    expect(result.detail).toBe(detail)
+    expect(result.message).not.toBe(en['err.connectFailed'])
+  })
+
   it('maps a rejected request without offering a retry', () => {
     const detail = 'ElevenLabs transcription request validation failed (http=422)'
     const result = describeProviderError(`sayit_error:provider_bad_request:${detail}`)

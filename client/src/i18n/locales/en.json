@@ -1174,6 +1174,7 @@
   "err.server.busy": "The server is busy right now. Try again in a minute.",
   "err.server.asrUnavailable": "Recognition on this server is temporarily unavailable. Try later, or switch to Cloud API or local mode.",
   "err.connectFailed": "Connection failed.",
+  "err.local.asrFailed": "Local recognition failed. Try again, or change the local model or hardware acceleration in Settings.",
   "err.provider.timeout": "The provider took too long to respond. Try again shortly.",
   "err.provider.unreachable": "Couldn't reach the provider. Check your network, and whether you need a proxy to get there.",
   "err.provider.badKey": "The key was rejected. Check that it was copied in full with no stray spaces, and that the service is enabled in the provider's console.",

@@ -110,6 +110,7 @@ function classifyHistoryProviderFailure(message: string): HistoryFailReasonCode 
     case 'server_quota_exceeded':
     case 'server_busy':
     case 'server_asr_unavailable':
+    case 'local_asr_failed':
       return code
     default:
       return 'provider_failed'

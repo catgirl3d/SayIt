@@ -74,6 +74,7 @@ error_codes! {
     DownloadPermission = "download_permission", Native;
     DownloadChecksum = "download_checksum", Native;
     DownloadFailed = "download_failed", Native;
+    LocalAsrFailed = "local_asr_failed", Native;
     ConnectFailed = "connect_failed", Native;
 
     AsrProtocolMismatch = "asr_protocol_mismatch", Control;

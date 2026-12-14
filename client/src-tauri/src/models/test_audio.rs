@@ -8,6 +8,7 @@
 // the catalog recognizes English, and Deepgram's multilingual mode includes it,
 // unlike Chinese.
 
+use crate::error_protocol::ErrorCode;
 use crate::providers::wav::pcm16le_to_f32;
 use serde::Serialize;
 use tauri::Manager;
@@ -49,6 +50,11 @@ fn resolve_test_audio(
         .map_err(|e| format!("Could not locate test audio: {}", e))
 }
 
+/// Wrap one benchmark failure in the local recognition error envelope and log it.
+fn benchmark_failure(stage: &str, detail: String) -> String {
+    crate::providers::diag::fail_code("local/asr-test", stage, ErrorCode::LocalAsrFailed, detail)
+}
+
 /// Run the ASR speed benchmark (Tauri command).
 ///
 /// Uses the caller-provided audio when present, otherwise the bundled clip for
@@ -63,17 +69,26 @@ pub async fn run_asr_benchmark(
     let language = language.unwrap_or_else(|| "auto".into());
 
     let pcm_bytes = if let Some(b64) = audio_b64 {
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)
-            .map_err(|e| format!("Failed to decode base64 audio: {}", e))?
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64).map_err(|e| {
+            benchmark_failure(
+                "decode_b64",
+                format!("Failed to decode base64 audio: {}", e),
+            )
+        })?
     } else {
-        let resource_path = resolve_test_audio(&app_handle, &language)?;
-        let wav_bytes = std::fs::read(&resource_path)
-            .map_err(|e| format!("Failed to read test audio: {}", e))?;
+        let resource_path = resolve_test_audio(&app_handle, &language)
+            .map_err(|e| benchmark_failure("test_audio", e))?;
+        let wav_bytes = std::fs::read(&resource_path).map_err(|e| {
+            benchmark_failure("test_audio", format!("Failed to read test audio: {}", e))
+        })?;
         // Skip the WAV header (44 bytes); the engine expects raw PCM.
         if wav_bytes.len() > 44 {
             wav_bytes[44..].to_vec()
         } else {
-            return Err("The test audio file is invalid".into());
+            return Err(benchmark_failure(
+                "test_audio",
+                "The test audio file is invalid".into(),
+            ));
         }
     };
 
@@ -86,10 +101,11 @@ pub async fn run_asr_benchmark(
     tokio::task::spawn_blocking(move || {
         // Warm-up is measured separately: this benchmark times pure decoding,
         // without model loading.
-        super::gguf_asr::preload(&model_id, "auto")?;
+        super::gguf_asr::preload(&model_id, "auto").map_err(|e| benchmark_failure("preload", e))?;
 
         let start = std::time::Instant::now();
-        let text = super::gguf_asr::transcribe(&model_id, &lang, "auto", &samples, 16000)?;
+        let text = super::gguf_asr::transcribe(&model_id, &lang, "auto", &samples, 16000)
+            .map_err(|e| benchmark_failure("transcribe", e))?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let rtf = if audio_duration_sec > 0.0 {
             (elapsed_ms as f64 / 1000.0) / audio_duration_sec
@@ -106,7 +122,7 @@ pub async fn run_asr_benchmark(
         })
     })
     .await
-    .map_err(|e| format!("Test failed: {}", e))?
+    .map_err(|e| benchmark_failure("join", format!("Test failed: {}", e)))?
 }
 
 /// Return the selected language's clip as base64 WAV (for playback and for
@@ -131,6 +147,15 @@ pub async fn get_test_audio_b64(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn benchmark_failure_builds_a_decodable_local_asr_envelope() {
+        let message = benchmark_failure("transcribe", "The model has not been downloaded".into());
+        let (code, detail) = crate::error_protocol::decode(&message)
+            .unwrap_or_else(|| panic!("not an envelope: {message}"));
+        assert_eq!(code, "local_asr_failed", "{message}");
+        assert_eq!(detail, "The model has not been downloaded");
+    }
 
     #[test]
     fn every_speech_language_maps_to_its_own_clip() {
