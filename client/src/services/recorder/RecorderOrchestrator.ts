@@ -1,8 +1,8 @@
 import * as bridge from '../bridge'
 import { stopCapture } from '../audio'
-import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '../transcription'
+import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type ASRResult, type FinalResult, type WorkMode } from '../transcription'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
-import { DEEPGRAM_KEYTERM_LIMIT, type AiFailureReason } from '../transcription/types'
+import { DEEPGRAM_KEYTERM_LIMIT, type AiFailureReason, type AsrWarningCode } from '../transcription/types'
 import { resolveServerModeAiProvider } from '../transcription/aiOutcome'
 import {
   formatAsrHistoryProvider,
@@ -1017,255 +1017,272 @@ export class RecorderOrchestrator {
 
   private buildProviderCallbacks(): TranscriptionCallbacks {
     return {
-      onPartialASR: (text) => {
-        // 仅在录音进行中把流式中间结果推给悬浮窗；下一次 listening 心跳会带上它一起渲染
-        if (this.state !== 'recording') return
-        this.overlayService.setStreamingText(text)
-      },
-
-      onWarning: (code) => {
-        const runId = this.activeRunId
-        if (!this.isRunCurrent(runId) || this.run.completion === 'settled') return
-        if (code === DEEPGRAM_KEYTERM_LIMIT) this.run.asrWarning = code
-      },
-
-      onASR: (result) => {
-        if (this.state !== 'processing') return
-        if (this.run.completion === 'settled') return
-        const runId = this.activeRunId
-        if (!this.isRunCurrent(runId)) return
-        if (result.asrWarning === DEEPGRAM_KEYTERM_LIMIT) this.run.asrWarning = result.asrWarning
-        const hasText = Boolean(result.text && result.text.trim() !== '')
-        this.run.completion = hasText ? 'asr_text' : 'settled'
-        if (hasText) return
-
-        // An empty ASR result is terminal for this run and suppresses protocol failure handling.
-        this.clearProcessingTimeout()
-
-        const audioDur = this.getAudioDurationSec()
-        const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
-        const audioChunks = this.recordedChunks.slice()
-        const historyMeta = this.buildHistoryMetadata(
-          this.run.promptResolution,
-          this.run.appContext,
-        )
-        const asrProvider = emptyResultAsrProvider(result)
-        void (async () => {
-          await this.history.write({
-            runId,
-            mode: 'revocable',
-            audioChunks,
-            audioSaveFailureLog: 'Failed to save audio for empty result',
-            writeFailureLog: 'Failed to write empty result to history',
-            buildRecord: () => ({
-              asrText: '',
-              llmText: '',
-              asrMs: result.asrMs || 0,
-              llmMs: 0,
-              durationSec: wallSec,
-              audioDurationSec: audioDur > 0 ? audioDur : undefined,
-              asrDurationSec: result.durationSec > 0 ? result.durationSec : undefined,
-              charCount: 0,
-              isEmpty: true,
-              // The call itself succeeded; it just produced no text. This reason must stay
-              // distinguishable from the error reasons of the failure path: the former most
-              // likely means the user really did not speak, the latter means the call failed.
-              failReason: t('recorder.noTranscript'),
-              failReasonCode: 'no_transcript',
-              aiSource: result.aiSource,
-              aiStatus: result.aiStatus,
-              ...(asrProvider !== undefined && { asrProvider }),
-              ...historyMeta,
-            }),
-          })
-
-          if (!this.isRunCurrent(runId)) return
-          this.overlayService.showNoSpeech({
-            reason: 'asr_empty',
-            mode: this.provider.mode,
-            audioSec: Number(audioDur.toFixed(1)),
-            asrMs: result.asrMs || 0,
-            audioChunks: audioChunks.length,
-            runId,
-            ...(this.run.asrWarning && { asrWarning: this.run.asrWarning }),
-          }, this.run.asrWarning === DEEPGRAM_KEYTERM_LIMIT
-            ? t('asr.deepgramKeytermLimitToast')
-            : undefined)
-          this.finishRun(runId)
-          this.resetToIdle({ keepOverlay: true })
-        })()
-      },
-
-      onFinal: (result) => {
-        if (this.state !== 'processing') {
-          const lateContext = this.consumeTimedOutProcessingContext()
-          if (!lateContext) return
-
-          addRuntimeEvent('warn', 'recorder', 'Received a late final result for a timed-out session', {
-            timedOutAt: lateContext.timedOutAt,
-            lateByMs: Date.now() - lateContext.timedOutAt,
-            durationSec: result.durationSec,
-            asrMs: result.asrMs,
-            llmMs: result.llmMs,
-          })
-          // final 已经快照到前端，立即废弃旧 Provider 会话；尤其 Server 必须断开旧 socket，
-          // 防止随后迟到的 done/error 在下一代 start 后误清新会话。
-          this.provider.cancel()
-          if (this.provider.mode === 'server') this.ensureConnection()
-          this.finalizingLateRunId = lateContext.runId
-          void this.processFinalResult(result, lateContext, {
-            allowInsertionWhenIdle: true,
-            source: 'late_after_timeout',
-          }).finally(() => {
-            if (this.finalizingLateRunId === lateContext.runId) this.finalizingLateRunId = 0
-          })
-          return
-        }
-        if (this.run.completion === 'settled') {
-          addRuntimeEvent('warn', 'recorder', 'Ignored duplicate final result')
-          return
-        }
-        this.run.completion = 'settled'
-        // The first processing final cancels the timeout synchronously in the callback, so the
-        // final and the timeout cannot both finish the run.
-        this.clearProcessingTimeout()
-        this.run.finalReceivedAt = Date.now()
-
-        const localAudioDur = this.getAudioDurationSec()
-        console.log('[ptt-diag] onFinal', {
-          backendDurationSec: result.durationSec,
-          localAudioDurSec: localAudioDur.toFixed(2),
-          audioSentSamples: this.audioSentSamples,
-          asrMs: result.asrMs,
-          llmMs: result.llmMs,
-        })
-
-        void this.processFinalResult(result, {
-          runId: this.activeRunId,
-          timedOutAt: 0,
-          workMode: this.provider.mode,
-          audioDurationSec: this.getAudioDurationSec(),
-          wallTimeSec: this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : this.getAudioDurationSec(),
-          suppressLateFinalInsertion: false,
-          promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
-          appContext: this.run.appContext ? { ...this.run.appContext } : null,
-          audioChunks: this.recordedChunks.slice(),
-          probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
-        }, {
-          allowInsertionWhenIdle: false,
-          source: 'processing',
-        })
-      },
-
-      onDone: () => {
-        if (this.state !== 'processing') return
-        if (this.run.completion === 'settled') return
-        if (this.run.textInsertionInFlight) return
-        const runId = this.activeRunId
-        this.clearProcessingTimeout()
-        if (this.run.completion === 'asr_text') {
-          this.finishRun(runId)
-          this.resetToIdle()
-          return
-        }
-        this.run.completion = 'settled'
-        const audioDurationSec = this.getAudioDurationSec()
-        const wallTimeSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDurationSec
-        const audioChunks = this.recordedChunks.slice()
-        const historyMeta = this.buildHistoryMetadata(this.run.promptResolution, this.run.appContext)
-        const showFailure = audioDurationSec >= 0.5
-        if (showFailure) {
-          this.run.processingCancelable = false
-          this.presentFailureCard(
-            runId,
-            t('recorder.protocolIncompleteTitle'),
-            t('recorder.protocolIncompleteDetail'),
-          )
-        }
-        this.finishRun(runId)
-        this.resetToIdle({ keepOverlay: showFailure })
-        if (showFailure) {
-          void this.persistFailureHistory({
-            runId,
-            audioDurationSec,
-            wallTimeSec,
-            audioChunks,
-            historyMeta,
-            failReason: t('recorder.protocolIncompleteDetail'),
-          }).then((hasSavedAudio) => {
-            this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
-          })
-        }
-      },
-
-      onError: (msg) => {
-        const runId = this.activeRunId
-        if (!this.isRunCurrent(runId) || (this.state !== 'recording' && this.state !== 'processing')) {
-          addRuntimeEvent('warn', 'backend', 'Ignored error callback from a stale session', { msg, state: this.state, runId })
-          return
-        }
-        if (this.run.completion === 'settled') {
-          addRuntimeEvent('warn', 'backend', 'Ignored error callback after the run settled', { msg, runId, state: this.state })
-          return
-        }
-        const friendlyFailure = describeProviderError(msg)
-        addRuntimeEvent('error', 'backend', msg)
-        this.clearProcessingTimeout()
-        this.run.processingCancelable = false
-        this.run.completion = 'settled'
-
-        // Stop capture and enter a state that cannot trigger stopRecording again.
-        let captureStop: Promise<void> | null = null
-        if (this.state === 'recording') {
-          this.overlayService.stopListeningTicker()
-          captureStop = stopCapture()
-          this.restoreSystemMuteIfNeeded()
-          this.transition('processing')
-        }
-
-        // Snapshot this run before capture cleanup and archival proceed independently.
-        const audioDur = this.getAudioDurationSec()
-        const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
-        const audioChunks = this.recordedChunks.slice()
-        const historyMeta = this.buildHistoryMetadata(
-          this.run.promptResolution,
-          this.run.appContext,
-        )
-        const showFailure = audioDur >= 0.5
-        if (showFailure) {
-          this.presentFailureCard(runId, t('recorder.recognitionFailedTitle'), friendlyFailure.message)
-        } else {
-          void this.overlayService.disableEscapeAction()
-        }
-
-        const resetAfterCapture = () => {
-          if (!this.isRunCurrent(runId) || this.state !== 'processing') return
-          this.finishRun(runId)
-          this.resetToIdle({ keepOverlay: showFailure })
-        }
-        if (captureStop) {
-          void captureStop
-            .catch((error) => {
-              addRuntimeEvent('warn', 'recorder', 'Failed to stop capture after recognition failure', { error: String(error) })
-            })
-            .finally(resetAfterCapture)
-        } else {
-          resetAfterCapture()
-        }
-
-        void this.persistFailureHistory({
-          runId,
-          audioDurationSec: audioDur,
-          wallTimeSec: wallSec,
-          audioChunks,
-          historyMeta,
-          failReason: friendlyFailure.detail,
-          failReasonCode: classifyHistoryProviderFailure(msg),
-        }).then((hasSavedAudio) => {
-          if (showFailure) this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
-        })
-      },
+      onPartialASR: (text) => this.handleProviderPartial(text),
+      onWarning: (code) => this.handleProviderWarning(code),
+      onASR: (result) => this.handleProviderAsr(result),
+      onFinal: (result) => this.handleProviderFinal(result),
+      onDone: () => this.handleProviderDone(),
+      onError: (msg) => this.handleProviderError(msg),
     }
+  }
+
+  private handleProviderPartial(text: string) {
+    // Push interim streaming results to the overlay only while recording; the next listening
+    // heartbeat renders them.
+    if (this.state !== 'recording') return
+    this.overlayService.setStreamingText(text)
+  }
+
+  private handleProviderWarning(code: AsrWarningCode) {
+    const runId = this.activeRunId
+    if (!this.isRunCurrent(runId) || this.run.completion === 'settled') return
+    if (code === DEEPGRAM_KEYTERM_LIMIT) this.run.asrWarning = code
+  }
+
+  private handleProviderAsr(result: ASRResult) {
+    if (this.state !== 'processing') return
+    if (this.run.completion === 'settled') return
+    const runId = this.activeRunId
+    if (!this.isRunCurrent(runId)) return
+    if (result.asrWarning === DEEPGRAM_KEYTERM_LIMIT) this.run.asrWarning = result.asrWarning
+    const hasText = Boolean(result.text && result.text.trim() !== '')
+    this.run.completion = hasText ? 'asr_text' : 'settled'
+    if (hasText) return
+
+    this.settleEmptyAsr(runId, result)
+  }
+
+  private settleEmptyAsr(runId: number, result: ASRResult) {
+    // An empty ASR result is terminal for this run and suppresses protocol failure handling.
+    this.clearProcessingTimeout()
+
+    const audioDur = this.getAudioDurationSec()
+    const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
+    const audioChunks = this.recordedChunks.slice()
+    const historyMeta = this.buildHistoryMetadata(
+      this.run.promptResolution,
+      this.run.appContext,
+    )
+    const asrProvider = emptyResultAsrProvider(result)
+    void (async () => {
+      await this.history.write({
+        runId,
+        mode: 'revocable',
+        audioChunks,
+        audioSaveFailureLog: 'Failed to save audio for empty result',
+        writeFailureLog: 'Failed to write empty result to history',
+        buildRecord: () => ({
+          asrText: '',
+          llmText: '',
+          asrMs: result.asrMs || 0,
+          llmMs: 0,
+          durationSec: wallSec,
+          audioDurationSec: audioDur > 0 ? audioDur : undefined,
+          asrDurationSec: result.durationSec > 0 ? result.durationSec : undefined,
+          charCount: 0,
+          isEmpty: true,
+          // The call itself succeeded; it just produced no text. This reason must stay
+          // distinguishable from the error reasons of the failure path: the former most
+          // likely means the user really did not speak, the latter means the call failed.
+          failReason: t('recorder.noTranscript'),
+          failReasonCode: 'no_transcript',
+          aiSource: result.aiSource,
+          aiStatus: result.aiStatus,
+          ...(asrProvider !== undefined && { asrProvider }),
+          ...historyMeta,
+        }),
+      })
+
+      if (!this.isRunCurrent(runId)) return
+      this.overlayService.showNoSpeech({
+        reason: 'asr_empty',
+        mode: this.provider.mode,
+        audioSec: Number(audioDur.toFixed(1)),
+        asrMs: result.asrMs || 0,
+        audioChunks: audioChunks.length,
+        runId,
+        ...(this.run.asrWarning && { asrWarning: this.run.asrWarning }),
+      }, this.run.asrWarning === DEEPGRAM_KEYTERM_LIMIT
+        ? t('asr.deepgramKeytermLimitToast')
+        : undefined)
+      this.finishRun(runId)
+      this.resetToIdle({ keepOverlay: true })
+    })()
+  }
+
+  private handleProviderFinal(result: FinalResult) {
+    if (this.state !== 'processing') {
+      this.handleLateFinal(result)
+      return
+    }
+    if (this.run.completion === 'settled') {
+      addRuntimeEvent('warn', 'recorder', 'Ignored duplicate final result')
+      return
+    }
+    this.run.completion = 'settled'
+    // The first processing final cancels the timeout synchronously in the callback, so the
+    // final and the timeout cannot both finish the run.
+    this.clearProcessingTimeout()
+    this.run.finalReceivedAt = Date.now()
+
+    const localAudioDur = this.getAudioDurationSec()
+    console.log('[ptt-diag] onFinal', {
+      backendDurationSec: result.durationSec,
+      localAudioDurSec: localAudioDur.toFixed(2),
+      audioSentSamples: this.audioSentSamples,
+      asrMs: result.asrMs,
+      llmMs: result.llmMs,
+    })
+
+    void this.processFinalResult(result, {
+      runId: this.activeRunId,
+      timedOutAt: 0,
+      workMode: this.provider.mode,
+      audioDurationSec: this.getAudioDurationSec(),
+      wallTimeSec: this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : this.getAudioDurationSec(),
+      suppressLateFinalInsertion: false,
+      promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
+      appContext: this.run.appContext ? { ...this.run.appContext } : null,
+      audioChunks: this.recordedChunks.slice(),
+      probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
+    }, {
+      allowInsertionWhenIdle: false,
+      source: 'processing',
+    })
+  }
+
+  private handleLateFinal(result: FinalResult) {
+    const lateContext = this.consumeTimedOutProcessingContext()
+    if (!lateContext) return
+
+    addRuntimeEvent('warn', 'recorder', 'Received a late final result for a timed-out session', {
+      timedOutAt: lateContext.timedOutAt,
+      lateByMs: Date.now() - lateContext.timedOutAt,
+      durationSec: result.durationSec,
+      asrMs: result.asrMs,
+      llmMs: result.llmMs,
+    })
+    // The final is already snapshotted on the frontend, so retire the old provider
+    // session now. Server in particular must drop the old socket, so a done/error that
+    // arrives after the next start cannot clear the new session.
+    this.provider.cancel()
+    if (this.provider.mode === 'server') this.ensureConnection()
+    this.finalizingLateRunId = lateContext.runId
+    void this.processFinalResult(result, lateContext, {
+      allowInsertionWhenIdle: true,
+      source: 'late_after_timeout',
+    }).finally(() => {
+      if (this.finalizingLateRunId === lateContext.runId) this.finalizingLateRunId = 0
+    })
+  }
+
+  private handleProviderDone() {
+    if (this.state !== 'processing') return
+    if (this.run.completion === 'settled') return
+    if (this.run.textInsertionInFlight) return
+    const runId = this.activeRunId
+    this.clearProcessingTimeout()
+    if (this.run.completion === 'asr_text') {
+      this.finishRun(runId)
+      this.resetToIdle()
+      return
+    }
+    this.run.completion = 'settled'
+    const audioDurationSec = this.getAudioDurationSec()
+    const wallTimeSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDurationSec
+    const audioChunks = this.recordedChunks.slice()
+    const historyMeta = this.buildHistoryMetadata(this.run.promptResolution, this.run.appContext)
+    const showFailure = audioDurationSec >= 0.5
+    if (showFailure) {
+      this.run.processingCancelable = false
+      this.presentFailureCard(
+        runId,
+        t('recorder.protocolIncompleteTitle'),
+        t('recorder.protocolIncompleteDetail'),
+      )
+    }
+    this.finishRun(runId)
+    this.resetToIdle({ keepOverlay: showFailure })
+    if (showFailure) {
+      void this.persistFailureHistory({
+        runId,
+        audioDurationSec,
+        wallTimeSec,
+        audioChunks,
+        historyMeta,
+        failReason: t('recorder.protocolIncompleteDetail'),
+      }).then((hasSavedAudio) => {
+        this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
+      })
+    }
+  }
+
+  private handleProviderError(msg: string) {
+    const runId = this.activeRunId
+    if (!this.isRunCurrent(runId) || (this.state !== 'recording' && this.state !== 'processing')) {
+      addRuntimeEvent('warn', 'backend', 'Ignored error callback from a stale session', { msg, state: this.state, runId })
+      return
+    }
+    if (this.run.completion === 'settled') {
+      addRuntimeEvent('warn', 'backend', 'Ignored error callback after the run settled', { msg, runId, state: this.state })
+      return
+    }
+    const friendlyFailure = describeProviderError(msg)
+    addRuntimeEvent('error', 'backend', msg)
+    this.clearProcessingTimeout()
+    this.run.processingCancelable = false
+    this.run.completion = 'settled'
+
+    // Stop capture and enter a state that cannot trigger stopRecording again.
+    let captureStop: Promise<void> | null = null
+    if (this.state === 'recording') {
+      this.overlayService.stopListeningTicker()
+      captureStop = stopCapture()
+      this.restoreSystemMuteIfNeeded()
+      this.transition('processing')
+    }
+
+    // Snapshot this run before capture cleanup and archival proceed independently.
+    const audioDur = this.getAudioDurationSec()
+    const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
+    const audioChunks = this.recordedChunks.slice()
+    const historyMeta = this.buildHistoryMetadata(
+      this.run.promptResolution,
+      this.run.appContext,
+    )
+    const showFailure = audioDur >= 0.5
+    if (showFailure) {
+      this.presentFailureCard(runId, t('recorder.recognitionFailedTitle'), friendlyFailure.message)
+    } else {
+      void this.overlayService.disableEscapeAction()
+    }
+
+    const resetAfterCapture = () => {
+      if (!this.isRunCurrent(runId) || this.state !== 'processing') return
+      this.finishRun(runId)
+      this.resetToIdle({ keepOverlay: showFailure })
+    }
+    if (captureStop) {
+      void captureStop
+        .catch((error) => {
+          addRuntimeEvent('warn', 'recorder', 'Failed to stop capture after recognition failure', { error: String(error) })
+        })
+        .finally(resetAfterCapture)
+    } else {
+      resetAfterCapture()
+    }
+
+    void this.persistFailureHistory({
+      runId,
+      audioDurationSec: audioDur,
+      wallTimeSec: wallSec,
+      audioChunks,
+      historyMeta,
+      failReason: friendlyFailure.detail,
+      failReasonCode: classifyHistoryProviderFailure(msg),
+    }).then((hasSavedAudio) => {
+      if (showFailure) this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
+    })
   }
 
   // ── Text insertion: uses pre-probed editable result ──
