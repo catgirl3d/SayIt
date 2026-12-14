@@ -3,42 +3,25 @@ import { invoke } from '@tauri-apps/api/core'
 import { getSetting } from './store'
 import { getSpeechInputLanguage } from './speechInputLanguage'
 import { getWorkMode } from './transcription'
-import { buildAsrProviderConfig, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { AI_PROVIDERS } from '@/services/settings/aiProviderCatalog'
+import { ASR_PROVIDERS, buildAsrProviderConfig, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import type { DiagnosticOccurrence, DiagnosticsPreview, PublicDiagnosticsEnvironment } from '@/types/appApi'
 
 const WORK_MODES = new Set(['local', 'server', 'cloud_api'])
 const ACCELERATORS = new Set(['cpu', 'cuda', 'vulkan', 'auto'])
-// ASR provider ids from the catalog plus AI provider ids. Consulted only when
-// the work mode itself is unknown; keep the ASR entries in sync with
-// ASR_PROVIDERS so a provider is never classified as unknown.
-const CLOUD_PROVIDERS = new Set([
-  'doubao_v2',
-  'qwen',
-  'qwen_realtime',
-  'qwen_audio_stream',
-  'qwen_omni_35_plus',
-  'qwen_omni_35_flash',
-  'qwen_omni_38_realtime',
-  'qwen_omni_flash',
-  'qwen_omni_turbo',
-  'mimo',
-  'groq_whisper',
-  'deepgram',
-  'deepgram_flux',
-  'elevenlabs',
-  'soniox',
-  'openai_transcribe',
-  'gemini_transcribe',
-  'gemini_live',
-  'openrouter_transcribe',
-  'openai',
-  'openai_compat',
-  'deepseek',
-  'ollama',
-  'doubao',
-  'groq',
-  'opencode_go',
-  'openrouter',
+/**
+ * ASR ids that are no longer in ASR_PROVIDERS but can remain in a `cloudAsr.provider`
+ * that has not been saved since an upgrade.
+ */
+const LEGACY_ASR_PROVIDER_IDS = ['qwen_omni_flash', 'qwen_omni_turbo', 'qwen_omni_plus'] as const
+// Union of cloud ASR ids, legacy ASR ids, and AI ids. The AI ids classify
+// `cloudAi.provider` when AI runs in local mode; the ASR ids are consulted only
+// when the work mode is unknown. Kept as one set on purpose because some ids
+// appear in both catalogs.
+const CLOUD_PROVIDERS = new Set<string>([
+  ...ASR_PROVIDERS.map((provider) => provider.id),
+  ...LEGACY_ASR_PROVIDER_IDS,
+  ...AI_PROVIDERS.map((provider) => provider.value),
 ])
 
 function normalizeProvider(value: unknown, mode: string): 'local' | 'server' | 'cloud' | 'unknown' {

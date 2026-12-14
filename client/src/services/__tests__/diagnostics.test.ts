@@ -131,6 +131,35 @@ describe('public diagnostics', () => {
     }
   })
 
+  it('classifies legacy ASR ids as cloud when the work mode is unknown', async () => {
+    state.mode = 'unknown'
+
+    for (const providerId of ['qwen_omni_flash', 'qwen_omni_turbo', 'qwen_omni_plus']) {
+      state.settings.set('cloudAsr.provider', providerId)
+      expect(await collectPublicDiagnosticsEnvironment(), providerId).toMatchObject({
+        workMode: 'unknown',
+        asrProvider: 'cloud',
+      })
+    }
+  })
+
+  it('classifies an id outside both catalogs as unknown', async () => {
+    state.mode = 'unknown'
+    state.settings.set('cloudAsr.provider', 'custom_provider')
+    expect(await collectPublicDiagnosticsEnvironment()).toMatchObject({
+      workMode: 'unknown',
+      asrProvider: 'unknown',
+    })
+
+    state.mode = 'local'
+    state.settings.set('aiEnabled', true)
+    state.settings.set('cloudAi.provider', 'custom_provider')
+    expect(await collectPublicDiagnosticsEnvironment()).toMatchObject({
+      workMode: 'local',
+      aiProvider: 'unknown',
+    })
+  })
+
   it('creates and saves through bridge methods without a network path', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
