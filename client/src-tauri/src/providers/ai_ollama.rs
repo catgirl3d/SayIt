@@ -285,7 +285,7 @@ pub async fn polish_stream(
     })
 }
 
-/// 测试 Ollama 连接 — 实际调用模型，验证模型是否可用
+/// Test the Ollama connection by actually calling the model to verify that it is usable.
 pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
     let url = normalize_url(&config.api_url);
 
@@ -350,12 +350,13 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
                     };
                 }
             };
-            let reply = data
+            let raw_reply = data
                 .get("response")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let reply = strip_thinking(&raw_reply);
             let detail = format!(
                 "Elapsed: {}ms\nModel: {}\nSent: \"{}\"\nReply: {}",
                 elapsed_ms,
@@ -363,6 +364,19 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
                 prompt,
                 if reply.is_empty() { "(empty)" } else { &reply }
             );
+            if reply.is_empty() {
+                return TestResult {
+                    ok: false,
+                    message: diag::fail_code(
+                        "ai/ollama-test",
+                        "empty_reply",
+                        ErrorCode::EmptyCompletion,
+                        "Connection works, but the model returned no visible answer".to_string(),
+                    ),
+                    elapsed_ms,
+                    detail,
+                };
+            }
             super::connection::success_result(elapsed_ms, detail)
         }
         Ok(resp) => {
@@ -828,6 +842,61 @@ mod tests {
             "{}",
             result.message
         );
+    }
+
+    #[tokio::test]
+    async fn connection_test_rejects_an_empty_reply() {
+        let (api_url, server) = super::super::http_client::test_support::spawn_response_server(
+            200,
+            r#"{"response":"","done":true}"#.to_string(),
+        );
+
+        let result = test_connection(&polish_config(&api_url)).await;
+        server.join().expect("loopback server completed");
+
+        assert!(!result.ok);
+        assert_eq!(
+            crate::error_protocol::decode(&result.message).map(|(code, _)| code),
+            Some("empty_completion"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[tokio::test]
+    async fn connection_test_rejects_a_reply_with_only_reasoning() {
+        let (api_url, server) = super::super::http_client::test_support::spawn_response_server(
+            200,
+            r#"{"response":"<think>checking</think>","done":true}"#.to_string(),
+        );
+
+        let result = test_connection(&polish_config(&api_url)).await;
+        server.join().expect("loopback server completed");
+
+        assert!(!result.ok);
+        assert_eq!(
+            crate::error_protocol::decode(&result.message).map(|(code, _)| code),
+            Some("empty_completion"),
+            "{}",
+            result.message
+        );
+        assert!(!result.message.contains("checking"), "{}", result.message);
+        assert!(!result.detail.contains("checking"), "{}", result.detail);
+    }
+
+    #[tokio::test]
+    async fn connection_test_shows_the_visible_reply_without_reasoning() {
+        let (api_url, server) = super::super::http_client::test_support::spawn_response_server(
+            200,
+            r#"{"response":"<think>checking</think>OK","done":true}"#.to_string(),
+        );
+
+        let result = test_connection(&polish_config(&api_url)).await;
+        server.join().expect("loopback server completed");
+
+        assert!(result.ok, "{}", result.message);
+        assert!(result.detail.contains("Reply: OK"), "{}", result.detail);
+        assert!(!result.detail.contains("checking"), "{}", result.detail);
     }
 
     #[test]
