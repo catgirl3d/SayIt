@@ -136,9 +136,10 @@ export function resolveQwenOmniModel(provider: string): string | undefined {
 export const ELEVENLABS_ASR_MODEL = 'scribe_v3'
 export const SONIOX_ASR_MODEL = 'stt-async-v6'
 
-/** ASR 供应商 key → 显示用的模型 ID */
+/** ASR provider key → model ID shown to the user */
 const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   doubao_v2: 'Doubao-Seed-ASR-2.0',
+  doubao: 'Doubao-Seed-ASR',
   qwen: 'qwen3-asr-flash',
   qwen_realtime: 'qwen3-asr-flash-realtime',
   qwen_audio_stream: 'qwen-audio-3.1-asr-flash-streaming',
@@ -155,7 +156,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   ...QWEN_OMNI_MODEL_MAP,
 }
 
-/** 将内部供应商 key 映射为显示用的模型名称 */
+/** Resolve an internal provider key to the model name shown in the UI. */
 export function resolveAsrDisplayModel(providerKey: string): string {
   return ASR_DISPLAY_MODEL_MAP[providerKey] || providerKey || 'unknown'
 }

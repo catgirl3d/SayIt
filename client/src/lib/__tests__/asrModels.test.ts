@@ -72,6 +72,19 @@ describe('resolveAsrDisplayModel', () => {
     expect(resolveAsrDisplayModel('qwen_omni_38_realtime')).toBe('qwen3.8-omni-flash-realtime')
   })
 
+  it('maps legacy and streaming provider keys to their display models', () => {
+    expect(resolveAsrDisplayModel('doubao')).toBe('Doubao-Seed-ASR')
+    expect(resolveAsrDisplayModel('qwen_realtime')).toBe('qwen3-asr-flash-realtime')
+    expect(resolveAsrDisplayModel('qwen_audio_stream')).toBe('qwen-audio-3.1-asr-flash-streaming')
+    expect(resolveAsrDisplayModel('qwen_omni_plus')).toBe('qwen3.5-omni-plus-realtime')
+  })
+
+  it('passes through providers and model IDs that are not engine keys', () => {
+    for (const value of ['server', 'cloud', 'nova-3', 'qwen3.5-omni-plus-realtime', 'openai_compat']) {
+      expect(resolveAsrDisplayModel(value), value).toBe(value)
+    }
+  })
+
   it('未知供应商返回原始 key', () => {
     expect(resolveAsrDisplayModel('custom_provider')).toBe('custom_provider')
   })

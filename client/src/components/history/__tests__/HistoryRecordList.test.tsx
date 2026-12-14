@@ -233,3 +233,36 @@ describe('history copy success', () => {
     expect(container.querySelector('.lucide-copy')).toBeNull()
   })
 })
+
+describe('history ASR provider labels', () => {
+  afterEach(() => setLocale('en'))
+
+  function renderExpandedProvider(provider: string) {
+    setLocale('en')
+    render(<HistoryRecordList records={[record({ asrProvider: provider })]} onDelete={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+  }
+
+  it.each([
+    ['doubao', 'Doubao-Seed-ASR'],
+    ['deepgram', 'nova-3'],
+    ['qwen_realtime', 'qwen3-asr-flash-realtime'],
+  ])('renders %s as the canonical display model %s', (provider, expected) => {
+    renderExpandedProvider(provider)
+
+    expect(screen.getByText(`ASR: ${expected}`)).toBeTruthy()
+  })
+
+  it.each(['en', 'uk'] as const)('keeps the localized openai_compat label in %s, including colons in the model id', (locale) => {
+    setLocale(locale)
+    render(
+      <HistoryRecordList
+        records={[record({ asrProvider: 'openai_compat:vendor/model:latest' })]}
+        onDelete={() => undefined}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+
+    expect(screen.getByText(`ASR: ${t('asrProvider.openaiCompat')} · vendor/model:latest`)).toBeTruthy()
+  })
+})
