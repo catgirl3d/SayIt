@@ -52,7 +52,7 @@ const configuredProfiles = [
   {
     id: 'asr-storybook-qwen-omni',
     provider: 'qwen_omni_35_plus',
-    model: 'qwen3.5-omni-plus',
+    model: 'qwen3.5-omni-plus-realtime',
     apiKey: 'sk-storybook-omni',
     appId: '',
     console: 'new',
@@ -152,6 +152,14 @@ export const ConfiguredProfiles: Story = {
     tauri: {
       settings: settingsFor(configuredProfiles, configuredProfiles[0].id),
     },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText('qwen3.5-omni-plus-realtime', { exact: true })).toBeVisible()
+    expect(canvas.queryByText('qwen3.5-omni-plus', { exact: true })).toBeNull()
+    await expect(await canvas.findByRole('radio', {
+      name: 'Qwen 3.5 Omni Plus (qwen3.5-omni-plus-realtime). Not working: Quota is not available for this account',
+    })).toBeVisible()
   },
 }
 
