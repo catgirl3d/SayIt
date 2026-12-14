@@ -255,7 +255,10 @@ WebSocket start fields are capped by `max_system_prompt_chars` (default `32000`)
 `max_hotwords_total_chars` (default `32000`). The `language` override is limited to
 64 characters. Excessive values are rejected with `{"type":"error","code":...}` followed
 by `{"type":"done"}`. The total hotword limit counts characters in the supplied hotword
-strings; valid values are still joined with single spaces for the ASR context.
+strings; valid values are still joined with single spaces for the ASR context. Dictation
+pipeline error frames also carry a `code`: `timeout`, `recognition_failed`,
+`server_disabled` or `audio_too_long`, followed by `{"type":"done"}`; an unexpected
+WebSocket failure carries `recognition_failed` without a following `{"type":"done"}`.
 
 ### REST
 

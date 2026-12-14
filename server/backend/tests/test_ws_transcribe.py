@@ -163,3 +163,119 @@ def test_rejected_first_start_creates_no_session(main_module: ModuleType, sessio
         assert ws.receive_json() == {"type": "done"}
 
     assert _sessions(sessions_db) == []
+
+
+def _audio_frame(duration_sec: float = 0.5, sample: int = 3000) -> bytes:
+    return sample.to_bytes(2, "little", signed=True) * int(16000 * duration_sec)
+
+
+def _error_frame(ws: WebSocketTestSession) -> dict[str, Any]:
+    while True:
+        frame = ws.receive_json()
+        if frame["type"] == "error":
+            return frame
+
+
+def test_pipeline_timeout_sends_timeout_code(main_module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _raise(*args: Any, **kwargs: Any) -> dict:
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr(main_module, "_run_asr_llm", _raise)
+    client = TestClient(main_module.app)
+
+    with _connect(client) as ws:
+        _expect_ready(ws)
+        ws.send_json({"cmd": "start"})
+        ws.send_bytes(_audio_frame())
+        ws.send_json({"cmd": "stop"})
+        error = _error_frame(ws)
+        assert (error["type"], error["code"]) == ("error", "timeout")
+        assert ws.receive_json() == {"type": "done"}
+
+
+def test_pipeline_httpx_timeout_sends_timeout_code(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    httpx = pytest.importorskip("httpx")
+
+    async def _raise(*args: Any, **kwargs: Any) -> dict:
+        raise httpx.ReadTimeout("read timed out")
+
+    monkeypatch.setattr(main_module, "_run_asr_llm", _raise)
+    client = TestClient(main_module.app)
+
+    with _connect(client) as ws:
+        _expect_ready(ws)
+        ws.send_json({"cmd": "start"})
+        ws.send_bytes(_audio_frame())
+        ws.send_json({"cmd": "stop"})
+        error = _error_frame(ws)
+        assert (error["type"], error["code"]) == ("error", "timeout")
+        assert ws.receive_json() == {"type": "done"}
+
+
+def test_pipeline_failure_sends_recognition_failed_code_and_hides_detail(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _raise(*args: Any, **kwargs: Any) -> dict:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(main_module, "_run_asr_llm", _raise)
+    client = TestClient(main_module.app)
+
+    with _connect(client) as ws:
+        _expect_ready(ws)
+        ws.send_json({"cmd": "start"})
+        ws.send_bytes(_audio_frame())
+        ws.send_json({"cmd": "stop"})
+        error = _error_frame(ws)
+        assert (error["type"], error["code"]) == ("error", "recognition_failed")
+        assert "secret detail" not in error["message"]
+        assert ws.receive_json() == {"type": "done"}
+
+
+def test_unloaded_asr_engine_sends_server_disabled_code(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main_module, "asr_engine", None)
+    client = TestClient(main_module.app)
+
+    with _connect(client) as ws:
+        _expect_ready(ws)
+        ws.send_json({"cmd": "start"})
+        ws.send_bytes(_audio_frame())
+        ws.send_json({"cmd": "stop"})
+        error = _error_frame(ws)
+        assert (error["type"], error["code"]) == ("error", "server_disabled")
+        assert ws.receive_json() == {"type": "done"}
+
+
+def test_pcm_buffer_limit_sends_audio_too_long_code(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main_module, "_MAX_PCM_BYTES", 1000)
+    client = TestClient(main_module.app)
+
+    with _connect(client) as ws:
+        _expect_ready(ws)
+        ws.send_json({"cmd": "start"})
+        ws.send_bytes(_audio_frame())
+        error = _error_frame(ws)
+        assert (error["type"], error["code"]) == ("error", "audio_too_long")
+        assert ws.receive_json() == {"type": "done"}
+
+
+def test_unexpected_websocket_failure_sends_recognition_failed_code(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _raise(*args: Any, **kwargs: Any) -> tuple:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(main_module, "validate_start_fields", _raise)
+    client = TestClient(main_module.app)
+
+    with _connect(client) as ws:
+        _expect_ready(ws)
+        ws.send_json({"cmd": "start"})
+        error = ws.receive_json()
+        assert (error["type"], error["code"]) == ("error", "recognition_failed")

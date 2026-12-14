@@ -36,9 +36,9 @@ def is_timeout(exc: BaseException) -> bool:
 def public_error_message(exc: BaseException, *, where: str, cid: str | None = None, sid: str | None = None) -> tuple[str, str]:
     """Log the error with its stack and return (message for the client, reference id).
 
-    Timeouts get their own sentence: the client's errorMessages.ts recognizes "timed out" and shows
-    the timeout-specific hint. If every failure used the generic message, users could not tell a
-    timeout apart from another fault.
+    Timeouts get their own sentence, so a person reading the message can tell a timeout apart from
+    another fault. The sentence is not what the client classifies: the caller sends a separate
+    ``code`` with the error frame (``timeout`` or ``recognition_failed``).
     """
     ref = new_ref()
     logger.error("internal error ref=%s where=%s cid=%s sid=%s: %s", ref, where, cid or "-", sid or "-", exc, exc_info=exc)
