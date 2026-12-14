@@ -9,6 +9,7 @@ import {
   createHistoryRecordId,
   resolveAiCleanupFailure,
   emptyResultAsrProvider,
+  finalFailReason,
   MIC_NO_SIGNAL_PEAK_THRESHOLD,
   MIC_LOW_RMS_THRESHOLD,
   OS_MIC_MUTE_CONFIRM_SAMPLES,
@@ -18,6 +19,7 @@ import {
   formatCustomAsrHistoryProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
+import { t } from '@/i18n'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -220,5 +222,43 @@ describe('emptyResultAsrProvider', () => {
     },
   ])('returns undefined for $name', ({ result }) => {
     expect(emptyResultAsrProvider(result)).toBeUndefined()
+  })
+})
+
+describe('finalFailReason', () => {
+  it.each([
+    {
+      name: 'text is present',
+      hasText: true,
+      asrText: 'words',
+      failReasonKey: undefined,
+      failReasonCode: undefined,
+    },
+    {
+      name: 'post-processing emptied the text',
+      hasText: false,
+      asrText: 'words',
+      failReasonKey: 'recorder.emptyAfterProcessing',
+      failReasonCode: 'empty_after_processing',
+    },
+    {
+      name: 'ASR text is whitespace',
+      hasText: false,
+      asrText: '   ',
+      failReasonKey: 'recorder.noTranscript',
+      failReasonCode: 'no_transcript',
+    },
+    {
+      name: 'ASR text is empty',
+      hasText: false,
+      asrText: '',
+      failReasonKey: 'recorder.noTranscript',
+      failReasonCode: 'no_transcript',
+    },
+  ] as const)('classifies when $name', ({ hasText, asrText, failReasonKey, failReasonCode }) => {
+    expect(finalFailReason(hasText, asrText)).toStrictEqual({
+      failReason: failReasonKey ? t(failReasonKey) : undefined,
+      failReasonCode,
+    })
   })
 })

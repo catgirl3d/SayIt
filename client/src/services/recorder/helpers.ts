@@ -4,12 +4,14 @@
  */
 
 import type { ActiveAppContext } from '@/types/appContext'
+import { t } from '@/i18n'
 import {
   CUSTOM_ASR_PROVIDER,
   formatCustomAsrHistoryProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
 import type { ASRResult, AiFailureReason, FinalResult } from '../transcription/types'
+import type { HistoryFailReasonCode } from '../store'
 
 /** Generate the id of one history record: a base36 timestamp plus a short random suffix.
  *  The suffix keeps ids distinct when two records are created within the same millisecond,
@@ -186,4 +188,20 @@ export function emptyResultAsrProvider(result: Pick<ASRResult, 'asrEngine' | 'as
   return result.asrEngine === CUSTOM_ASR_PROVIDER
     ? formatCustomAsrHistoryProvider(result.asrModel ?? '')
     : result.asrModel
+}
+
+/**
+ * The History fail reason of a final. It distinguishes "ASR produced no text in the first place"
+ * from "ASR produced text but post-processing emptied it": the latter is our own problem
+ * (replacement rules or formatting), so the user must not be led to think nothing was recognized.
+ * A final with text has no fail reason.
+ */
+export function finalFailReason(hasText: boolean, asrText: string): {
+  failReason: string | undefined
+  failReasonCode: HistoryFailReasonCode | undefined
+} {
+  if (hasText) return { failReason: undefined, failReasonCode: undefined }
+  return asrText?.trim()
+    ? { failReason: t('recorder.emptyAfterProcessing'), failReasonCode: 'empty_after_processing' }
+    : { failReason: t('recorder.noTranscript'), failReasonCode: 'no_transcript' }
 }

@@ -45,6 +45,7 @@ import {
   classifyMicLevel,
   resolveAiCleanupFailure,
   emptyResultAsrProvider,
+  finalFailReason,
   type MicLevel,
 } from './helpers'
 import {
@@ -2476,19 +2477,7 @@ export class RecorderOrchestrator {
           asrDurationSec: result.durationSec > 0 ? result.durationSec : undefined,
           charCount: hasText ? textToPaste.length : 0,
           isEmpty: !hasText,
-          // Distinguish "ASR produced no text in the first place" from "ASR produced text but
-          // post-processing emptied it": the latter is our own problem (replacement rules or
-          // formatting), so the user must not be led to think nothing was recognized.
-          failReason: hasText
-            ? undefined
-            : result.asrText?.trim()
-              ? t('recorder.emptyAfterProcessing')
-              : t('recorder.noTranscript'),
-          failReasonCode: hasText
-            ? undefined
-            : result.asrText?.trim()
-              ? 'empty_after_processing'
-              : 'no_transcript',
+          ...finalFailReason(hasText, result.asrText),
           ...this.buildHistoryMetadata(promptResolution, appContext),
           ...providerMeta,
           workMode: context.workMode,
