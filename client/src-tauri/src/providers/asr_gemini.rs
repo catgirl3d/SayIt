@@ -399,6 +399,19 @@ async fn transcribe_batch(
     Ok(AsrResult { text, elapsed_ms })
 }
 
+fn probe_request(config: &AsrProviderConfig, model: &str) -> Result<reqwest::Request, String> {
+    let silence = super::connection::silence_pcm();
+    let wav = super::wav::pcm_to_wav(&silence, 16000);
+    let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
+    let body = build_body(config, &[], wav_b64);
+    build_request(
+        &config.api_key,
+        model,
+        &body,
+        super::connection::TEST_TIMEOUT,
+    )
+}
+
 pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let model = resolve_model(config);
     if config.api_key.trim().is_empty() {
@@ -409,10 +422,6 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         );
     }
 
-    let silence = super::connection::silence_pcm();
-    let wav = super::wav::pcm_to_wav(&silence, 16000);
-    let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
-    let body = build_body(config, &[], wav_b64);
     let start = Instant::now();
     // Set when sending the request or reading its body fails, so the final match can use the
     // transport code instead of letting the text classifier guess.
@@ -427,7 +436,7 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
                 error
             )
         })?;
-        let request = build_request(&config.api_key, &model, &body, REQUEST_TIMEOUT)
+        let request = probe_request(config, &model)
             .map_err(|error| format!("Could not construct Gemini request: {}", error))?;
         let response = client.execute(request).await.map_err(|error| {
             transport_code = Some(diag::reqwest_code(&error));
@@ -713,6 +722,16 @@ mod tests {
         assert!(!result.ok);
         assert!(result.message.contains("API Key"));
         assert!(result.detail.contains("gemini-selected-model"));
+    }
+
+    #[test]
+    fn gemini_connection_probe_uses_the_settings_test_timeout() {
+        let request = probe_request(&config("key", serde_json::json!({})), DEFAULT_MODEL).unwrap();
+
+        assert_eq!(
+            request.timeout(),
+            Some(&super::super::connection::TEST_TIMEOUT)
+        );
     }
 
     #[tokio::test]

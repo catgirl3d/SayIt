@@ -77,6 +77,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - A Deepgram dictation that times out before any text arrives now shows a timeout error instead of reporting that no speech was detected.
 - When Qwen-Omni recognition loses its connection before it finishes its answer, SayIt now reports the error instead of keeping the text recognized so far as if the whole recording had been recognized.
 - The Qwen 3.5 Omni Plus and Omni Flash service cards now show the same model ID that recognition sends, matching what History records.
+- The connection tests for Gemini transcription and OpenAI-compatible speech recognition now give up after 15 seconds, like the other providers, instead of waiting up to two minutes for a server that does not answer.
 
 #### Security
 - MiMo speech recognition, Doubao batch speech recognition, and MiMo AI requests now ignore HTTP redirects, so a provider API key and the audio or text being sent cannot be forwarded to another server. Other AI providers still follow redirects from their configured addresses.
