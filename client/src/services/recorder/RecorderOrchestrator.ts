@@ -12,21 +12,17 @@ import {
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
 import {
-  addHistory,
-  deleteHistory,
   getActivePresetId,
   getPromptPresets,
   getSetting,
   recordUsage,
   setActivePresetId,
   type HistoryFailReasonCode,
-  type HistoryRecord,
   type PromptPreset,
 } from '../store'
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
 import { PCM_BYTES_PER_SAMPLE, PCM_SAMPLE_RATE } from '../pcmFormat'
-import { saveRecordingAudio } from '../audioFileService'
 import { loadActiveHotwords } from '../hotwords/settings'
 import { invoke } from '@tauri-apps/api/core'
 import { createWaveformBarState, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
@@ -57,7 +53,6 @@ import {
   isModifierPTTSetting as _isModifierPTTSetting,
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
-  createHistoryRecordId,
   resolveAiCleanupFailure,
   type MicLevel,
 } from './helpers'
@@ -72,6 +67,7 @@ import {
   type VolumeState,
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
+import { RunHistoryWriter } from './runHistoryWriter'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
@@ -151,34 +147,6 @@ interface ResetToIdleOptions {
   preserveLateFinalContext?: boolean
 }
 
-/** What a History write has stored so far: the id and, once saved, the audio file. */
-interface PendingHistoryArtifact {
-  runId: number
-  recordId: string
-  audioFilePath?: string
-}
-
-interface WriteRunHistoryOptions {
-  runId: number
-  /** `revocable`: the run can still be canceled while the write is in flight (empty and final
-   *  results). `safetyNet`: the run's outcome is already final and nothing revokes the write
-   *  (error, timeout); the run itself may still be finishing. */
-  mode: 'revocable' | 'safetyNet'
-  audioChunks: ArrayBuffer[]
-  audioSaveFailureLog: string
-  writeFailureLog: string
-  /** The record fields of this path; the id, timestamp and audio file are added by the writer. */
-  buildRecord: () => RunHistoryFields | Promise<RunHistoryFields>
-}
-
-type RunHistoryFields = Omit<HistoryRecord, 'id' | 'timestamp' | 'audioFilePath'>
-
-type WriteRunHistoryResult =
-  | { status: 'written'; recordId: string; audioFilePath?: string }
-  | { status: 'disabled' }
-  | { status: 'stale' }
-  | { status: 'failed' }
-
 /** Test-only typed seam over the recorder internals that the recorder unit
  *  tests seed and inspect. Every delegation in testSeam() is a real member
  *  access, so renaming a private field or method breaks the build inside the
@@ -254,7 +222,7 @@ export class RecorderOrchestrator {
   private processingTimeoutId: ReturnType<typeof setTimeout> | null = null
   private finalReceivedAt = 0
   private timedOutProcessingContext: TimedOutProcessingContext | null = null
-  private pendingHistoryArtifact: PendingHistoryArtifact | null = null
+  private readonly history = new RunHistoryWriter((runId) => this.isRunCurrent(runId))
 
   private handsFreeMode = false
   private pttSuppressed = false
@@ -440,12 +408,11 @@ export class RecorderOrchestrator {
     return runId !== 0 && this.activeRunId === runId
   }
 
-  /** 幂等结束指定代次；所有清理都带 runId 条件，绝不清除随后创建的新代次。 */
+  /** Idempotently finishes the given run; every cleanup is conditioned on runId, so it never
+   *  clears a newer run created afterwards. */
   private finishRun(runId: number) {
     if (runId === 0) return
-    if (this.pendingHistoryArtifact?.runId === runId) {
-      this.pendingHistoryArtifact = null
-    }
+    this.history.forgetPending(runId)
     if (this.timedOutProcessingContext?.runId === runId) {
       this.timedOutProcessingContext = null
     }
@@ -1059,7 +1026,7 @@ export class RecorderOrchestrator {
     this.processingCancelable = false
     this.captureReadyPromise = null
     this.finalReceivedAt = 0
-    this.pendingHistoryArtifact = null
+    this.history.clearPending()
     this.currentActiveAppContext = null
     this.currentPromptResolution = null
     this.cachedProbeResult = null
@@ -1087,97 +1054,6 @@ export class RecorderOrchestrator {
     })
   }
 
-  /** Save one recording's audio chunks for a history entry; returns the stored path.
-   *  A rejected save is logged with the caller's message and treated as "no audio file". */
-  private async saveHistoryAudio(
-    recordId: string,
-    chunks: ArrayBuffer[],
-    failureLog: string,
-  ): Promise<string | undefined> {
-    try {
-      const savedPath = await saveRecordingAudio(recordId, chunks)
-      return savedPath ?? undefined
-    } catch (error) {
-      addRuntimeEvent('warn', 'recorder', failureLog, { error: String(error) })
-      return undefined
-    }
-  }
-
-  /**
-   * The one place where a run writes its History record: the audio file first, then the
-   * record, then the `history-updated` notification. Callers keep their own follow-up
-   * (cards, toasts, retry availability, run cleanup).
-   *
-   * A `revocable` write belongs to a run the user can still cancel (Esc while processing).
-   * Its artifact is registered as pendingHistoryArtifact as soon as the id exists, so
-   * cancelProcessing can remove it, and the run is re-checked after every await: a stale run
-   * removes whatever the write already stored and reports `stale` without logging. A
-   * `safetyNet` write records an outcome that is already final (an error can start it while
-   * the capture is still stopping, before the run is finished), so it never checks the run and
-   * never registers an artifact; a failed write is cleaned up and logged.
-   */
-  private async writeRunHistory(options: WriteRunHistoryOptions): Promise<WriteRunHistoryResult> {
-    const { runId } = options
-    const revocable = options.mode === 'revocable'
-    const lostRun = () => revocable && !this.isRunCurrent(runId)
-    let artifact: PendingHistoryArtifact | null = null
-    let recordWriteStarted = false
-    // Only an audio file or a started record write needs removing; an id alone stores nothing.
-    const removeStoredArtifact = () => (
-      artifact && (artifact.audioFilePath || recordWriteStarted)
-        ? this.discardCanceledHistory(artifact)
-        : undefined
-    )
-    try {
-      const historyEnabled = await getSetting<boolean>('historyEnabled')
-      if (lostRun()) return { status: 'stale' }
-      if (!historyEnabled) return { status: 'disabled' }
-
-      const recordId = createHistoryRecordId()
-      artifact = { runId, recordId }
-      if (revocable) this.pendingHistoryArtifact = artifact
-      const saveAudioEnabled = await getSetting<boolean>('audioRetentionEnabled')
-      if (lostRun()) return { status: 'stale' }
-      if (saveAudioEnabled && options.audioChunks.length > 0) {
-        const savedPath = await this.saveHistoryAudio(recordId, options.audioChunks, options.audioSaveFailureLog)
-        if (savedPath) artifact.audioFilePath = savedPath
-      }
-      // Re-check the run after saving the file; once stale, both the file and any record
-      // that already exists must be removed.
-      if (lostRun()) {
-        await removeStoredArtifact()
-        return { status: 'stale' }
-      }
-
-      const fields = await options.buildRecord()
-      if (lostRun()) {
-        await removeStoredArtifact()
-        return { status: 'stale' }
-      }
-
-      recordWriteStarted = true
-      await addHistory({
-        id: recordId,
-        timestamp: Date.now(),
-        ...fields,
-        audioFilePath: artifact.audioFilePath,
-      })
-      // The run is re-checked after writing the record as well: a cancel or a new run
-      // removes the file and record that were just written.
-      if (lostRun()) {
-        await removeStoredArtifact()
-        return { status: 'stale' }
-      }
-      void bridge.emit('history-updated')
-      return { status: 'written', recordId, audioFilePath: artifact.audioFilePath }
-    } catch (error) {
-      await removeStoredArtifact()
-      if (lostRun()) return { status: 'stale' }
-      addRuntimeEvent('warn', 'recorder', options.writeFailureLog, { error: String(error) })
-      return { status: 'failed' }
-    }
-  }
-
   private async persistFailureHistory(options: {
     runId: number
     audioDurationSec: number
@@ -1189,7 +1065,7 @@ export class RecorderOrchestrator {
   }): Promise<boolean> {
     if (options.audioDurationSec < 0.5 || options.audioChunks.length === 0) return false
 
-    const outcome = await this.writeRunHistory({
+    const outcome = await this.history.write({
       runId: options.runId,
       mode: 'safetyNet',
       audioChunks: options.audioChunks,
@@ -1232,7 +1108,7 @@ export class RecorderOrchestrator {
       addRuntimeEvent('warn', 'recorder', 'Failed to write timeout recovery history entry', { error: String(error) })
       return false
     }
-    const outcome = await this.writeRunHistory({
+    const outcome = await this.history.write({
       runId: ctx.runId,
       mode: 'safetyNet',
       audioChunks: ctx.audioChunks,
@@ -1259,16 +1135,6 @@ export class RecorderOrchestrator {
       trigger,
     })
     return Boolean(outcome.audioFilePath)
-  }
-
-  private async discardCanceledHistory(artifact: { recordId: string; audioFilePath?: string }) {
-    try {
-      if (artifact.audioFilePath) await bridge.deleteAudioFile(artifact.audioFilePath)
-    } catch { /* A failed cleanup must not block the state reset */ }
-    try {
-      await deleteHistory(artifact.recordId)
-      void bridge.emit('history-updated')
-    } catch { /* The record may not have been written yet; writeRunHistory cleans up again once its write completes */ }
   }
 
   private async cancelRecording(
@@ -1342,15 +1208,15 @@ export class RecorderOrchestrator {
     }
 
     const canceledRunId = this.activeRunId
-    const historyArtifact = this.pendingHistoryArtifact
+    const historyArtifact = this.history.takePending(canceledRunId)
     this.clearProcessingTimeout()
     this.timedOutProcessingContext = null
     this.processingCancelable = false
     this.provider.cancel()
     this.recordedChunks = []
     this.finishRun(canceledRunId)
-    if (historyArtifact?.runId === canceledRunId) {
-      void this.discardCanceledHistory(historyArtifact)
+    if (historyArtifact) {
+      void this.history.discard(historyArtifact)
     }
 
     // token 与当前 run 在同一同步检查内通过后才允许提示“已取消”；旧队列动作不会影响新代次。
@@ -1414,7 +1280,7 @@ export class RecorderOrchestrator {
             || result.asrEngine === CUSTOM_ASR_PROVIDER
           )
         void (async () => {
-          await this.writeRunHistory({
+          await this.history.write({
             runId,
             mode: 'revocable',
             audioChunks,
@@ -2885,7 +2751,7 @@ export class RecorderOrchestrator {
       contextApplied: result.contextApplied,
     })
 
-    const historyOutcome = await this.writeRunHistory({
+    const historyOutcome = await this.history.write({
       runId,
       mode: 'revocable',
       audioChunks: context.audioChunks,
@@ -2925,7 +2791,7 @@ export class RecorderOrchestrator {
 
     if (!this.isRunCurrent(runId)) {
       if (historyOutcome.status === 'written') {
-        await this.discardCanceledHistory({ recordId: historyOutcome.recordId, audioFilePath: historyOutcome.audioFilePath })
+        await this.history.discard({ recordId: historyOutcome.recordId, audioFilePath: historyOutcome.audioFilePath })
       }
       return
     }
