@@ -4016,3 +4016,259 @@ describe('provider callback guards and outcomes', () => {
     }
   })
 })
+
+describe('recording accumulator', () => {
+  function zerosFrame() {
+    return new Int16Array(4_000)
+  }
+
+  function positiveFrame() {
+    return new Int16Array(4_000).fill(1_000)
+  }
+
+  function alternatingPeakFrame() {
+    const frame = new Int16Array(4_000)
+    for (let index = 0; index < frame.length; index += 2) frame[index] = -16_384
+    return frame
+  }
+
+  function captureAt(index: number) {
+    const call = harness.startCapture.mock.calls[index]
+    if (!call) throw new Error(`Expected capture call ${index}`)
+    return {
+      onData: call[1] as (buffer: ArrayBuffer) => void,
+      onFrame: call[3] as (frame: Int16Array) => void,
+    }
+  }
+
+  async function startRecorderWithHistory() {
+    configureRealPromptFixture()
+    harness.settings.set('historyEnabled', true)
+    harness.settings.set('audioRetentionEnabled', true)
+    const storage = installHistoryStorage()
+    // The fake clock starts at 0, and elapsedSecFromPerf treats a zero start as "not
+    // started", which would make the hold time 0.
+    await vi.advanceTimersByTimeAsync(2_000)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    return { recorder, storage }
+  }
+
+  async function finishFirstRecording(recorder: RecorderOrchestrator) {
+    await recorder.testSeam().stopRecording()
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 0.5 })
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    await settleHistoryWrites()
+  }
+
+  it('records real PCM statistics, history duration, and copied audio for an empty ASR result', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const recording = await startRealRecording(recorder)
+    const stop = vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const { onData, onFrame } = captureAt(0)
+    const audioBytes = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])
+    const audio = audioBytes.buffer as ArrayBuffer
+
+    onData(audio)
+    audioBytes.fill(0)
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await recorder.testSeam().stopRecording()
+
+    expect(stop).toHaveBeenCalledWith(expect.objectContaining({
+      pttHoldMs: 1_500,
+      audioStats: {
+        avgRms: 0.128,
+        peakRms: 0.3536,
+        peakAmplitude: 0.5,
+        silenceRatio: 0.333,
+        totalFrames: 3,
+      },
+    }))
+
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 0.5 })
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({
+      durationSec: 1.5,
+      audioDurationSec: 0.75,
+      isEmpty: true,
+    })
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[0]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(1)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('saves every audio chunk of a recording in arrival order', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const recording = await startRealRecording(recorder)
+    vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const { onData, onFrame } = captureAt(0)
+    const firstBytes = Uint8Array.from([1, 2, 3])
+    const secondBytes = Uint8Array.from([4, 5])
+
+    onData(firstBytes.buffer as ArrayBuffer)
+    onData(secondBytes.buffer as ArrayBuffer)
+    firstBytes.fill(0)
+    secondBytes.fill(0)
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await recorder.testSeam().stopRecording()
+
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 0.5 })
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[0]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(2)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([1, 2, 3])
+    expect(Array.from(new Uint8Array(savedChunks[1]!))).toEqual([4, 5])
+  })
+
+  it('reports only the second recording frame statistics after an earlier run', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const first = await startRealRecording(recorder)
+    const stop = vi.spyOn(first.provider, 'stop').mockReturnValue(true)
+    const firstCapture = captureAt(0)
+    firstCapture.onFrame(zerosFrame())
+    firstCapture.onFrame(positiveFrame())
+    firstCapture.onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await finishFirstRecording(recorder)
+    stop.mockClear()
+
+    await startRealRecording(recorder)
+    const seam = recorder.testSeam()
+    firstCapture.onData(Uint8Array.from([7, 7]).buffer as ArrayBuffer)
+    firstCapture.onFrame(new Int16Array(4_000).fill(30_000))
+    expect(seam.audioSentSamples).toBe(0)
+    expect(seam.recordedChunks).toEqual([])
+    const secondCapture = captureAt(1)
+    secondCapture.onFrame(new Int16Array(6_000).fill(2_000))
+    secondCapture.onFrame(new Int16Array(6_000).fill(-4_000))
+    await recorder.testSeam().stopRecording()
+
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(seam.audioSentSamples).toBe(12_000)
+    expect(stop).toHaveBeenCalledWith(expect.objectContaining({
+      audioStats: {
+        avgRms: 0.0916,
+        peakRms: 0.1221,
+        peakAmplitude: 0.1221,
+        silenceRatio: 0,
+        totalFrames: 2,
+      },
+    }))
+  })
+
+  it('writes only the second recording audio when a provider error arrives before stop', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const first = await startRealRecording(recorder)
+    const stop = vi.spyOn(first.provider, 'stop').mockReturnValue(true)
+    const firstCapture = captureAt(0)
+    firstCapture.onData(Uint8Array.from([1, 1, 1, 1]).buffer as ArrayBuffer)
+    firstCapture.onFrame(zerosFrame())
+    firstCapture.onFrame(positiveFrame())
+    firstCapture.onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await finishFirstRecording(recorder)
+    stop.mockClear()
+
+    await startRealRecording(recorder)
+    const secondCapture = captureAt(1)
+    secondCapture.onData(Uint8Array.from([9, 8, 7, 6]).buffer as ArrayBuffer)
+    secondCapture.onFrame(new Int16Array(6_000).fill(2_000))
+    secondCapture.onFrame(new Int16Array(6_000).fill(-4_000))
+    callbacksFor(recorder).onError?.('HTTP 500 provider failure')
+
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(2))
+    await settleHistoryWrites()
+
+    expect(harness.addHistory.mock.calls[1]?.[0]).toMatchObject({
+      durationSec: 0.75,
+      audioDurationSec: 0.75,
+      isEmpty: true,
+    })
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(2)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[1]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(1)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([9, 8, 7, 6])
+  })
+
+  it('uses recorded audio duration when the microphone source hint expires during processing', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    const { onFrame } = captureAt(0)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.micSourceLabel === 'Microphone'
+    ))).toBe(true)
+
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await recorder.testSeam().stopRecording()
+    expect(recorder.getState()).toBe('processing')
+
+    harness.invoke.mockClear()
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.micSourceLabel === ''
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.state === 'thinking' && payload.elapsedSec === 0.75 && payload.micSourceLabel === ''
+    ))).toBe(true)
+  })
+
+  it('keeps the stop snapshot through a real timeout and late final', async () => {
+    harness.settings.set('suppressLateFinalInsertion', true)
+    const { recorder } = await startRecorderWithHistory()
+    const recording = await startRealRecording(recorder)
+    const stop = vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const { onData, onFrame } = captureAt(0)
+    onData(Uint8Array.from([5, 6, 7, 8]).buffer as ArrayBuffer)
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await recorder.testSeam().stopRecording()
+    expect(recorder.getState()).toBe('processing')
+
+    await vi.advanceTimersByTimeAsync(30_500)
+
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().timedOutProcessingContext).toMatchObject({
+      runId: recording.runId,
+      audioDurationSec: 0.75,
+      wallTimeSec: 1.5,
+    })
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+    await settleHistoryWrites()
+
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({
+      asrText: 'recognized words',
+      llmText: 'recognized words',
+      durationSec: 1.5,
+      audioDurationSec: 0.75,
+    })
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[0]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(1)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([5, 6, 7, 8])
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(0)
+  })
+})
