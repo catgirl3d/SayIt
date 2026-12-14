@@ -55,7 +55,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
-- Testing an Ollama or OpenAI-compatible AI connection no longer reports success or an empty answer when the server replies with something that is not valid JSON, such as a proxy's web page. The test now fails instead.
+- Testing an Ollama or OpenAI-compatible AI connection no longer reports success or an empty answer when the server replies with something that is not valid JSON, such as a proxy's web page. The test now fails instead. An Ollama test whose model returns no visible answer, or only its reasoning, now warns that the answer is empty instead of reporting success, as the OpenAI-compatible test already does.
 
 #### Speech Recognition and Models
 - When local recognition fails, dictation, computer subtitles and the recognition test in Settings now say that local recognition failed instead of "Connection failed.", and suggest changing the local model or hardware acceleration. History shows the same reason for a failed local dictation.
@@ -77,6 +77,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - A Deepgram dictation that times out before any text arrives now shows a timeout error instead of reporting that no speech was detected.
 - When Qwen-Omni recognition loses its connection before it finishes its answer, SayIt now reports the error instead of keeping the text recognized so far as if the whole recording had been recognized.
 - The Qwen 3.5 Omni Plus and Omni Flash service cards now show the same model ID that recognition sends, matching what History records.
+- The connection tests for Gemini transcription and OpenAI-compatible speech recognition now give up after 15 seconds, like the other providers, instead of waiting up to two minutes for a server that does not answer.
 
 #### Security
 - MiMo speech recognition, Doubao batch speech recognition, and MiMo AI requests now ignore HTTP redirects, so a provider API key and the audio or text being sent cannot be forwarded to another server. Other AI providers still follow redirects from their configured addresses.

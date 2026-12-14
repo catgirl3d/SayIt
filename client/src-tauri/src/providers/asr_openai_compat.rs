@@ -285,6 +285,13 @@ async fn transcribe_with_settings(
     }
     let request_timeout = request_timeout.unwrap_or(TIMEOUT);
     let request = build_request(config, &settings, wav, hotwords, request_timeout)?;
+    send_transcription(request, &settings).await
+}
+
+async fn send_transcription(
+    request: reqwest::Request,
+    settings: &Settings,
+) -> Result<AsrResult, String> {
     let client = super::http_client::shared_no_redirect().map_err(|_| {
         diag::fail_code(
             SCOPE,
@@ -356,6 +363,14 @@ pub async fn transcribe(
     .await
 }
 
+fn probe_request(
+    config: &AsrProviderConfig,
+    settings: &Settings,
+) -> Result<reqwest::Request, String> {
+    let wav = super::wav::pcm_to_wav(&super::connection::silence_pcm(), 16000);
+    build_request(config, settings, wav, &[], super::connection::TEST_TIMEOUT)
+}
+
 pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     let settings = match resolve_settings(config) {
         Ok(settings) => settings,
@@ -368,12 +383,12 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
             };
         }
     };
-    let audio_b64 = base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        super::connection::silence_pcm(),
-    );
     let start = Instant::now();
-    match transcribe_with_settings(&audio_b64, 16000, config, &[], settings, None).await {
+    let result = match probe_request(config, &settings) {
+        Ok(request) => send_transcription(request, &settings).await,
+        Err(message) => Err(message),
+    };
+    match result {
         Ok(result) => TestResult {
             ok: true,
             message: format!(
@@ -740,6 +755,21 @@ mod tests {
                     .filter(|window| *window == b"POST")
                     .count(),
                 1
+            );
+        }
+    }
+
+    #[test]
+    fn compat_connection_probe_uses_the_settings_test_timeout() {
+        for protocol in ["transcriptions", "chat"] {
+            let config = config("http://127.0.0.1:9/v1", "probe-model", protocol, "");
+            let settings = resolve_settings(&config).unwrap();
+            let request = probe_request(&config, &settings).unwrap();
+
+            assert_eq!(
+                request.timeout(),
+                Some(&super::super::connection::TEST_TIMEOUT),
+                "protocol={protocol}"
             );
         }
     }
