@@ -154,10 +154,7 @@ export default function AsrTestSection({ workMode, speechLanguage }: { workMode:
               } else if (msg.type === 'error') {
                 clearTimeout(timeout)
                 const message = msg.message || t('asrTest.serverError')
-                // The server reports a provider timeout with its own `timeout` code.
-                reject(msg.code === 'timeout'
-                  ? new ServerRequestError('timeout', message)
-                  : new Error(tagServerError(msg.code, message)))
+                reject(new Error(tagServerError(msg.code, message)))
                 sock.close()
               }
             } catch { /* Ignore malformed WebSocket messages and keep waiting. */ }

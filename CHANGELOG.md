@@ -70,6 +70,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - The Doubao flash connection test no longer reports a successful connection when Volcengine rejects the request, for example because the account has not enabled the resource; it now fails with the same explanation as recognition. When Volcengine classifies a recording as silent audio, dictation now shows "No speech detected" and file transcription skips that part instead of failing with an error.
 - After the connection to Deepgram Nova breaks, for example when the network drops, live Deepgram Nova subtitles stop without a cleanup error and can be started again, instead of failing to start until SayIt is restarted. Dictation with Deepgram streams again too, instead of falling back to uploading the whole recording.
 - A Deepgram dictation that times out before any text arrives now shows a timeout error instead of reporting that no speech was detected.
+- When Qwen-Omni recognition loses its connection before it finishes its answer, SayIt now reports the error instead of keeping the text recognized so far as if the whole recording had been recognized.
 
 #### Security
 - MiMo speech recognition, Doubao batch speech recognition, and MiMo AI requests now ignore HTTP redirects, so a provider API key and the audio or text being sent cannot be forwarded to another server. Other AI providers still follow redirects from their configured addresses.
