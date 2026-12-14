@@ -57,11 +57,20 @@ import {
   isModifierPTTSetting as _isModifierPTTSetting,
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
-  judgeOsMicMute,
   createHistoryRecordId,
   resolveAiCleanupFailure,
   type MicLevel,
 } from './helpers'
+import {
+  advanceVolume,
+  applySystemMuteReport,
+  createVolumeState,
+  dropSystemMuteClue,
+  resetVolumeMute,
+  resetVolumeTracking,
+  type VolumeEffect,
+  type VolumeState,
+} from './volumeMonitor'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
@@ -315,34 +324,8 @@ export class RecorderOrchestrator {
   private micMutedAutoCancelId: ReturnType<typeof setTimeout> | null = null
   /** 静音探测代次：实际打开设备的复核必须覆盖较早发起的预检查结果。 */
   private micMuteProbeSequence = 0
-  /** 连续「非正常音量」（静音或偏低）的采样数 */
-  private consecutiveSilentSamples = 0
-  /** 当前连续非正常音量的采样数，仅用于判断正常说话候选之间的间隔。 */
-  private consecutiveNonVoicedSamples = 0
-  /** 当前这段安静里是否出现过任何非零采样。
-   * 只要为真，就只能提示「请靠近麦克风」，不能提示「未检测到声音」。 */
-  private quietRunSawSignal = false
-  /** 连续正常音量的采样数——用于「持续说话一段时间才清除警告」的迟滞判断，避免瞬时小声音把警告瞬间清掉造成闪烁 */
-  private consecutiveVoicedSamples = 0
-  /** 悬浮窗当前正在显示的音量类警告 */
-  private currentVolumeWarning: 'none' | 'muted' | 'low' = 'none'
-  /** 本次录音是否已经听到过一次正常音量的说话。一旦听到过，说明麦克风正常，
-   *  后续安静只是正常停顿思考——只给温和「请靠近麦克风」，绝不再报「未检测到声音」造成惊吓。 */
-  private hasDetectedVoiceThisSession = false
-  private lastLowVolumeWarnAt = 0
-  /** 麦克风被静音已被「系统标志 + 音频信号」双重证实。为真时悬浮窗显示红色高警，
-   *  并抑制基于信号的琥珀提醒，直到检测到真实说话（用户中途取消了静音）。 */
-  private osMicMuted = false
-  /** 系统报了「端点被静音」，但还没被音频信号证实。
-   *
-   *  为什么不能直接相信系统：IAudioEndpointVolume::GetMute 反映的是端点上的静音**设置**，
-   *  不等于采集流真被切断。实测 Plantronics Blackwire 5220 USB 耳麦（软/硬静音会与 Windows
-   *  端点标志同步）会停在 GetMute=true，而 getUserMedia 照常收到正常音量的音频 —— 于是每次
-   *  按热键都先弹一次红色高警「麦克风已被静音」，说话 0.5s 后又自己消失。
-   *  所以这个标志只当线索：必须等 PCM 证实真的全 0 才升级成 osMicMuted。 */
-  private pendingOsMicMuted = false
-  /** pending 期间累计的全 0 采样数，达到 OS_MIC_MUTE_CONFIRM_SAMPLES 才确认。 */
-  private pendingOsMicMutedSamples = 0
+  /** Volume warning state machine and the system-mute clue; see volumeMonitor.ts. */
+  private volume: VolumeState = createVolumeState()
 
   /** Audio stats tracking */
   private audioStatsRmsSum = 0
@@ -401,8 +384,8 @@ export class RecorderOrchestrator {
       set timedOutProcessingContext(value) { recorder.timedOutProcessingContext = value },
       get activeFallbackToken() { return recorder.activeFallbackToken },
       set activeFallbackToken(value) { recorder.activeFallbackToken = value },
-      get osMicMuted() { return recorder.osMicMuted },
-      set osMicMuted(value) { recorder.osMicMuted = value },
+      get osMicMuted() { return recorder.volume.systemMuteConfirmed },
+      set osMicMuted(value) { recorder.volume = { ...recorder.volume, systemMuteConfirmed: value } },
       get recordStartPerf() { return recorder.recordStartPerf },
       set recordStartPerf(value) { recorder.recordStartPerf = value },
       get startRecordingLock() { return recorder.startRecordingLock },
@@ -988,10 +971,11 @@ export class RecorderOrchestrator {
     this.clearMicMutedAutoCancelTimer()
     const closeWhenReady = () => {
       this.micMutedAutoCancelId = null
-      if (!this.isRunCurrent(runId) || !this.osMicMuted) return
+      if (!this.isRunCurrent(runId) || !this.volume.systemMuteConfirmed) return
       if (this.state === 'idle' && this.startRecordingLock) {
-        // 防御：这个计时器现在只在收到音频帧后才排，理论上必定已在 recording。
-        // 万一将来又从「采集就绪前」的路径调用，也不要在这里直接放弃。
+        // Defensive: this timer is scheduled only after an audio frame arrives, so the recorder
+        // should already be recording. If a future path schedules it before capture is ready,
+        // retry instead of giving up here.
         this.micMutedAutoCancelId = setTimeout(closeWhenReady, 100)
         return
       }
@@ -1079,16 +1063,7 @@ export class RecorderOrchestrator {
     this.currentActiveAppContext = null
     this.currentPromptResolution = null
     this.cachedProbeResult = null
-    this.consecutiveSilentSamples = 0
-    this.consecutiveNonVoicedSamples = 0
-    this.quietRunSawSignal = false
-    this.consecutiveVoicedSamples = 0
-    this.currentVolumeWarning = 'none'
-    this.hasDetectedVoiceThisSession = false
-    this.lastLowVolumeWarnAt = 0
-    this.osMicMuted = false
-    this.pendingOsMicMuted = false
-    this.pendingOsMicMutedSamples = 0
+    this.volume = createVolumeState()
     clearCapturedInsertionTarget()
     this.recordStartPerf = 0
     if (!options?.preserveLateFinalContext) {
@@ -1945,15 +1920,15 @@ export class RecorderOrchestrator {
     this.activeCapture = null
     this.timedOutProcessingContext = null
     this.clearMicMutedAutoCancelTimer()
-    this.osMicMuted = false
-    this.pendingOsMicMuted = false
-    this.pendingOsMicMutedSamples = 0
+    this.volume = resetVolumeMute(this.volume)
 
-    // 先给用户即时视觉反馈；overlay 不聚焦，因此后续原生上下文捕获仍指向原目标窗口。
-    // 首次 WebView 已在启动空闲期预热，正常情况下这里只剩一次轻量 show + emit。
+    // Give the user immediate visual feedback; the overlay does not take focus, so the later
+    // native context capture still targets the original window.
+    // The first WebView was prewarmed during idle, so normally only a light show + emit remains.
     this.overlayService.showWaiting()
-    // 不等待上下文捕获、Provider 建连或 AudioWorklet 初始化：提前拿到系统静音标志，
-    // 好让第一帧 PCM 一到就能立刻裁决（标志本身不足以判定，见 pendingOsMicMuted）。
+    // Do not wait for context capture, provider connection, or AudioWorklet initialization:
+    // read the system mute flag early so the first PCM frame can arbitrate it immediately
+    // (the flag alone is not enough; see systemMutePending in volumeMonitor.ts).
     void this.checkConfiguredMicMuted(runId)
 
     const targetCapture = captureActiveInsertionTarget(undefined, {
@@ -2065,13 +2040,7 @@ export class RecorderOrchestrator {
     this.audioStatsPeakAmplitude = 0
     this.audioStatsSilentFrames = 0
     this.audioStatsTotalFrames = 0
-    this.consecutiveSilentSamples = 0
-    this.consecutiveNonVoicedSamples = 0
-    this.quietRunSawSignal = false
-    this.consecutiveVoicedSamples = 0
-    this.currentVolumeWarning = 'none'
-    this.hasDetectedVoiceThisSession = false
-    this.lastLowVolumeWarnAt = 0
+    this.volume = resetVolumeTracking(this.volume)
     resetWaveformBarState(this.overlayWaveState, this.overlayService.getBarCount(), 3)
 
     // Hands-free mode: arm a 5-minute auto-stop timer
@@ -2284,8 +2253,7 @@ export class RecorderOrchestrator {
       }
       // The early mute result describes the original Windows default, not its replacement.
       if (avoidedVirtual) {
-        this.pendingOsMicMuted = false
-        this.pendingOsMicMutedSamples = 0
+        this.volume = dropSystemMuteClue(this.volume)
       }
       const probeSequence = ++this.micMuteProbeSequence
       if (activeMic.label || !avoidedVirtual) {
@@ -2341,128 +2309,58 @@ export class RecorderOrchestrator {
     }
   }
 
-  /**
-   * 录音时的音量提醒状态机（两档）：
-   *  - muted（PCM 全 0）：麦克风没有任何输入 → 「未检测到声音」
-   *  - low （有声音但 RMS 偏低）：距离远 / 说太小声 → 「请靠近麦克风」
-   *  - voiced（正常）：连续约 0.5s 即认定恢复，清除提醒
-   *
-   * 关键准确性约束：「未检测到声音」只在「从录音开始就没听到过正常说话，且这整段安静里
-   * 每个采样都为 0」时才报；任何非零输入都只能算声音小。这样也避免把说话后的正常停顿
-   * 思考误判成设备故障（那种情况只温和提示「请靠近麦克风」）。
-   * 计时/迟滞沿用原逻辑：没听到过说话时更早提醒（2s），
-   * 听到过后放宽（5s）；同档每 5s 重弹；连续正常音量 0.5s 才清警告，避免瞬时小声闪烁。
-   */
+  /** Feed one PCM frame into the volume monitor and apply its overlay/log effects. */
   private updateVolumeWarning(level: MicLevel, sampleCount: number) {
-    const REWARN_MS = 5000
-    const CLEAR_VOICED = 8000 // ~0.5s @16kHz 累计正常音量才清除
-    const VOICED_GAP_TOLERANCE = 4800 // ~300ms：容忍说话中字与字之间的短暂停顿，不清零已累计的清除进度
-    const firstWarn = this.hasDetectedVoiceThisSession ? 80000 : 32000 // 5s / 2s @16kHz
+    const { state, effects } = advanceVolume(this.volume, {
+      level,
+      sampleCount,
+      now: Date.now(),
+      virtualMic: this.activeCapture?.isVirtual === true,
+    })
+    this.volume = state
+    for (const effect of effects) this.applyVolumeEffect(effect)
+  }
 
-    // 系统报了端点静音，但那只是设置标志，不代表采集流真被切断（见 pendingOsMicMuted）。
-    // 用真实 PCM 裁决：全 0 累计到阈值才升级成红色高警；一旦出现任何非零采样，
-    // 就说明这块设备的 mute 标志不作数，本次录音永久丢弃这条线索。
-    if (this.pendingOsMicMuted) {
-      const decision = judgeOsMicMute(this.pendingOsMicMutedSamples, level, sampleCount)
-      if (decision.verdict === 'confirmed') {
-        this.pendingOsMicMuted = false
-        this.pendingOsMicMutedSamples = 0
-        this.osMicMuted = true
+  private applyVolumeEffect(effect: VolumeEffect) {
+    switch (effect.type) {
+      case 'os-mic-mute-confirmed':
         addRuntimeEvent('warn', 'recorder', 'Microphone is muted by the operating system (confirmed: audio is all-zero)')
         this.overlayService.showMicMutedAlert()
         this.scheduleMicMutedAutoCancel(this.activeRunId)
-      } else if (decision.verdict === 'dismissed') {
-        this.pendingOsMicMuted = false
-        this.pendingOsMicMutedSamples = 0
+        break
+      case 'os-mic-mute-dismissed':
         addRuntimeEvent('info', 'recorder', 'System reported the microphone as muted but audio is flowing; ignoring the flag')
-      } else {
-        this.pendingOsMicMutedSamples = decision.silentSamples
-      }
-    }
-
-    // Preserve the confirmed OS mute alert over lower-priority warnings until normal
-    // input returns (for example, the user unmutes the microphone during recording).
-    if (this.osMicMuted) {
-      if (level === 'voiced') {
-        this.consecutiveVoicedSamples += sampleCount
-        this.consecutiveNonVoicedSamples = 0
-        if (this.consecutiveVoicedSamples < CLEAR_VOICED) return
-      } else {
-        this.consecutiveNonVoicedSamples += sampleCount
-        if (this.consecutiveNonVoicedSamples >= VOICED_GAP_TOLERANCE) this.consecutiveVoicedSamples = 0
-        return
-      }
-      this.osMicMuted = false
-      this.clearMicMutedAutoCancelTimer()
-      this.overlayService.clearWarning()
-      this.currentVolumeWarning = 'none'
-      this.consecutiveVoicedSamples = 0
-      this.consecutiveSilentSamples = 0
-      this.consecutiveNonVoicedSamples = 0
-      this.quietRunSawSignal = false
-      this.markVoiceDetected()
-      return
-    }
-
-    if (level === 'voiced') {
-      // A shorter burst of normal PCM rules out an all-zero input but does not confirm recovery.
-      this.quietRunSawSignal = true
-      this.consecutiveVoicedSamples += sampleCount
-      this.consecutiveNonVoicedSamples = 0
-      if (this.consecutiveVoicedSamples >= CLEAR_VOICED) {
-        this.markVoiceDetected()
-        this.consecutiveSilentSamples = 0
-        this.quietRunSawSignal = false
-        if (this.currentVolumeWarning !== 'none') {
-          this.overlayService.clearWarning()
-          this.currentVolumeWarning = 'none'
+        break
+      case 'confirmed-mute-cleared':
+        this.clearMicMutedAutoCancelTimer()
+        this.overlayService.clearWarning()
+        break
+      case 'warning-cleared':
+        this.overlayService.clearWarning()
+        break
+      case 'no-signal-warning':
+        addRuntimeEvent('warn', 'recorder', 'No microphone signal detected; device may be wrong or unavailable')
+        this.overlayService.showNoSignalWarning({ virtualMic: effect.virtualMic })
+        break
+      case 'low-volume-warning':
+        addRuntimeEvent('warn', 'recorder', 'Microphone volume is low')
+        this.overlayService.showLowVolumeWarning()
+        break
+      case 'voice-detected':
+        if (this.activeCapture?.isVirtual === false) {
+          void rememberWorkingMic(this.activeCapture.label)
         }
-      }
-      return
-    }
-
-    // 非正常音量（muted / low）：累计安静时长；任何非零输入都永久标记本段并非「无声音」。
-    this.consecutiveSilentSamples += sampleCount
-    this.consecutiveNonVoicedSamples += sampleCount
-    if (level === 'low') this.quietRunSawSignal = true
-    // 说话时字与字之间的短暂停顿（<~300ms）不清零已累计的正常音量，否则一句话里的自然
-    // 停顿会反复把"清除进度"打回 0，导致明明在正常说话也凑不满连续 0.5s、警告始终清不掉。
-    // 只有持续安静超过这个小间隙，才认为不是说话停顿、归零重新计。
-    if (this.consecutiveNonVoicedSamples >= VOICED_GAP_TOLERANCE) this.consecutiveVoicedSamples = 0
-
-    if (this.consecutiveSilentSamples < firstWarn) return
-
-    // 只有从未正常说过话且整段所有采样均为 0，才允许提示「未检测到声音」。
-    const kind: 'muted' | 'low' =
-      !this.hasDetectedVoiceThisSession && !this.quietRunSawSignal ? 'muted' : 'low'
-
-    const now = Date.now()
-    // 切换到不同档位立即刷新文案；同档位按节流重弹，避免频繁催促
-    if (kind === this.currentVolumeWarning && now - this.lastLowVolumeWarnAt < REWARN_MS) return
-    this.lastLowVolumeWarnAt = now
-    this.currentVolumeWarning = kind
-    if (kind === 'muted') {
-      addRuntimeEvent('warn', 'recorder', 'No microphone signal detected; device may be wrong or unavailable')
-      this.overlayService.showNoSignalWarning({ virtualMic: this.activeCapture?.isVirtual === true })
-    } else {
-      addRuntimeEvent('warn', 'recorder', 'Microphone volume is low')
-      this.overlayService.showLowVolumeWarning()
-    }
-  }
-
-  private markVoiceDetected() {
-    if (this.hasDetectedVoiceThisSession) return
-    this.hasDetectedVoiceThisSession = true
-    if (this.activeCapture?.isVirtual === false) {
-      void rememberWorkingMic(this.activeCapture.label)
+        break
     }
   }
 
   /**
-   * 录音开始时查询系统麦克风的静音标志，作为「麦克风已被静音」红色高警的**线索**记录下来；
-   * 真正弹警告要等音频帧证实 PCM 全 0（见 pendingOsMicMuted）——系统标志会骗人。
-   * 仅在能可靠定位设备时才采信（系统默认设备，或按名字唯一匹配到选中设备），
-   * 否则（如选了特定设备但拿不到名字/同名多个）返回不判定，交给基于信号的琥珀提醒兜底。
+   * Query the system microphone mute flag at recording start and keep it as a **clue** for the
+   * red "microphone is muted" high alert; the alert itself waits until audio frames confirm
+   * all-zero PCM (see systemMutePending in volumeMonitor.ts) because the system flag can lie.
+   * The clue is trusted only when the device can be located reliably (the system default, or a
+   * unique name match for the selected device); otherwise (a specific device without a name, or
+   * several same-named devices) the result is ignored and the signal-based amber hint takes over.
    */
   private async checkMicMuted(
     activeDeviceLabel: string | null,
@@ -2470,34 +2368,30 @@ export class RecorderOrchestrator {
     probeSequence: number,
   ) {
     try {
-      // 查询本次 getUserMedia 实际打开的端点，而不是根据设置值或 deviceId 猜测。
-      // 设备名无法唯一匹配时 Rust 返回 matched=false，继续交给信号检测兜底。
+      // Query the endpoint that this getUserMedia call actually opened instead of guessing from
+      // the setting value or deviceId. When the name cannot be matched uniquely, Rust returns
+      // matched=false and the signal-based detection remains the fallback.
       const res = await invoke<{ matched: boolean; muted: boolean }>('get_mic_mute_state', {
         deviceLabel: activeDeviceLabel,
       })
-      // 后发的实际设备复核优先；旧探测、旧录音或已恢复正常说话时都不能再弹。
+      // The later actual-device re-check wins; stale probes, stale runs, and runs where speech
+      // was already heard must not raise the alert.
       if (probeSequence !== this.micMuteProbeSequence || !this.isRunCurrent(runId)) return
       if (this.state !== 'recording' && !(this.state === 'idle' && this.startRecordingLock)) return
-      if (this.hasDetectedVoiceThisSession || !res.matched) return
+      if (this.volume.hasDetectedVoice || !res.matched) return
 
-      if (res.muted) {
-        // 只记线索、不弹 UI：等音频帧证实真的全 0（原因见 pendingOsMicMuted 注释）。
-        // 已确认、或已在等待证实时都不要重置累计进度（预检查与实际设备复核都会走到这里）。
-        if (this.osMicMuted || this.pendingOsMicMuted) return
-        this.pendingOsMicMuted = true
-        this.pendingOsMicMutedSamples = 0
+      // For a muted report, record the clue only, no UI: wait for audio frames to confirm
+      // all-zero PCM (see volumeMonitor.ts). A pending or confirmed clue is never re-armed,
+      // because both the pre-check and the actual-device re-check reach this point.
+      const report = applySystemMuteReport(this.volume, res.muted)
+      this.volume = report.state
+      if (report.armed) {
         addRuntimeEvent('info', 'recorder', 'System reports the microphone endpoint is muted; waiting for audio to confirm')
-      } else {
-        // 实际打开的端点与预检查不一致，或用户在初始化期间取消了静音。
-        this.pendingOsMicMuted = false
-        this.pendingOsMicMutedSamples = 0
-        if (this.osMicMuted) {
-          this.osMicMuted = false
-          this.clearMicMutedAutoCancelTimer()
-          this.overlayService.clearWarning()
-        }
       }
-    } catch { /* 查询失败不影响录音，交给信号检测兜底 */ }
+      // A "not muted" report means the actually opened endpoint differs from the pre-check, or the
+      // user unmuted during setup: it drops the clue and clears a confirmed mute with its auto-close timer.
+      for (const effect of report.effects) this.applyVolumeEffect(effect)
+    } catch { /* A failed query must not affect recording; signal-based detection is the fallback. */ }
   }
 
   private async stopRecording() {
