@@ -18,7 +18,7 @@ import {
 } from '../store'
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
-import { PCM_BYTES_PER_SAMPLE, PCM_SAMPLE_RATE } from '../pcmFormat'
+import { PCM_BYTES_PER_SAMPLE } from '../pcmFormat'
 import { invoke } from '@tauri-apps/api/core'
 import { createWaveformBarState, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
 import { elapsedSecFromPerf, pickVoiceDurationSec } from '../timeModel'
@@ -63,6 +63,7 @@ import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
 import { openRunCapture, type OpenedRunCapture, type RunCaptureOpening } from './runCapture'
+import { RecordingAccumulator } from './recordingAccumulator'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
@@ -182,11 +183,7 @@ export class RecorderOrchestrator {
   private runSequence = 0
   private activeRunId = 0
   private run: RunContext = createRunContext()
-
-  private audioSentSamples = 0
-  /** Wall time captured at stopRecording — used for history durationSec so it
-   *  matches what the user saw on the overlay (not inflated by backend latency). */
-  private wallTimeAtStopSec = 0
+  private readonly recording = new RecordingAccumulator()
   /** A late final is finishing history/insertion; during this time a new recording must not reuse the Provider. */
   private finalizingLateRunId = 0
   /** Token of the active dismissible card; rejects dismissal events queued for a replaced card. */
@@ -215,7 +212,6 @@ export class RecorderOrchestrator {
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
   private readonly pasteService = new PasteService()
   private get provider(): TranscriptionProvider { return getProvider() }
-  private recordedChunks: ArrayBuffer[] = []
   /** 5-minute auto-stop timer for hands-free mode */
   private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
   /** 系统确认麦克风静音后的自动取消计时器，避免悬浮窗无限停留。 */
@@ -224,14 +220,6 @@ export class RecorderOrchestrator {
   private micMuteProbeSequence = 0
   /** Volume warning state machine and the system-mute clue; see volumeMonitor.ts. */
   private volume: VolumeState = createVolumeState()
-
-  /** Audio stats tracking */
-  private audioStatsRmsSum = 0
-  private audioStatsPeakRms = 0
-  private audioStatsPeakAmplitude = 0
-  private audioStatsSilentFrames = 0
-  private audioStatsTotalFrames = 0
-  private static readonly SILENCE_RMS_THRESHOLD = 0.01
 
   setStateListener(cb: (s: RecorderState) => void) {
     this.onStateChange = cb
@@ -256,12 +244,12 @@ export class RecorderOrchestrator {
       set activeRunId(value) { recorder.activeRunId = value },
       get activeRunAiConfig() { return recorder.run.aiConfig },
       set activeRunAiConfig(value) { recorder.run.aiConfig = value },
-      get audioSentSamples() { return recorder.audioSentSamples },
-      set audioSentSamples(value) { recorder.audioSentSamples = value },
-      get wallTimeAtStopSec() { return recorder.wallTimeAtStopSec },
-      set wallTimeAtStopSec(value) { recorder.wallTimeAtStopSec = value },
-      get recordedChunks() { return recorder.recordedChunks },
-      set recordedChunks(value) { recorder.recordedChunks = value },
+      get audioSentSamples() { return recorder.recording.sentSamples },
+      set audioSentSamples(value) { recorder.recording.sentSamples = value },
+      get wallTimeAtStopSec() { return recorder.recording.wallTimeAtStopSec },
+      set wallTimeAtStopSec(value) { recorder.recording.wallTimeAtStopSec = value },
+      get recordedChunks() { return recorder.recording.chunks },
+      set recordedChunks(value) { recorder.recording.chunks = value },
       get finalHandledInCurrentRun() { return recorder.run.completion === 'settled' },
       set finalHandledInCurrentRun(value) { recorder.run.completion = value ? 'settled' : 'open' },
       get processingTimeoutId() { return recorder.processingTimeoutId },
@@ -783,11 +771,7 @@ export class RecorderOrchestrator {
     if (this.state === 'recording' && this.run.startPerf > 0) {
       return elapsedSecFromPerf(this.run.startPerf)
     }
-    return this.getAudioDurationSec()
-  }
-
-  private getAudioDurationSec() {
-    return this.audioSentSamples > 0 ? this.audioSentSamples / PCM_SAMPLE_RATE : 0
+    return this.recording.audioDurationSec()
   }
 
   private resetToIdle(options?: ResetToIdleOptions) {
@@ -948,7 +932,7 @@ export class RecorderOrchestrator {
     this.run.processingCancelable = false
     this.overlayService.stopListeningTicker()
     this.restoreSystemMuteIfNeeded()
-    this.recordedChunks = []
+    this.recording.discardAudio()
     this.finishRun(canceledRunId)
     this.provider.cancel()
 
@@ -995,7 +979,7 @@ export class RecorderOrchestrator {
     this.timedOutProcessingContext = null
     this.run.processingCancelable = false
     this.provider.cancel()
-    this.recordedChunks = []
+    this.recording.discardAudio()
     this.finishRun(canceledRunId)
     if (historyArtifact) {
       void this.history.discard(historyArtifact)
@@ -1056,13 +1040,12 @@ export class RecorderOrchestrator {
     // An empty ASR result is terminal for this run and suppresses protocol failure handling.
     this.clearProcessingTimeout()
 
-    const audioDur = this.getAudioDurationSec()
-    const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
-    const audioChunks = this.recordedChunks.slice()
-    const historyMeta = this.buildHistoryMetadata(
-      this.run.promptResolution,
-      this.run.appContext,
-    )
+    const {
+      audioDurationSec: audioDur,
+      wallTimeSec: wallSec,
+      audioChunks,
+      historyMeta,
+    } = this.snapshotRunForHistory()
     const asrProvider = emptyResultAsrProvider(result)
     void (async () => {
       await this.history.write({
@@ -1125,25 +1108,26 @@ export class RecorderOrchestrator {
     this.clearProcessingTimeout()
     this.run.finalReceivedAt = Date.now()
 
-    const localAudioDur = this.getAudioDurationSec()
+    const localAudioDur = this.recording.audioDurationSec()
     console.log('[ptt-diag] onFinal', {
       backendDurationSec: result.durationSec,
       localAudioDurSec: localAudioDur.toFixed(2),
-      audioSentSamples: this.audioSentSamples,
+      audioSentSamples: this.recording.sentSamples,
       asrMs: result.asrMs,
       llmMs: result.llmMs,
     })
 
+    const snap = this.recording.snapshot()
     void this.processFinalResult(result, {
       runId: this.activeRunId,
       timedOutAt: 0,
       workMode: this.provider.mode,
-      audioDurationSec: this.getAudioDurationSec(),
-      wallTimeSec: this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : this.getAudioDurationSec(),
+      audioDurationSec: snap.audioDurationSec,
+      wallTimeSec: snap.wallTimeSec,
       suppressLateFinalInsertion: false,
       promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
       appContext: this.run.appContext ? { ...this.run.appContext } : null,
-      audioChunks: this.recordedChunks.slice(),
+      audioChunks: snap.audioChunks,
       probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
     }, {
       allowInsertionWhenIdle: false,
@@ -1188,10 +1172,7 @@ export class RecorderOrchestrator {
       return
     }
     this.run.completion = 'settled'
-    const audioDurationSec = this.getAudioDurationSec()
-    const wallTimeSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDurationSec
-    const audioChunks = this.recordedChunks.slice()
-    const historyMeta = this.buildHistoryMetadata(this.run.promptResolution, this.run.appContext)
+    const { audioDurationSec, wallTimeSec, audioChunks, historyMeta } = this.snapshotRunForHistory()
     const showFailure = audioDurationSec >= 0.5
     if (showFailure) {
       this.run.processingCancelable = false
@@ -1243,13 +1224,12 @@ export class RecorderOrchestrator {
     }
 
     // Snapshot this run before capture cleanup and archival proceed independently.
-    const audioDur = this.getAudioDurationSec()
-    const wallSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDur
-    const audioChunks = this.recordedChunks.slice()
-    const historyMeta = this.buildHistoryMetadata(
-      this.run.promptResolution,
-      this.run.appContext,
-    )
+    const {
+      audioDurationSec: audioDur,
+      wallTimeSec: wallSec,
+      audioChunks,
+      historyMeta,
+    } = this.snapshotRunForHistory()
     const showFailure = audioDur >= 0.5
     if (showFailure) {
       this.presentFailureCard(runId, t('recorder.recognitionFailedTitle'), friendlyFailure.message)
@@ -1773,15 +1753,7 @@ export class RecorderOrchestrator {
     })
 
     this.run.completion = 'open'
-    this.audioSentSamples = 0
-    this.wallTimeAtStopSec = 0
-    this.recordedChunks = []
-    // Reset audio stats
-    this.audioStatsRmsSum = 0
-    this.audioStatsPeakRms = 0
-    this.audioStatsPeakAmplitude = 0
-    this.audioStatsSilentFrames = 0
-    this.audioStatsTotalFrames = 0
+    this.recording.reset()
     this.volume = resetVolumeTracking(this.volume)
     resetWaveformBarState(this.overlayWaveState, this.overlayService.getBarCount(), 3)
 
@@ -1805,45 +1777,26 @@ export class RecorderOrchestrator {
       const captureCallbacks = {
         onData: (buffer: ArrayBuffer) => {
           if (!this.isRunCurrent(runId) || !this.run.acceptingAudio) return
-          if (this.audioSentSamples === 0) {
+          if (this.recording.sentSamples === 0) {
             console.log('[ptt-diag] first onData buffer', {
               byteLength: buffer.byteLength,
               samples: buffer.byteLength / PCM_BYTES_PER_SAMPLE,
             })
           }
-          this.recordedChunks.push(buffer.slice(0))
+          this.recording.addChunk(buffer)
           provider.sendAudio(buffer)
         },
         onVolume: undefined,
         onFrame: (pcmFrame: Int16Array) => {
           if (!this.isRunCurrent(runId) || !this.run.acceptingAudio) return
-          this.audioSentSamples += pcmFrame.length
+          const level = this.recording.addFrame(pcmFrame)
           const bars = computeBarsFromPCM(pcmFrame, this.overlayWaveState, {
             barCount: this.overlayService.getBarCount(),
             minHeight: 3,
             maxHeight: 18,
           })
           this.overlayService.pushListeningBars(bars)
-
-          // Compute normalized RMS and peak from the actual PCM frame.
-          let sum = 0
-          let framePeakRaw = 0
-          for (let i = 0; i < pcmFrame.length; i++) {
-            const s = pcmFrame[i]
-            sum += s * s
-            const amp = s < 0 ? -s : s
-            if (amp > framePeakRaw) framePeakRaw = amp
-          }
-          const rms = Math.sqrt(sum / pcmFrame.length) / 32768
-          const framePeak = framePeakRaw / 32768
-
-          this.audioStatsTotalFrames++
-          this.audioStatsRmsSum += rms
-          if (rms > this.audioStatsPeakRms) this.audioStatsPeakRms = rms
-          if (framePeak > this.audioStatsPeakAmplitude) this.audioStatsPeakAmplitude = framePeak
-          if (rms < RecorderOrchestrator.SILENCE_RMS_THRESHOLD) this.audioStatsSilentFrames++
-
-          this.updateVolumeWarning(classifyMicLevel(rms, framePeak), pcmFrame.length)
+          this.updateVolumeWarning(classifyMicLevel(level.rms, level.framePeak), pcmFrame.length)
         },
       }
 
@@ -2048,29 +2001,29 @@ export class RecorderOrchestrator {
     // 采集已停止，恢复系统输出到静音前的状态
     this.restoreSystemMuteIfNeeded()
 
-    const audioDur = this.getAudioDurationSec()
+    const audioDur = this.recording.audioDurationSec()
     const pttHoldMs = elapsedSecFromPerf(this.run.startPerf) * 1000
     const wallTimeSec = pttHoldMs / 1000
-    this.wallTimeAtStopSec = wallTimeSec
+    this.recording.markStopped(wallTimeSec)
     console.log('[ptt-diag] stopRecording', {
-      audioSentSamples: this.audioSentSamples,
+      audioSentSamples: this.recording.sentSamples,
       audioDurSec: audioDur.toFixed(2),
       wallTimeSec: wallTimeSec.toFixed(2),
       durationRatio: pttHoldMs > 0 ? (audioDur / wallTimeSec).toFixed(3) : 'N/A',
     })
 
-    // 数据一致性检查：PCM 时长应接近实际按住时长
+    // Consistency check: the PCM duration should be close to the actual key-hold time.
     const durationRatio = wallTimeSec > 0 ? audioDur / wallTimeSec : 1
     if (wallTimeSec > 1 && (durationRatio > 2.0 || durationRatio < 0.3)) {
       addRuntimeEvent('warn', 'recorder', 'Unexpected audio byte count; sample rate may not match', {
         audioDurSec: audioDur.toFixed(2),
         wallTimeSec: wallTimeSec.toFixed(2),
         durationRatio: durationRatio.toFixed(3),
-        audioSentSamples: this.audioSentSamples,
-        recordedChunksCount: this.recordedChunks.length,
-        recordedChunksTotalBytes: this.recordedChunks.reduce((s, c) => s + c.byteLength, 0),
+        audioSentSamples: this.recording.sentSamples,
+        recordedChunksCount: this.recording.chunks.length,
+        recordedChunksTotalBytes: this.recording.chunks.reduce((s, c) => s + c.byteLength, 0),
       })
-      // 不再丢弃音频，保留以便用户回放和重新识别
+      // Audio is no longer discarded here; it is kept so the user can replay and re-recognize it.
     }
     if (audioDur < 0.5) {
       addRuntimeEvent('info', 'recorder', 'Recording shorter than 0.5s; canceled provider and discarded audio')
@@ -2103,13 +2056,7 @@ export class RecorderOrchestrator {
       pttHoldMs,
       disableAi: skipAiForShortSpeech || undefined,
       disableAiCause: skipAiForShortSpeech ? 'below_min_duration' : undefined,
-      audioStats: this.audioStatsTotalFrames > 0 ? {
-        avgRms: Math.round((this.audioStatsRmsSum / this.audioStatsTotalFrames) * 10000) / 10000,
-        peakRms: Math.round(this.audioStatsPeakRms * 10000) / 10000,
-        peakAmplitude: Math.round(this.audioStatsPeakAmplitude * 10000) / 10000,
-        silenceRatio: Math.round((this.audioStatsSilentFrames / this.audioStatsTotalFrames) * 1000) / 1000,
-        totalFrames: this.audioStatsTotalFrames,
-      } : undefined,
+      audioStats: this.recording.audioStats(),
     })
     addRuntimeEvent('info', 'recorder', 'Stop sent', {
       audioSec: audioDur,
@@ -2146,7 +2093,7 @@ export class RecorderOrchestrator {
         suppressLateFinalInsertion: this.settings.current.suppressLateFinalInsertion,
         promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
         appContext: this.run.appContext ? { ...this.run.appContext } : null,
-        audioChunks: this.recordedChunks.slice(),
+        audioChunks: this.recording.snapshot().audioChunks,
         probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
       }
       this.timedOutProcessingContext = timedOutCtx
@@ -2158,8 +2105,8 @@ export class RecorderOrchestrator {
 
       // Safety net: if no late final arrives within the grace period, the recording is saved
       // to History (flagged as an empty result) so the user can "re-recognize" it there and a
-      // timeout does not lose the whole recording. resetToIdle does not clear recordedChunks,
-      // but a following recording replaces that buffer, so the write works from the audio and
+      // timeout does not lose the whole recording. resetToIdle does not clear the recording
+      // accumulator, but the next recording resets it, so the write works from the audio and
       // metadata snapshot held by timedOutCtx instead of the live recorder fields.
       window.setTimeout(() => {
         // Skip if the context is gone: onFinal consumed it during the grace period (the late
@@ -2309,6 +2256,15 @@ export class RecorderOrchestrator {
 
   private buildStatsAppId(appContext: ActiveAppContext | null, promptResolution: PromptResolution | null) {
     return _buildStatsAppId(appContext, promptResolution?.appId)
+  }
+
+  /** Recording measurements and History metadata of the current run, read synchronously so a
+   *  later await cannot mix in another run. */
+  private snapshotRunForHistory() {
+    return {
+      ...this.recording.snapshot(),
+      historyMeta: this.buildHistoryMetadata(this.run.promptResolution, this.run.appContext),
+    }
   }
 
   private buildHistoryMetadata(
