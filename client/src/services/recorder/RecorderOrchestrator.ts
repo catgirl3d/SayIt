@@ -1571,6 +1571,10 @@ export class RecorderOrchestrator {
           addRuntimeEvent('warn', 'backend', 'Ignored error callback from a stale session', { msg, state: this.state, runId })
           return
         }
+        if (this.runCompletion === 'settled') {
+          addRuntimeEvent('warn', 'backend', 'Ignored error callback after the run settled', { msg, runId, state: this.state })
+          return
+        }
         const friendlyFailure = describeProviderError(msg)
         addRuntimeEvent('error', 'backend', msg)
         this.clearProcessingTimeout()

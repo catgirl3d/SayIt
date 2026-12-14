@@ -3057,7 +3057,7 @@ describe('run completion', () => {
     ))).toBe(true)
   })
 
-  it('characterizes current behavior: an error after a settled final still takes over the run', async () => {
+  it('ignores an error after the final has settled the run', async () => {
     const recorder = new RecorderOrchestrator()
     prepareRun(recorder, 305, 1, 'processing')
     const historyGate = deferred<void>()
@@ -3068,14 +3068,76 @@ describe('run completion', () => {
     await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
     callbacks.onError?.('boom')
 
-    expect(latestPayload('present_overlay')).toMatchObject({
-      state: 'failure',
-      failureTitle: t('recorder.recognitionFailedTitle'),
-    })
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'backend',
+      'Ignored error callback after the run settled',
+      expect.objectContaining({ msg: 'boom', runId: 305 }),
+    )
 
     historyGate.resolve()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'recognized words' }),
+    ))
     await flushMicrotasks()
-    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(0)
+    expect(harness.addHistory).toHaveBeenCalledTimes(1)
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+  })
+
+  it('ignores an error after an empty ASR result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 308, 1, 'processing')
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    callbacks.onError?.('boom')
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(true))
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({ failReasonCode: 'no_transcript' })
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'backend',
+      'Ignored error callback after the run settled',
+      expect.objectContaining({ msg: 'boom', runId: 308 }),
+    )
+  })
+
+  it('records a single failure when a second error arrives while capture is stopping', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 309, 1, 'recording')
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onError?.('401 unauthorized invalid key')
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    callbacks.onError?.('boom')
+    stopGate.resolve()
+
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const failurePayloads = overlayPayloads('present_overlay').filter((payload) => payload.state === 'failure')
+    expect(failurePayloads).toHaveLength(1)
+    expect(failurePayloads[0]).toMatchObject({
+      failureTitle: t('recorder.recognitionFailedTitle'),
+      failureDetail: t('err.provider.badKey'),
+    })
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({ failReasonCode: 'provider_bad_key' })
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'backend',
+      'Ignored error callback after the run settled',
+      expect.objectContaining({ msg: 'boom' }),
+    )
   })
 
   it('starts a new run with an open completion state', async () => {
