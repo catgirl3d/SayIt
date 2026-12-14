@@ -1,5 +1,40 @@
 import { describe, it, expect } from 'vitest'
-import { computeBarsFromPCM, createWaveformBarState, resetWaveformBarState } from '../waveform'
+import { computeBarsFromPCM, createWaveformBarState, drawBars, resetWaveform, resetWaveformBarState } from '../waveform'
+
+describe('drawBars', () => {
+  /** Tallest bar of the last frame after drawing a steady signal of the given 8-bit amplitude. */
+  function settledHeight(amplitude: number): number {
+    const heights: number[] = []
+    const context = {
+      clearRect: () => {},
+      fillRect: () => {},
+      beginPath: () => {},
+      fill: () => {},
+      roundRect: (_x: number, _y: number, _width: number, height: number) => { heights.push(height) },
+    } as unknown as CanvasRenderingContext2D
+    const analyser = {
+      fftSize: 256,
+      getByteTimeDomainData: (data: Uint8Array) => {
+        data.forEach((_, i) => { data[i] = 128 + (i % 2 ? amplitude : -amplitude) })
+      },
+    } as unknown as AnalyserNode
+
+    resetWaveform()
+    // Two seconds of frames: long enough for any self-adjusting scale to settle.
+    for (let frame = 0; frame < 120; frame++) drawBars(context, analyser, 160, 40)
+    return Math.max(...heights.slice(-24))
+  }
+
+  it('keeps a quiet signal low however long it lasts', () => {
+    // RMS of about 0.023, just above the threshold the settings page calls quiet.
+    expect(settledHeight(3)).toBeLessThan(8)
+  })
+
+  it('draws a stronger signal taller, so a boost change stays visible', () => {
+    expect(settledHeight(9)).toBeGreaterThan(settledHeight(3) * 2)
+    expect(settledHeight(30)).toBeGreaterThan(settledHeight(9) * 1.5)
+  })
+})
 
 describe('computeBarsFromPCM', () => {
   it('空 PCM 返回上一帧的高度', () => {

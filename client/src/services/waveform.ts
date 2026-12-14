@@ -1,6 +1,6 @@
 ﻿// Shared waveform drawing utility
 // Uses time-domain data for even distribution across all bars
-// Implements adaptive gain control (AGC) for consistent visual response
+// computeBarsFromPCM (recording overlay) adapts its scale to the signal; drawBars (microphone test) does not
 
 export interface WaveformOptions {
   bg?: string
@@ -39,16 +39,20 @@ const BAR_DEFAULTS: Required<WaveformBarOptions> = {
   softClip: 1.5,
 }
 
-// State for smooth transitions and AGC
+// State for smooth transitions
 let prevHeights: number[] = []
-let peakLevel = 0.05  // Adaptive peak tracking (starts low for sensitivity)
+
+/**
+ * Signal RMS that drawBars draws at about three quarters of the height. The scale is fixed on purpose:
+ * drawBars shows the microphone test in settings, where the user has to see what the mic boost does.
+ */
+const LEVEL_REFERENCE_RMS = 0.15
 
 /**
  * Reset waveform state (call when starting a new recording session)
  */
 export function resetWaveform() {
   prevHeights = []
-  peakLevel = 0.05
 }
 
 export function createWaveformBarState(): WaveformBarState {
@@ -138,7 +142,8 @@ export function computeBarsFromPCM(
 
 /**
  * Draw centered vertical bars from time-domain audio data.
- * Uses AGC: quiet speech gets amplified, loud speech gets compressed.
+ * Bar height follows the absolute level: normalizing against the signal's own peak would draw
+ * every mic boost the same.
  */
 export function drawBars(
   ctx: CanvasRenderingContext2D,
@@ -170,28 +175,6 @@ export function drawBars(
     prevHeights = Array(barCount).fill(2)
   }
 
-  // Calculate overall RMS for this frame (for AGC)
-  let frameSum = 0
-  for (let i = 0; i < bufLen; i++) {
-    const v = (timeData[i] - 128) / 128
-    frameSum += v * v
-  }
-  const frameRms = Math.sqrt(frameSum / bufLen)
-
-  // AGC: adapt peak level slowly
-  // Rise fast when loud (track peaks), decay slowly (keep sensitivity)
-  if (frameRms > peakLevel) {
-    peakLevel += (frameRms - peakLevel) * 0.3  // fast rise
-  } else {
-    peakLevel += (frameRms - peakLevel) * 0.005 // very slow decay
-  }
-  // Clamp peak level to reasonable range
-  peakLevel = Math.max(0.02, Math.min(0.5, peakLevel))
-
-  // Gain: normalize against current peak level
-  // This makes quiet speech visible and loud speech not clip
-  const gain = 0.7 / peakLevel
-
   for (let i = 0; i < barCount; i++) {
     let sum = 0
     const offset = i * samplesPerBar
@@ -201,9 +184,7 @@ export function drawBars(
     }
     const rms = Math.sqrt(sum / samplesPerBar)
 
-    // Apply AGC gain, then soft-clip with tanh to prevent overflow
-    const amplified = rms * gain
-    const normalized = Math.tanh(amplified * 1.5) // soft clip: 0->0, big->~1
+    const normalized = Math.tanh(rms / LEVEL_REFERENCE_RMS) // soft clip: 0->0, big->~1
 
     const centerDist = Math.abs(i - barCount / 2) / (barCount / 2)
     const shape = 1 - centerDist * 0.15
