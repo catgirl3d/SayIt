@@ -48,6 +48,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - In server mode, the speech recognition test now reports a server that does not answer in time as a timeout in every interface language, and a WebSocket connection that fails as an unreachable server, instead of "Connection failed."
 - When a speech recognition or AI connection check fails on the Diagnostics page, it now shows a readable reason with the provider's original message below it, instead of an internal code such as `sayit_error:provider_bad_key`.
 - In server mode, a dictation whose recognition fails on the server now says that recognition failed on the server instead of "Connection failed.", and History keeps that reason. A self-hosted server whose speech recognition is not available now says so.
+- The microphone test in Audio settings now opens the microphone with the same input settings as dictation. With a fixed boost level it no longer adds the browser's automatic gain and echo cancellation, so it can report a quieter signal than before — the one SayIt actually records.
 
 #### AI Providers
 - Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.

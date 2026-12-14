@@ -6,7 +6,7 @@
 import { PCMResampler } from '../../../server/web/pcm-processor.js'
 import pcmProcessorSource from '../../../server/web/pcm-processor.js?raw'
 import { addRuntimeEvent } from './debugLog'
-import { resolveMicBoost } from './defaults'
+import { resolveMicBoost, type MicBoostConfig } from './defaults'
 import { PCM_BYTES_PER_SECOND, PCM_SAMPLE_RATE } from './pcmFormat'
 import { getSettingOrDefault } from './store'
 
@@ -387,6 +387,29 @@ function setupAudioWorkletNode(ctx: AudioContext, src: AudioNode, generation: nu
   return node
 }
 
+/**
+ * Audio constraints shared by dictation capture and the microphone test in settings.
+ *
+ * Noise suppression is enabled by default: some microphones have substantial low-frequency
+ * electrical noise, which would otherwise be recorded as-is. Browser suppression optimizes
+ * listening comfort, not ASR, and may remove details the model needs. Keep it configurable so
+ * users with a clean microphone environment can disable it and compare recognition results.
+ * Fixed gain modes keep browser AGC disabled; auto delegates level control to the browser.
+ */
+export function buildMicAudioConstraints(
+  deviceId: string | undefined,
+  boostConfig: MicBoostConfig,
+  noiseSuppression: boolean,
+): MediaTrackConstraints {
+  return {
+    channelCount: 1,
+    echoCancellation: false,
+    noiseSuppression,
+    autoGainControl: boostConfig.autoGainControl,
+    ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+  }
+}
+
 export async function startCapture(
   deviceId: string | undefined,
   onData: (buffer: ArrayBuffer) => void,
@@ -434,19 +457,7 @@ export async function startCapture(
   usingFallback = false
 
   const constraints: MediaStreamConstraints = {
-    audio: {
-      channelCount: 1,
-      echoCancellation: false,
-      // Enable noise suppression by default: some microphones have substantial
-      // low-frequency electrical noise, which would otherwise be recorded as-is.
-      // Browser suppression optimizes listening comfort, not ASR, and may remove
-      // details the model needs. Keep it configurable so users with a clean
-      // microphone environment can disable it and compare recognition results.
-      // Fixed gain modes keep browser AGC disabled; auto delegates level control to the browser.
-      noiseSuppression,
-      autoGainControl: boostConfig.autoGainControl,
-      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-    },
+    audio: buildMicAudioConstraints(deviceId, boostConfig, noiseSuppression),
   }
 
   try {

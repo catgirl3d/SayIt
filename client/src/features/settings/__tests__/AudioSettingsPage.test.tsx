@@ -28,9 +28,13 @@ vi.mock('@/services/store', () => ({
       .catch(() => getDefault(key, fallback)),
   setSetting: (...args: unknown[]) => mocks.setSetting(...args),
 }))
-vi.mock('@/services/audio', () => ({
-  listMicrophones: (...args: unknown[]) => mocks.listMicrophones(...args),
-}))
+vi.mock('@/services/audio', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/audio')>()
+  return {
+    ...actual,
+    listMicrophones: (...args: unknown[]) => mocks.listMicrophones(...args),
+  }
+})
 vi.mock('@/services/recorder', () => ({
   refreshRecorderSettings: (...args: unknown[]) => mocks.refreshRecorderSettings(...args),
 }))
@@ -67,6 +71,8 @@ describe('AudioSettingsPage microphone test', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     if (previousMediaDevices) {
       Object.defineProperty(navigator, 'mediaDevices', previousMediaDevices)
     } else {
@@ -89,7 +95,13 @@ describe('AudioSettingsPage microphone test', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }))
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledWith({
-      audio: { deviceId: { exact: 'replacement-device' } },
+      audio: {
+        channelCount: 1,
+        echoCancellation: false,
+        noiseSuppression: true,
+        autoGainControl: false,
+        deviceId: { exact: 'replacement-device' },
+      },
     }))
 
     await act(async () => {
@@ -103,16 +115,25 @@ describe('AudioSettingsPage microphone test', () => {
 
   it('uses the opened default to retry once when permission exposes the input labels', async () => {
     let probeOpen = false
+    let probeOpenAtRetry: boolean | undefined
     const nextStream = deferred<MediaStream>()
     const probeTrack = { label: cable, stop: () => { probeOpen = false } }
     const probe = { getTracks: () => [probeTrack], getAudioTracks: () => [probeTrack] } as unknown as MediaStream
-    const getUserMedia = vi.fn(async ({ audio }: MediaStreamConstraints) => {
-      if (audio === true) {
+    const getUserMedia = vi.fn()
+      .mockImplementationOnce(async () => {
         probeOpen = true
         return probe
-      }
-      expect(probeOpen).toBe(false)
-      return nextStream.promise
+      })
+      .mockImplementationOnce(async () => {
+        // Record only: an assertion thrown in here would be swallowed by the page's error handling.
+        probeOpenAtRetry = probeOpen
+        return nextStream.promise
+      })
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'selectedMic') return ''
+      if (key === 'micBoost') return 'auto'
+      if (key === 'micNoiseSuppression') return false
+      return getDefault(key, fallback)
     })
     mocks.listMicrophones.mockResolvedValue([])
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -126,11 +147,110 @@ describe('AudioSettingsPage microphone test', () => {
     const view = render(<AudioSettingsPage />)
     fireEvent.click(await screen.findByRole('button', { name: 'Test microphone' }))
 
+    const expectedAudio = {
+      channelCount: 1,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: true,
+    }
     await waitFor(() => expect(getUserMedia.mock.calls).toEqual([
-      [{ audio: true }],
-      [{ audio: { deviceId: { exact: 'replacement-device' } } }],
+      [{ audio: expectedAudio }],
+      [{ audio: { ...expectedAudio, deviceId: { exact: 'replacement-device' } } }],
     ]))
+    expect(probeOpenAtRetry).toBe(false)
     view.unmount()
+  })
+
+  it('uses the saved boost setting even before the page finishes loading it', async () => {
+    const boostLoad = deferred<unknown>()
+    let boostReads = 0
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'selectedMic') return ''
+      if (key === 'micBoost') {
+        boostReads++
+        return boostReads === 1 ? boostLoad.promise : 'auto'
+      }
+      return getDefault(key, fallback)
+    })
+    const getUserMedia = vi.fn((_constraints: MediaStreamConstraints) => new Promise<MediaStream>(() => {}))
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia, enumerateDevices: async () => visibleInputs('physical-device') },
+    })
+
+    const view = render(<AudioSettingsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Test microphone' }))
+
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+    const constraints = getUserMedia.mock.calls[0][0].audio as MediaTrackConstraints
+    expect(constraints.autoGainControl).toBe(true)
+    expect(constraints.noiseSuppression).toBe(true)
+
+    view.unmount()
+    boostLoad.resolve('auto')
+  })
+
+  it('applies the saved manual gain even before the page finishes loading it', async () => {
+    const boostLoad = deferred<unknown>()
+    let boostReads = 0
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'selectedMic') return ''
+      if (key === 'micBoost') {
+        boostReads++
+        // Differs from DEFAULT_MIC_BOOST, which is what the page state holds until the load ends.
+        return boostReads === 1 ? boostLoad.promise : '7.5'
+      }
+      return getDefault(key, fallback)
+    })
+    const track = { label: microphone, stop: vi.fn() }
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream
+    const gain = { value: 1 }
+    // jsdom has no canvas; a null context just skips the waveform drawing.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = node
+      createGain = () => ({ ...node(), gain })
+      createAnalyser = () => ({ ...node(), frequencyBinCount: 128, getFloatTimeDomainData: vi.fn() })
+      close = async () => {}
+    })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => stream, enumerateDevices: async () => visibleInputs('physical-device') },
+    })
+
+    const view = render(<AudioSettingsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Test microphone' }))
+
+    await waitFor(() => expect(gain.value).toBe(7.5))
+
+    view.unmount()
+    expect(track.stop).toHaveBeenCalledTimes(1)
+    boostLoad.resolve('7.5')
+  })
+
+  it('opens no microphone if the page is left while the test is still reading settings', async () => {
+    const noiseLoad = deferred<unknown>()
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'selectedMic') return ''
+      if (key === 'micNoiseSuppression') return noiseLoad.promise
+      return getDefault(key, fallback)
+    })
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>(() => {}))
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia, enumerateDevices: async () => visibleInputs('physical-device') },
+    })
+
+    const view = render(<AudioSettingsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Test microphone' }))
+    view.unmount()
+    await act(async () => {
+      noiseLoad.resolve(true)
+      await new Promise((done) => setTimeout(done, 0))
+    })
+
+    expect(getUserMedia).not.toHaveBeenCalled()
   })
 
   it('saves the faster recording start preference and refreshes the recorder', async () => {

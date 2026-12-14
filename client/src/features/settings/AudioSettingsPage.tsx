@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import MicrophoneSection, { type MicVolumeLevel } from './MicrophoneSection'
-import { listMicrophones } from '@/services/audio'
+import { buildMicAudioConstraints, listMicrophones } from '@/services/audio'
 import { getSetting, getSettingOrDefault, setSetting } from '@/services/store'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { DEFAULT_MIC_BOOST, resolveMicBoost, type MicBoostSetting } from '@/services/defaults'
@@ -138,9 +138,6 @@ export default function AudioSettingsPage() {
     let source: MediaStreamAudioSourceNode | null = null
     let gainNode: GainNode | null = null
     let analyser: AnalyserNode | null = null
-    const openStream = (deviceId: string) => navigator.mediaDevices.getUserMedia({
-      audio: deviceId ? { deviceId: { exact: deviceId } } : true,
-    })
     const releaseStream = () => {
       const opened = stream
       stream = null
@@ -154,8 +151,20 @@ export default function AudioSettingsPage() {
       if (context) void context.close().catch(() => undefined)
     }
     try {
-      const { plan } = await resolveMicPlan(selectedMic)
+      const [{ plan }, storedBoost, storedNoiseSuppression] = await Promise.all([
+        resolveMicPlan(selectedMic),
+        getSettingOrDefault<unknown>('micBoost'),
+        getSettingOrDefault<boolean>('micNoiseSuppression'),
+      ])
       if (attempt !== testAttemptRef.current) return
+
+      // Mirror the constraints dictation uses: the test must exercise the same browser input
+      // pipeline, including browser AGC in auto boost mode and the saved noise-suppression mode.
+      const boostConfig = resolveMicBoost(storedBoost)
+      const noiseSuppression = Boolean(storedNoiseSuppression)
+      const openStream = (deviceId: string) => navigator.mediaDevices.getUserMedia({
+        audio: buildMicAudioConstraints(deviceId || undefined, boostConfig, noiseSuppression),
+      })
 
       stream = await openStream(plan.deviceId)
       if (attempt !== testAttemptRef.current) {
@@ -182,7 +191,6 @@ export default function AudioSettingsPage() {
       context = new AudioContext()
       source = context.createMediaStreamSource(stream)
       gainNode = context.createGain()
-      const boostConfig = resolveMicBoost(micBoost)
       gainNode.gain.value = boostConfig.gain
       source.connect(gainNode)
       analyser = context.createAnalyser()
