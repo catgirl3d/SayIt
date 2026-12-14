@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import AIProviderSection from './AIProviderSection'
 import type { AiProfile } from '@/services/settings/aiProviderCatalog'
+import { resetModelCatalogCache } from './useRemoteModelCatalog'
 
 const profiles = [
   {
@@ -104,6 +105,8 @@ const remoteCatalog = {
 const emptySettings = settingsFor([], '', 'cloud_api', 'managed')
 
 const aiCleanup = (enabled: boolean) => async () => {
+  // The catalog cache is session state: reset it so each story starts from its own commands.
+  resetModelCatalogCache()
   await setAiEnabled(enabled)
 }
 
@@ -209,7 +212,7 @@ export const NewServiceDialog: Story = {
     const dialog = await openNewDialog(canvasElement)
 
     // No model is preselected: a preset would be saved next to whatever the user picks.
-    await expect(dialog.getByRole('textbox', { name: 'Model' })).toHaveValue('')
+    await expect(dialog.getByRole('combobox', { name: 'Model' })).toHaveValue('')
     await expect(dialog.queryAllByRole('button', { name: /^remove /i })).toHaveLength(0)
     await expect(dialog.getByText(/each model becomes its own card/i)).toBeVisible()
     await expect(dialog.getByRole('button', { name: 'Save' })).toBeVisible()
@@ -237,7 +240,7 @@ export const NewServiceSeveralModels: Story = {
   play: async ({ canvasElement }) => {
     const dialog = await openNewDialog(canvasElement)
 
-    const field = dialog.getByRole('textbox', { name: 'Model' })
+    const field = dialog.getByRole('combobox', { name: 'Model' })
     await userEvent.type(field, 'model-a{Enter}model-b{Enter}')
 
     await expect(dialog.getByRole('button', { name: 'Remove model-a' })).toBeVisible()
@@ -258,14 +261,15 @@ export const NewServiceLoadedCatalog: Story = {
     const body = bodyOf(canvasElement)
     const dialog = await openNewDialog(canvasElement)
 
-    await userEvent.type(dialog.getByRole('textbox', { name: 'Model' }), 'typed-model{Enter}')
-    await userEvent.click(dialog.getByRole('button', { name: 'Load models' }))
+    await userEvent.type(dialog.getByRole('combobox', { name: 'Model' }), 'typed-model{Enter}')
+    // The list loads on its own once the key is present; no "Load models" action is needed.
+    await userEvent.type(dialog.getByLabelText('API Key'), 'sk-test')
+    await userEvent.click(dialog.getByRole('combobox', { name: 'Model' }))
 
     // The same field turns into a combobox over the loaded catalog; the typed chip stays.
-    const field = await dialog.findByRole('combobox', { name: 'Model' })
+    await body.findByRole('option', { name: /gpt-oss 20b/i }, { timeout: 2000 })
     await expect(dialog.getByRole('button', { name: 'Remove typed-model' })).toBeVisible()
 
-    await userEvent.click(field)
     const listbox = within(await body.findByRole('listbox'))
     await expect(listbox.getAllByRole('option')).toHaveLength(remoteCatalog.models.length)
     await expect(listbox.getByRole('option', { name: /gpt-oss 20b/i })).toHaveTextContent('Free')
@@ -298,14 +302,15 @@ export const EditServiceDialog: Story = {
     const dialog = within(await body.findByRole('dialog', { name: /edit ai service/i }))
 
     // An existing card holds exactly one model, so the field is plain text: no chips, no extra hint.
-    await expect(dialog.getByRole('textbox', { name: 'Model' })).toHaveValue(profiles[0].model)
+    await expect(dialog.getByRole('combobox', { name: 'Model' })).toHaveValue(profiles[0].model)
     await expect(dialog.queryAllByRole('button', { name: /^remove /i })).toHaveLength(0)
 
-    await userEvent.click(dialog.getByRole('button', { name: 'Load models' }))
+    // The catalog loads on its own from the saved key and endpoint.
     const field = await dialog.findByRole('combobox', { name: 'Model' })
-    await expect(field).toHaveValue(profiles[0].model)
     await userEvent.click(field)
-    await userEvent.click(within(await body.findByRole('listbox')).getByRole('option', { name: /gpt-5 nano/i }))
+    const listbox = within(await body.findByRole('listbox'))
+    await listbox.findByRole('option', { name: /gpt-5 nano/i }, { timeout: 2000 })
+    await userEvent.click(listbox.getByRole('option', { name: /gpt-5 nano/i }))
 
     // Picking replaces the text and closes the list.
     await expect(field).toHaveValue('gpt-5-nano')
@@ -317,6 +322,7 @@ export const CompatibleServiceReasoning: Story = {
   parameters: {
     tauri: {
       settings: settingsFor(profiles, compatibleProfile.id, 'cloud_api', 'managed'),
+      commands: { list_remote_models: () => remoteCatalog },
     },
   },
   play: async ({ canvasElement }) => {
@@ -404,14 +410,14 @@ export const NewOpenRouterServiceRecommended: Story = {
     // "New" starts from the active card's provider, so OpenRouter's curated models are offered right away.
     const dialog = await openNewDialog(canvasElement)
 
-    // The crown alone labels the picks; hovering it shows the word.
-    await expect(dialog.queryByText('Recommended')).toBeNull()
-    await userEvent.hover(dialog.getByLabelText('Recommended'))
-    await expect(await body.findByText('Recommended')).toBeVisible()
-    await expect(dialog.getByRole('button', { name: 'deepseek/deepseek-v4.1-flash-1017' })).toBeVisible()
-    await userEvent.click(dialog.getByRole('button', { name: 'anthropic/claude-haiku-5.5' }))
+    // Before a key is entered the panel still explains the list and pins the curated picks.
+    await userEvent.click(dialog.getByRole('combobox', { name: 'Model' }))
+    const section = within(await body.findByRole('group', { name: 'Recommended' }))
+    await expect(section.getByRole('option', { name: /deepseek\/deepseek-v4\.1-flash-1017/ })).toBeVisible()
+    await expect(body.getByText('Add a key to see all models.')).toBeVisible()
+    await userEvent.click(section.getByRole('option', { name: /anthropic\/claude-haiku-5\.5/ }))
 
     await expect(dialog.getByRole('button', { name: 'Remove anthropic/claude-haiku-5.5' })).toBeVisible()
-    await expect(dialog.queryByRole('button', { name: 'anthropic/claude-haiku-5.5' })).toBeNull()
+    await expect(section.getByRole('option', { name: /anthropic\/claude-haiku-5\.5/ })).toHaveAttribute('aria-selected', 'true')
   },
 }

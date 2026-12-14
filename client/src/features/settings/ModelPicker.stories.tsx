@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import { Button } from '@/components/ui/button'
-import { ModelPicker, RecommendedModels, type ModelPickerProps } from './ModelPicker'
+import { ModelPicker, type ModelPickerProps } from './ModelPicker'
 import type { RemoteModel } from '@/services/settings/aiProviderCatalog'
 
 const models = [
@@ -36,7 +36,7 @@ function ControlledPicker(props: ModelPickerProps) {
   return (
     <div className="w-[30rem]">
       <label htmlFor="story-model-field" className="mb-1 block text-sm text-muted-foreground">Model</label>
-      {/* Mirrors the editor: the field shares a row with a button, and the list spans the whole row. */}
+      {/* Mirrors the editor: the list can match a wider row, and a press outside the field closes the panel. */}
       <div ref={rowRef} className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <ModelPicker
@@ -56,13 +56,8 @@ function ControlledPicker(props: ModelPickerProps) {
             }}
           />
         </div>
-        <Button variant="outline" size="sm" className="h-9 shrink-0">Load models</Button>
+        <Button variant="outline" size="sm" className="h-9 shrink-0">Outside</Button>
       </div>
-      <RecommendedModels
-        models={props.recommended ?? []}
-        chosen={props.multiple ? value : [inputValue.trim()]}
-        onPick={add}
-      />
     </div>
   )
 }
@@ -94,17 +89,19 @@ function bodyOf(canvasElement: HTMLElement) {
 
 export const ChosenModel: Story = {}
 
-/** A preset with curated models: one-click picks under the field, and the crown on their rows in the list. */
+/** A preset with curated models: a pinned section above the catalog, and the crown on their rows. */
 export const RecommendedPicks: Story = {
-  args: { value: [], placeholder: 'Model id, or load the list', recommended: ['openai/gpt-5-mini', 'anthropic/claude-sonnet-4'] },
+  args: { value: [], placeholder: 'Model id', recommended: ['openai/gpt-5-mini', 'anthropic/claude-sonnet-4'] },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
 
-    // The crown alone labels the picks; the word lives in its tooltip.
-    await expect(canvas.queryByText('Recommended')).toBeNull()
-    await userEvent.hover(canvas.getByLabelText('Recommended'))
+    await userEvent.click(canvas.getByRole('combobox', { name: 'Model' }))
     await expect(await body.findByText('Recommended')).toBeVisible()
+    const section = within(body.getByRole('group', { name: 'Recommended' }))
+    await expect(section.getByText('GPT-5 mini')).toBeVisible()
+    await expect(section.getByText('Claude Sonnet 4')).toBeVisible()
+    await expect(body.getAllByRole('img', { name: 'Recommended' }).length).toBeGreaterThanOrEqual(2)
   },
 }
 
@@ -114,18 +111,15 @@ export const PickRecommended: Story = {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
 
-    await userEvent.click(canvas.getByRole('button', { name: 'openai/gpt-5-mini' }))
+    await userEvent.click(canvas.getByRole('combobox', { name: 'Model' }))
+    await userEvent.click(body.getByRole('option', { name: /gpt-5 mini/i }))
     await expect(args.onAdd).toHaveBeenCalledWith('openai/gpt-5-mini')
     await expect(canvas.getByRole('button', { name: 'Remove openai/gpt-5-mini' })).toBeVisible()
-    // A chosen recommendation leaves the row; the other one stays offered.
-    await expect(canvas.queryByRole('button', { name: 'openai/gpt-5-mini' })).toBeNull()
-    await expect(canvas.getByRole('button', { name: 'anthropic/claude-sonnet-4' })).toBeVisible()
 
-    // The loaded list marks recommended rows with the crown, without changing the sort order.
-    await userEvent.click(canvas.getByRole('combobox', { name: 'Model' }))
-    const listbox = within(await body.findByRole('listbox'))
-    await expect(within(listbox.getByRole('option', { name: /claude sonnet 4/i })).getByRole('img', { name: 'Recommended' })).toBeVisible()
-    await expect(listbox.getAllByRole('img', { name: 'Recommended' })).toHaveLength(2)
+    // The pinned row stays in place, marked as chosen; the unpicked recommendation stays offered.
+    await userEvent.click(body.getByRole('option', { name: /claude sonnet 4/i }))
+    await expect(args.onAdd).toHaveBeenCalledWith('anthropic/claude-sonnet-4')
+    await expect(within(body.getByRole('group', { name: 'Recommended' })).getByRole('option', { name: /gpt-5 mini/i })).toHaveAttribute('aria-selected', 'true')
   },
 }
 
@@ -195,9 +189,9 @@ export const EscapeClosesListOnly: Story = {
     await userEvent.click(field)
     await body.findByRole('listbox')
 
-    const loadModels = canvas.getByRole('button', { name: 'Load models' })
-    loadModels.focus()
-    await expect(loadModels).toHaveFocus()
+    const outsideButton = canvas.getByRole('button', { name: 'Outside' })
+    outsideButton.focus()
+    await expect(outsideButton).toHaveFocus()
 
     const modalCapture = fn()
     const document = canvasElement.ownerDocument
@@ -222,7 +216,7 @@ export const AnchorRowPressClosesList: Story = {
     await userEvent.click(canvas.getByRole('combobox', { name: 'Model' }))
     await body.findByRole('listbox')
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Load models' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Outside' }))
     await waitFor(() => expect(body.queryByRole('listbox')).toBeNull())
   },
 }
@@ -237,8 +231,8 @@ export const OpensUpwardNearBottom: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
-    const loadModels = canvas.getByRole('button', { name: 'Load models' })
-    const row = loadModels.parentElement
+    const outsideButton = canvas.getByRole('button', { name: 'Outside' })
+    const row = outsideButton.parentElement
     if (!row) throw new Error('Expected the load-models button to be inside the picker anchor row')
 
     // jsdom has no layout; keep the real viewport height and provide the bottom-aligned row box.
@@ -332,7 +326,7 @@ export const ToggleRows: Story = {
 
 /** An existing card holds one model: a plain field whose text is the model, with no chips. */
 export const SingleModelField: Story = {
-  args: { multiple: false, value: [], inputValue: 'openai/gpt-5-mini', placeholder: 'Model id, or load the list' },
+  args: { multiple: false, value: [], inputValue: 'openai/gpt-5-mini', placeholder: 'Model id' },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
@@ -356,12 +350,12 @@ export const SingleModelField: Story = {
 }
 
 export const SingleModelWithoutCatalog: Story = {
-  args: { models: [], multiple: false, value: [], inputValue: 'openai/gpt-5-mini', placeholder: 'Model id, or load the list' },
+  args: { models: [], multiple: false, value: [], inputValue: 'openai/gpt-5-mini', placeholder: 'Model id' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
 
-    const field = canvas.getByRole('textbox', { name: 'Model' })
+    const field = canvas.getByRole('combobox', { name: 'Model' })
     await userEvent.clear(field)
     await userEvent.type(field, 'my/private-model')
 
@@ -382,13 +376,13 @@ export const RemoveChip: Story = {
 }
 
 export const WithoutCatalog: Story = {
-  args: { models: [], value: [], placeholder: 'Model id, or load the list' },
+  args: { models: [], value: [], placeholder: 'Model id' },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
 
     // No list yet: the field is a plain tag input.
-    const field = canvas.getByRole('textbox', { name: 'Model' })
+    const field = canvas.getByRole('combobox', { name: 'Model' })
     await userEvent.type(field, 'gpt-5-mini{Enter}')
     await expect(args.onAdd).toHaveBeenCalledWith('gpt-5-mini')
     await expect(canvas.getByRole('button', { name: 'Remove gpt-5-mini' })).toBeVisible()
@@ -399,6 +393,49 @@ export const WithoutCatalog: Story = {
     await userEvent.type(field, '{Backspace}')
     await expect(args.onRemove).toHaveBeenCalledWith('gpt-5.2')
     await expect(body.queryByRole('listbox')).toBeNull()
+  },
+}
+
+export const LoadingCatalog: Story = {
+  args: {
+    models: [],
+    value: [],
+    placeholder: 'Model id',
+    status: 'loading',
+    recommended: ['openai/gpt-5-mini'],
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const body = bodyOf(canvasElement)
+    await userEvent.click(canvas.getByRole('combobox', { name: 'Model' }))
+    // Loading spins inside the field while the pinned recommendations stay usable.
+    await expect(canvasElement.querySelector('.animate-spin')).toBeTruthy()
+    await expect(await body.findByRole('option', { name: /gpt-5-mini/i })).toBeVisible()
+  },
+}
+
+export const UnavailableCatalog: Story = {
+  args: {
+    models: [],
+    value: [],
+    placeholder: 'Model id',
+    status: 'error',
+    canRefresh: true,
+    error: 'The endpoint refused the request',
+    onRefresh: fn(),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const body = bodyOf(canvasElement)
+
+    await expect(canvas.getByText('The list is unavailable — type the name manually.')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Retry loading the list' }))
+    await expect(args.onRefresh).toHaveBeenCalledTimes(1)
+
+    // The row under the field owns the failure text; an empty error panel would only repeat it.
+    await userEvent.click(canvas.getByRole('combobox', { name: 'Model' }))
+    await expect(body.queryByRole('listbox')).toBeNull()
+    await expect(body.getAllByText('The list is unavailable — type the name manually.')).toHaveLength(1)
   },
 }
 

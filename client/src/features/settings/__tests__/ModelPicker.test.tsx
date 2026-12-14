@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
-import { ModelPicker, RecommendedModels, formatUsd, priceLabel } from '../ModelPicker'
+import { ModelPicker, formatUsd, priceLabel } from '../ModelPicker'
 import type { RemoteModel } from '@/services/settings/aiProviderCatalog'
 
 interface PickerOptions {
@@ -19,6 +19,11 @@ interface PickerOptions {
   /** Click the field once after rendering, which opens the list when a catalog is present. */
   open?: boolean
   disabled?: boolean
+  /** Catalog state and the explanation shown when there is no list yet. */
+  status?: 'idle' | 'loading' | 'ready' | 'error'
+  hint?: string
+  canRefresh?: boolean
+  onRefresh?: () => void
 }
 
 /** Stateful host: the picker is fully controlled, so a test needs something that keeps its value and typed text. */
@@ -27,7 +32,7 @@ function renderPicker(initialModels: RemoteModel[], options: PickerOptions = {})
   const onAdd = vi.fn()
   const onRemove = vi.fn()
 
-  function Host({ models }: { models: RemoteModel[] }) {
+  function Host({ models, hint = options.hint }: { models: RemoteModel[]; hint?: string }) {
     const [value, setValue] = useState(options.value ?? [])
     const [inputValue, setInputValue] = useState(options.text ?? '')
     const rowRef = useRef<HTMLDivElement>(null)
@@ -39,6 +44,10 @@ function renderPicker(initialModels: RemoteModel[], options: PickerOptions = {})
           anchorRef={anchored ? rowRef : undefined}
           recommended={options.recommended}
           models={models}
+          status={options.status}
+          hint={hint}
+          canRefresh={options.canRefresh}
+          onRefresh={options.onRefresh}
           value={value}
           multiple={multiple}
           disabled={disabled}
@@ -64,7 +73,13 @@ function renderPicker(initialModels: RemoteModel[], options: PickerOptions = {})
   const { rerender } = render(<Host models={initialModels} />)
   const input = screen.getByLabelText('Model') as HTMLInputElement
   if (open) fireEvent.click(input)
-  return { onAdd, onRemove, input, rerender: (models: RemoteModel[]) => rerender(<Host models={models} />) }
+  return {
+    onAdd,
+    onRemove,
+    input,
+    rerender: (models: RemoteModel[]) => rerender(<Host models={models} />),
+    rerenderWithHint: (hint: string) => rerender(<Host models={initialModels} hint={hint} />),
+  }
 }
 
 const customRowLabel = (typedText: string) => t('ai.modelAddCustom', { model: typedText })
@@ -110,12 +125,24 @@ describe('priceLabel', () => {
 })
 
 describe('ModelPicker without a catalog', () => {
-  it('is a plain text field: no list, no combobox role, no toggle', () => {
-    const { input } = renderPicker([])
+  it('keeps the combobox role and the arrow, so the list is discoverable before it loads', () => {
+    const { input } = renderPicker([], { open: false })
 
-    expect(input.getAttribute('role')).toBeNull()
+    expect(input.getAttribute('role')).toBe('combobox')
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('button', { name: t('ai.modelListToggle') })).toBeTruthy()
+
+    // Nothing to show yet: no loading, no hint, no recommendations.
+    fireEvent.click(input)
     expect(screen.queryByRole('listbox')).toBeNull()
-    expect(screen.queryByRole('button', { name: t('ai.modelListToggle') })).toBeNull()
+  })
+
+  it('opens the panel with the hint the editor passes while the key or endpoint is missing', () => {
+    renderPicker([], { hint: t('ai.modelNeedsKey') })
+
+    // A message-only popup is not a listbox; the listbox appears together with its options.
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.getByText(t('ai.modelNeedsKey'))).toBeTruthy()
   })
 
   it('commits the typed name on Enter and on a comma, and clears the field', () => {
@@ -170,6 +197,8 @@ describe('ModelPicker without a catalog', () => {
 
     expect(screen.queryByRole('listbox')).toBeNull()
     expect((chip('one') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Model') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: t('ai.modelListToggle') }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
 
@@ -292,7 +321,7 @@ describe('ModelPicker sort availability', () => {
 
     expect(screen.queryByText(t('ai.modelSortLabel'))).toBeNull()
     expect(sortButton(t('ai.modelSortPriceAsc'))).toBeNull()
-    expect(within(rowByName('Beta')).getByText('$1.00')).toBeTruthy()
+    expect(within(rowByName('Beta')).getByText(/\$1\.00/)).toBeTruthy()
     expect(visibleNames(['Alpha', 'Beta'])).toEqual(['Alpha', 'Beta'])
   })
 
@@ -340,7 +369,7 @@ describe('ModelPicker sort availability', () => {
 })
 
 describe('ModelPicker row prices', () => {
-  it('shows Free only when both prices are zero, labelled in/out amounts otherwise, and nothing without any price', () => {
+  it('shows Free only when both prices are zero, one compact in/out pair otherwise, and nothing without any price', () => {
     renderPicker([
       { id: 'both-zero', name: 'BothZero', input_price_per_million: 0, output_price_per_million: 0 },
       { id: 'zero-input', name: 'ZeroInput', input_price_per_million: 0, output_price_per_million: 0.6 },
@@ -350,15 +379,12 @@ describe('ModelPicker row prices', () => {
     expect(within(rowByName('BothZero')).getByText(t('ai.modelFree'))).toBeTruthy()
 
     const zeroInput = rowByName('ZeroInput')
-    expect(within(zeroInput).getByText(t('ai.modelPriceIn'))).toBeTruthy()
-    expect(within(zeroInput).getByText('$0.00')).toBeTruthy()
-    expect(within(zeroInput).getByText(t('ai.modelPriceOut'))).toBeTruthy()
-    expect(within(zeroInput).getByText('$0.60')).toBeTruthy()
+    expect(within(zeroInput).getByText('$0.00 / $0.60')).toBeTruthy()
     expect(within(zeroInput).queryByText(t('ai.modelFree'))).toBeNull()
 
     const noPrice = rowByName('NoPrice')
     expect(within(noPrice).queryByText(/\$/)).toBeNull()
-    expect(within(noPrice).queryByText(t('ai.modelPriceIn'))).toBeNull()
+    expect(within(noPrice).queryByText(t('ai.modelFree'))).toBeNull()
   })
 
   it('spells out both prices per million tokens in the price tooltip', () => {
@@ -418,8 +444,8 @@ describe('ModelPicker opening position', () => {
   })
 
   describe('with measured layout', () => {
-    const rowHeight = 52
-    const rowStep = 54
+    const rowHeight = 44
+    const rowStep = 46
     const listHeight = 270
     const restores: Array<() => void> = []
 
@@ -427,7 +453,7 @@ describe('ModelPicker opening position', () => {
       while (restores.length > 0) restores.pop()?.()
     })
 
-    // jsdom has no layout: report a 54px row step (52px rows plus a 2px gap) and a 270px viewport.
+    // jsdom has no layout: report a 46px row step (44px rows plus a 2px gap) and a 270px viewport.
     function mockLayout() {
       const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
         return this.getAttribute('role') === 'option' ? Array.from(this.parentElement?.children ?? []).indexOf(this) * rowStep : 0
@@ -436,7 +462,7 @@ describe('ModelPicker opening position', () => {
         return this.getAttribute('role') === 'option' ? rowHeight : 0
       })
       const client = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-        return this.getAttribute('role') === 'listbox' ? listHeight : 0
+        return this.getAttribute('data-testid') === 'model-picker-scroll' ? listHeight : 0
       })
       restores.push(() => { top.mockRestore(); height.mockRestore(); client.mockRestore() })
     }
@@ -445,19 +471,32 @@ describe('ModelPicker opening position', () => {
       mockLayout()
       renderPicker(catalog, { value: ['m10'] })
 
-      expect(screen.getByRole('listbox').scrollTop).toBe(10 * rowStep - (listHeight - rowHeight) / 2)
+      expect(screen.getByTestId('model-picker-scroll').scrollTop).toBe(10 * rowStep - (listHeight - rowHeight) / 2)
     })
 
     it('reveals a row reached with the arrow keys with the least movement', () => {
       mockLayout()
       const { input } = renderPicker(catalog, { value: ['m00'] })
-      const list = screen.getByRole('listbox')
+      const list = screen.getByTestId('model-picker-scroll')
 
       expect(list.scrollTop).toBe(0)
-      // Rows 0-4 fit the 270px viewport (5 * 54 = 270); the sixth row is the first one below the edge.
+      // Rows 0-4 fit the 270px viewport (5 * 46 = 230); the sixth row is the first one below the edge.
       for (let i = 0; i < 5; i += 1) fireEvent.keyDown(input, { key: 'ArrowDown' })
 
       expect(list.scrollTop).toBe(5 * rowStep + rowHeight - listHeight)
+    })
+
+    it('keeps the user scroll when an unrelated prop re-renders the open picker', () => {
+      mockLayout()
+      const { rerenderWithHint } = renderPicker(catalog, { value: ['m00'] })
+      const list = screen.getByTestId('model-picker-scroll')
+      list.scrollTop = 100
+      expect(list.scrollTop).toBe(100)
+
+      rerenderWithHint('Pick another')
+
+      // The scroll effect depends on the partition, not on every render or the panel style object.
+      expect(list.scrollTop).toBe(100)
     })
   })
 })
@@ -635,17 +674,66 @@ describe('ModelPicker as a plain field for one model', () => {
 
 describe('ModelPicker recommended models', () => {
   const crown = () => screen.queryAllByRole('img', { name: t('local.recommended') })
+  const recommendedGroup = () => screen.queryByRole('group', { name: t('ai.modelRecommended') })
 
-  it('marks recommended rows with the crown and leaves the sort order alone', () => {
+  it('pins recommendations above the catalog without listing them twice', () => {
     renderPicker(
       [{ id: 'z-id', name: 'Zeta' }, { id: 'a-id', name: 'Alpha' }, { id: 'm-id', name: 'Mid' }],
       { recommended: ['z-id'] },
     )
 
-    expect(visibleNames(['Alpha', 'Mid', 'Zeta'])).toEqual(['Alpha', 'Mid', 'Zeta'])
+    const section = recommendedGroup()
+    if (!section) throw new Error('Expected the pinned recommendations section')
+    expect(within(section).getByText('Zeta')).toBeTruthy()
+    // Pinned first, then the remaining catalog in its own name order.
+    expect(visibleNames(['Alpha', 'Mid', 'Zeta'])).toEqual(['Zeta', 'Alpha', 'Mid'])
+    expect(screen.getAllByRole('option')).toHaveLength(3)
     expect(crown()).toHaveLength(1)
-    expect(within(rowByName('Zeta')).getByRole('img', { name: t('local.recommended') })).toBeTruthy()
     expect(within(rowByName('Alpha')).queryByRole('img')).toBeNull()
+  })
+
+  it('offers recommendations before any catalog arrives, together with the editor hint', () => {
+    renderPicker([], { recommended: ['deepseek/deepseek-v4.1-flash-1017'], hint: t('ai.modelNeedsKey') })
+
+    expect(recommendedGroup()).toBeTruthy()
+    expect(screen.getByRole('option', { name: /deepseek\/deepseek-v4\.1-flash-1017/ })).toBeTruthy()
+    expect(screen.getByText(t('ai.modelNeedsKey'))).toBeTruthy()
+  })
+
+  it('marks a chosen recommendation as selected and toggles it off', () => {
+    const { onRemove } = renderPicker(
+      [{ id: 'z-id', name: 'Zeta' }],
+      { recommended: ['z-id'], value: ['z-id'] },
+    )
+
+    expect(rowByName('Zeta').getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(rowByName('Zeta'))
+    expect(onRemove).toHaveBeenCalledWith('z-id')
+  })
+
+  it('hides the pinned section during a search and lets the catalog answer for a recommended id', () => {
+    const { input } = renderPicker(
+      [{ id: 'z-id', name: 'Zeta' }, { id: 'a-id', name: 'Alpha' }],
+      { recommended: ['z-id'] },
+    )
+
+    fireEvent.change(input, { target: { value: 'zeta' } })
+
+    expect(recommendedGroup()).toBeNull()
+    expect(modelRows('zeta')).toHaveLength(1)
+    expect(rowByName('Zeta').getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('searches curated recommendations before any catalog arrives', () => {
+    const { input } = renderPicker([], {
+      recommended: ['openai/gpt-5-mini', 'anthropic/claude-sonnet-4'],
+      hint: t('ai.modelNeedsKey'),
+    })
+
+    fireEvent.change(input, { target: { value: 'sonnet' } })
+
+    expect(screen.queryByRole('group', { name: t('ai.modelRecommended') })).toBeNull()
+    expect(screen.getByRole('option', { name: /claude-sonnet-4/ })).toBeTruthy()
   })
 
   it('shows no crown without recommendations', () => {
@@ -655,33 +743,92 @@ describe('ModelPicker recommended models', () => {
   })
 })
 
-describe('RecommendedModels', () => {
-  it('offers each recommendation as a button, in the given order, and reports the pick', () => {
-    const onPick = vi.fn()
-    render(<RecommendedModels models={['one/a', 'two/b']} chosen={[]} onPick={onPick} />)
+describe('ModelPicker catalog status', () => {
+  it('spins a loader inside the field while the catalog is loading', () => {
+    renderPicker([], { status: 'loading' })
 
-    expect(screen.getByLabelText(t('local.recommended'))).toBeTruthy()
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['one/a', 'two/b'])
-
-    fireEvent.click(screen.getByRole('button', { name: 'two/b' }))
-    expect(onPick).toHaveBeenCalledWith('two/b')
+    const field = screen.getByRole('combobox', { name: 'Model' }).parentElement
+    if (!field) throw new Error('Expected the field wrapper')
+    expect(field.querySelector('.animate-spin')).toBeTruthy()
   })
 
-  it('leaves out what is already chosen and disappears once everything is', () => {
-    const { rerender } = render(<RecommendedModels models={['one/a', 'two/b']} chosen={['one/a']} onPick={vi.fn()} />)
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['two/b'])
+  it('reports a failed load only under the field and does not open an empty error panel', () => {
+    const onRefresh = vi.fn()
+    const { input } = renderPicker([], { status: 'error', canRefresh: true, onRefresh })
 
-    rerender(<RecommendedModels models={['one/a', 'two/b']} chosen={['one/a', 'two/b']} onPick={vi.fn()} />)
-    expect(screen.queryByLabelText(t('local.recommended'))).toBeNull()
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(screen.getByText(t('ai.modelsUnavailable'))).toBeTruthy()
+    fireEvent.click(input)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.getAllByText(t('ai.modelsUnavailable'))).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: t('ai.modelRetry') }))
+    expect(onRefresh).toHaveBeenCalledTimes(1)
   })
 
-  it('renders nothing without recommendations and disables the buttons while busy', () => {
-    const { rerender } = render(<RecommendedModels models={[]} chosen={[]} onPick={vi.fn()} />)
-    expect(screen.queryByLabelText(t('local.recommended'))).toBeNull()
+  it('does not arm the panel while a failed load has nothing to show', () => {
+    const { input, rerender } = renderPicker([], { status: 'error', multiple: false })
 
-    rerender(<RecommendedModels models={['one/a']} chosen={[]} onPick={vi.fn()} disabled />)
-    expect((screen.getByRole('button', { name: 'one/a' }) as HTMLButtonElement).disabled).toBe(true)
+    // The initial click could not open anything; the intent must not stay armed.
+    expect(screen.queryByRole('listbox')).toBeNull()
+    // Typing a manual model in plain mode is not a panel action either.
+    fireEvent.change(input, { target: { value: 'manual-model' } })
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    rerender([{ id: 'm-id', name: 'Mapped' }])
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    // A later catalog is shown only after a fresh click.
+    fireEvent.click(input)
+    expect(screen.getByRole('listbox')).toBeTruthy()
+  })
+
+  it('closes the panel when a reload leaves nothing to show and does not reopen it later', () => {
+    const { rerender } = renderPicker([{ id: 'm-id', name: 'Mapped' }], { status: 'error' })
+    expect(screen.getByRole('listbox')).toBeTruthy()
+
+    rerender([])
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    rerender([{ id: 'm-id', name: 'Mapped' }])
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('opens the custom-id row without a catalog and closes when the text is cleared', () => {
+    const { input, rerender } = renderPicker([], { status: 'error' })
+
+    fireEvent.change(input, { target: { value: 'custom-model' } })
+    expect(screen.getByRole('option', { name: customRowLabel('custom-model') })).toBeTruthy()
+
+    fireEvent.change(input, { target: { value: '' } })
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    rerender([{ id: 'm-id', name: 'Mapped' }])
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('puts the catalog size and the price legend in the panel header, with a refresh action', () => {
+    const onRefresh = vi.fn()
+    renderPicker(
+      [
+        { id: 'a-id', name: 'Alpha', input_price_per_million: 0.15, output_price_per_million: 0.6 },
+        { id: 'b-id', name: 'Beta', input_price_per_million: 0.05, output_price_per_million: 0.4 },
+      ],
+      { onRefresh, canRefresh: true },
+    )
+
+    expect(screen.getByText(t('ai.modelCount', { count: 2 }))).toBeTruthy()
+    expect(screen.getByText(t('ai.modelPriceLegend'))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: t('ai.modelRefresh') }))
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the header and refresh action when the catalog has no prices', () => {
+    const onRefresh = vi.fn()
+    renderPicker([{ id: 'a-id', name: 'Alpha' }], { onRefresh, canRefresh: true })
+
+    expect(screen.getByText(t('ai.modelCount', { count: 1 }))).toBeTruthy()
+    expect(screen.queryByText(t('ai.modelPriceLegend'))).toBeNull()
+    expect(screen.getByRole('button', { name: t('ai.modelRefresh') })).toBeTruthy()
   })
 })
 

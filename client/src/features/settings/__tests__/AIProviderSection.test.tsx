@@ -5,6 +5,7 @@ import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import AIProviderSection from '../AIProviderSection'
+import { resetModelCatalogCache } from '../useRemoteModelCatalog'
 import {
   blankProfile,
   CHECK_FRESH_MS,
@@ -91,6 +92,8 @@ async function openEdit(profile: AiProfile): Promise<HTMLElement> {
   fireEvent.click(await screen.findByLabelText(t('ai.editAria', { title: profile.model })))
   return screen.findByRole('dialog', { name: t('ai.editorEdit') })
 }
+
+beforeEach(() => { resetModelCatalogCache() })
 
 describe('AIProviderSection persistence failures', () => {
   beforeEach(() => {

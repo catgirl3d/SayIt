@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import AIProviderSection from '../AIProviderSection'
+import { resetModelCatalogCache } from '../useRemoteModelCatalog'
 import { blankProfile, type AiProfile } from '@/services/settings/aiProviderCatalog'
 
 // The editor's model field: a new service starts without a model (no seeded preset that
@@ -78,12 +79,25 @@ function typeModel(input: HTMLInputElement, text: string, commit = false) {
   if (commit) fireEvent.keyDown(input, { key: 'Enter' })
 }
 
+/**
+ * The catalog loads on its own after the key edit settles; opening the panel and waiting for a
+ * known row proves both the automatic request and the rendered catalog, not just the field role.
+ */
+async function openLoadedListbox(): Promise<HTMLElement> {
+  const field = await screen.findByRole('combobox', { name: t('ai.model') })
+  fireEvent.click(field)
+  await screen.findByRole('option', { name: /Alpha One/ }, { timeout: 2000 })
+  return screen.getByRole('listbox')
+}
+
 const chip = (id: string) => screen.queryByRole('button', { name: t('ai.removeModel', { model: id }) })
 
 async function savedWrite(): Promise<{ profiles: AiProfile[]; activeId: string }> {
   await waitFor(() => expect(profileStoreMocks.saveAiProfiles).toHaveBeenCalledTimes(1))
   return profileStoreMocks.saveAiProfiles.mock.calls[0][0] as { profiles: AiProfile[]; activeId: string }
 }
+
+beforeEach(() => { resetModelCatalogCache() })
 
 describe('AIProviderSection model field: a new service', () => {
   it('starts without a model: no chip, an empty field, and the multi-card hint', async () => {
@@ -161,8 +175,8 @@ describe('AIProviderSection model field: a new service', () => {
     fireEvent.click(chip('model-a') as HTMLElement)
     expect(chip('model-a')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
-    expect(await screen.findByRole('combobox', { name: t('ai.model') })).toBeTruthy()
+    const listbox = await openLoadedListbox()
+    expect(within(listbox).getByRole('option', { name: /Alpha One/ })).toBeTruthy()
 
     expect(chip('model-a')).toBeNull()
     expect(screen.queryAllByRole('button', { name: /^Remove / })).toHaveLength(0)
@@ -173,12 +187,9 @@ describe('AIProviderSection model field: a new service', () => {
     await fillKey()
     typeModel(input, 'model-a', true)
 
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
-    const field = await screen.findByRole('combobox', { name: t('ai.model') })
+    const listbox = await openLoadedListbox()
     expect(chip('model-a')).toBeTruthy()
 
-    fireEvent.click(field)
-    const listbox = await screen.findByRole('listbox')
     fireEvent.click(within(listbox).getByRole('option', { name: /Alpha One/ }))
     fireEvent.click(within(listbox).getByRole('option', { name: /Beta Two/ }))
     expect(chip('alpha-1')).toBeTruthy()
@@ -240,12 +251,9 @@ describe('AIProviderSection model field: an existing card', () => {
 
   it('picks the replacement from the loaded list: the text becomes the picked id and the list closes', async () => {
     const input = await openEditDialog(saved)
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
-    const field = await screen.findByRole('combobox', { name: t('ai.model') })
+    const listbox = await openLoadedListbox()
 
-    fireEvent.click(field)
     // The field holds the current model, but the list opens unfiltered.
-    const listbox = await screen.findByRole('listbox')
     expect(within(listbox).getAllByRole('option')).toHaveLength(catalog.models.length)
     fireEvent.click(within(listbox).getByRole('option', { name: /Gamma Three/ }))
 
@@ -259,8 +267,7 @@ describe('AIProviderSection model field: an existing card', () => {
 
   it('keeps the model text when the list is loaded', async () => {
     const input = await openEditDialog(saved)
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
-    await screen.findByRole('combobox', { name: t('ai.model') })
+    await openLoadedListbox()
 
     expect(input.value).toBe(saved.model)
   })
@@ -269,7 +276,8 @@ describe('AIProviderSection model field: an existing card', () => {
 describe('AIProviderSection model field: recommended models', () => {
   const openrouter: AiProfile = { ...blankProfile('openrouter'), id: 'p-or', apiKey: 'sk-or-test', model: 'deepseek/deepseek-v4.1-flash' }
   const recommended = ['deepseek/deepseek-v4.1-flash-1017', 'anthropic/claude-haiku-5.5']
-  const pick = (id: string) => screen.getByRole('button', { name: id })
+  const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pick = (id: string) => screen.getByRole('option', { name: new RegExp(escapeRegExp(id)) })
 
   async function openNewOpenRouterDialog(): Promise<HTMLInputElement> {
     profileStoreMocks.loadAiProfiles.mockResolvedValue({ profiles: [openrouter], activeId: openrouter.id })
@@ -278,25 +286,39 @@ describe('AIProviderSection model field: recommended models', () => {
     return await screen.findByLabelText(t('ai.model')) as HTMLInputElement
   }
 
-  it('offers the OpenRouter recommendations as one-click picks', async () => {
-    await openNewOpenRouterDialog()
+  async function openRecommendedPanel(): Promise<HTMLElement> {
+    const field = await screen.findByRole('combobox', { name: t('ai.model') })
+    fireEvent.click(field)
+    return await screen.findByRole('group', { name: t('ai.modelRecommended') })
+  }
 
-    expect(screen.getByLabelText(t('local.recommended'))).toBeTruthy()
-    for (const id of recommended) expect(pick(id)).toBeTruthy()
+  it('offers the OpenRouter recommendations in a pinned section before the catalog', async () => {
+    await openNewOpenRouterDialog()
+    const section = await openRecommendedPanel()
+
+    for (const id of recommended) {
+      const row = within(section).getByRole('option', { name: new RegExp(escapeRegExp(id)) })
+      expect(row.getAttribute('aria-selected')).toBe('false')
+    }
   })
 
-  it('does not show the row for a provider without recommendations', async () => {
+  it('does not show the section for a provider without recommendations', async () => {
     await openNewDialog()
+    fireEvent.click(screen.getByRole('combobox', { name: t('ai.model') }))
 
-    expect(screen.queryByLabelText(t('local.recommended'))).toBeNull()
+    expect(screen.queryByRole('group', { name: t('ai.modelRecommended') })).toBeNull()
   })
 
-  it('a pick in a new service becomes a chip and leaves the row', async () => {
-    await openNewOpenRouterDialog()
-    fireEvent.click(pick('anthropic/claude-haiku-5.5'))
+  it('a pick in a new service becomes a chip and stays visible as chosen', async () => {
+    const input = await openNewOpenRouterDialog()
+    expect(input.value).toBe('')
+    const section = await openRecommendedPanel()
+    fireEvent.click(within(section).getByRole('option', { name: /anthropic\/claude-haiku-5\.5/ }))
 
     expect(chip('anthropic/claude-haiku-5.5')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'anthropic/claude-haiku-5.5' })).toBeNull()
+    expect(input.value).toBe('')
+    expect(chip('deepseek/deepseek-v4.1-flash')).toBeNull()
+    expect(within(section).getByRole('option', { name: /anthropic\/claude-haiku-5\.5/ }).getAttribute('aria-selected')).toBe('true')
     expect(pick('deepseek/deepseek-v4.1-flash-1017')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: t('common.save') }))
@@ -304,11 +326,14 @@ describe('AIProviderSection model field: recommended models', () => {
     expect(write.profiles.map((p) => p.model)).toEqual([openrouter.model, 'anthropic/claude-haiku-5.5'])
   })
 
-  it('several picks make several cards, and the row is gone when all are chosen', async () => {
+  it('several picks make several cards and mark both recommendations as chosen', async () => {
     await openNewOpenRouterDialog()
+    const section = await openRecommendedPanel()
     for (const id of recommended) fireEvent.click(pick(id))
 
-    expect(screen.queryByLabelText(t('local.recommended'))).toBeNull()
+    for (const id of recommended) {
+      expect(within(section).getByRole('option', { name: new RegExp(escapeRegExp(id)) }).getAttribute('aria-selected')).toBe('true')
+    }
     expect(screen.getByRole('button', { name: t('ai.saveCount', { count: 2 }) })).toBeTruthy()
   })
 
@@ -316,9 +341,10 @@ describe('AIProviderSection model field: recommended models', () => {
     const input = await openEditDialog(openrouter)
     expect(input.value).toBe(openrouter.model)
 
+    await openRecommendedPanel()
     fireEvent.click(pick('deepseek/deepseek-v4.1-flash-1017'))
     expect(input.value).toBe('deepseek/deepseek-v4.1-flash-1017')
-    expect(screen.queryByRole('button', { name: 'deepseek/deepseek-v4.1-flash-1017' })).toBeNull()
+    fireEvent.click(input)
     expect(pick('anthropic/claude-haiku-5.5')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: t('common.save') }))
@@ -326,18 +352,23 @@ describe('AIProviderSection model field: recommended models', () => {
     expect(write.profiles.map((p) => p.model)).toEqual(['deepseek/deepseek-v4.1-flash-1017'])
   })
 
-  it('marks recommended rows with the crown in the loaded list', async () => {
+  it('pins recommended models with the crown once the catalog arrives', async () => {
     coreMocks.invoke.mockImplementation(async (command: string) =>
       command === 'list_remote_models'
         ? { ok: true, message: '', models: [{ id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5' }, { id: 'other/model' }] }
         : { ok: true, message: '', elapsed_ms: 1, detail: '' })
     await openNewOpenRouterDialog()
-    fireEvent.click(screen.getByRole('button', { name: t('ai.fetchModels') }))
-    fireEvent.click(await screen.findByRole('combobox', { name: t('ai.model') }))
+    await fillKey()
 
-    const listbox = await screen.findByRole('listbox')
-    const haiku = within(listbox).getByRole('option', { name: /Claude Haiku 5\.5/ })
+    const field = await screen.findByRole('combobox', { name: t('ai.model') })
+    fireEvent.click(field)
+    await screen.findByRole('option', { name: /Claude Haiku 5\.5/ }, { timeout: 2000 })
+    const listbox = screen.getByRole('listbox')
+    const recommended = within(listbox).getByRole('group', { name: t('ai.modelRecommended') })
+    const haiku = within(recommended).getByRole('option', { name: /Claude Haiku 5\.5/ })
     expect(within(haiku).getByRole('img', { name: t('local.recommended') })).toBeTruthy()
-    expect(within(listbox).getAllByRole('img', { name: t('local.recommended') })).toHaveLength(1)
+    // The curated id the endpoint did not return is still offered in the pinned section.
+    expect(within(recommended).getByRole('option', { name: /deepseek\/deepseek-v4\.1-flash-1017/ })).toBeTruthy()
+    expect(within(listbox).getByRole('option', { name: /other\/model/ })).toBeTruthy()
   })
 })
