@@ -131,18 +131,6 @@ describe('public diagnostics', () => {
     }
   })
 
-  it('classifies legacy ASR ids as cloud when the work mode is unknown', async () => {
-    state.mode = 'unknown'
-
-    for (const providerId of ['qwen_omni_flash', 'qwen_omni_turbo', 'qwen_omni_plus']) {
-      state.settings.set('cloudAsr.provider', providerId)
-      expect(await collectPublicDiagnosticsEnvironment(), providerId).toMatchObject({
-        workMode: 'unknown',
-        asrProvider: 'cloud',
-      })
-    }
-  })
-
   it('classifies an id outside both catalogs as unknown', async () => {
     state.mode = 'unknown'
     state.settings.set('cloudAsr.provider', 'custom_provider')

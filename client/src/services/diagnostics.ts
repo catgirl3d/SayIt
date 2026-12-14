@@ -9,18 +9,11 @@ import type { DiagnosticOccurrence, DiagnosticsPreview, PublicDiagnosticsEnviron
 
 const WORK_MODES = new Set(['local', 'server', 'cloud_api'])
 const ACCELERATORS = new Set(['cpu', 'cuda', 'vulkan', 'auto'])
-/**
- * ASR ids that are no longer in ASR_PROVIDERS but can remain in a `cloudAsr.provider`
- * that has not been saved since an upgrade.
- */
-const LEGACY_ASR_PROVIDER_IDS = ['qwen_omni_flash', 'qwen_omni_turbo', 'qwen_omni_plus'] as const
-// Union of cloud ASR ids, legacy ASR ids, and AI ids. The AI ids classify
-// `cloudAi.provider` when AI runs in local mode; the ASR ids are consulted only
-// when the work mode is unknown. Kept as one set on purpose because some ids
-// appear in both catalogs.
+// Union of cloud ASR ids and AI ids. The AI ids classify `cloudAi.provider`
+// when AI runs in local mode; the ASR ids are consulted only when the work mode
+// is unknown. Kept as one set on purpose because some ids appear in both catalogs.
 const CLOUD_PROVIDERS = new Set<string>([
   ...ASR_PROVIDERS.map((provider) => provider.id),
-  ...LEGACY_ASR_PROVIDER_IDS,
   ...AI_PROVIDERS.map((provider) => provider.value),
 ])
 
