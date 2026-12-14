@@ -1002,8 +1002,9 @@ export class CloudAPIProvider implements TranscriptionProvider {
         if (!this.isRunCurrent(runId)) return
       }
 
-      if (asrProvider === 'doubao_v2') {
-        // Doubao streaming
+      if (asrProvider === 'doubao_v2' && !startOpts.disableStreaming) {
+        // Doubao streams every dictation, with or without live captions, while runs that disable streaming
+        // (computer subtitles) take the buffered route.
         if (!profile) return
         const stream: ActiveRunStream = { provider: 'doubao_v2', ready: false }
         this.activeStream = stream
@@ -1056,13 +1057,14 @@ export class CloudAPIProvider implements TranscriptionProvider {
         if (!open.opened || !this.isRunCurrent(runId)) return
         if (geminiStream) geminiStream.ready = true
         addRuntimeEvent('info', 'cloud_api', 'Gemini Live streaming: ready')
-      } else if (isQwenStreamProvider(asrProvider) && realtime) {
-        // Qwen streaming: only when live captions are on and this configuration is
-        // actually ready does the run take the streaming WebSocket.
+      } else if (isQwenStreamProvider(asrProvider) && realtime && !startOpts.disableStreaming) {
+        // Qwen streaming: the run takes the streaming WebSocket only when live
+        // captions are on, this configuration is actually ready, and the run does
+        // not disable streaming.
         //   · qwen_realtime      needs a WorkspaceId (isStreamingDisplayReady gates it)
         //   · qwen_audio_stream  needs none; an API key is enough
-        // qwen3-asr-flash (non-real-time) and runs without live captions skip this branch
-        // and use the one-shot recognition below.
+        // qwen3-asr-flash (non-real-time), runs without live captions, and runs that
+        // disable streaming skip this branch and use the one-shot recognition below.
         const stream: ActiveRunStream = { provider: asrProvider, ready: false }
         this.activeStream = stream
         if (!profile) return
@@ -1085,8 +1087,8 @@ export class CloudAPIProvider implements TranscriptionProvider {
         stream.ready = true
         addRuntimeEvent('info', 'cloud_api', 'Qwen streaming: ready', { asrProvider })
       } else {
-        // Everything else (including qwen_realtime without a configured WorkspaceId) uses one-shot recognition
-        // after the recording ends
+        // Everything else (including qwen_realtime without a configured WorkspaceId and runs that disable
+        // streaming) uses one-shot recognition after the recording ends
         this.teardownPartials()
         return
       }

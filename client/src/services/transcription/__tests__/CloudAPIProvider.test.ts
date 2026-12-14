@@ -987,34 +987,63 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recognized' }))
     })
 
-    it('opens the Qwen audio stream even when streaming is disabled for the run', async () => {
+    it.each([
+      { name: 'Doubao with captions off', runId: 91, profile: doubaoProfile, streamingDisplayEnabled: false, streamPrefix: 'doubao_stream' },
+      { name: 'Doubao with captions on', runId: 92, profile: doubaoProfile, streamingDisplayEnabled: true, streamPrefix: 'doubao_stream' },
+      { name: 'Qwen realtime', runId: 93, profile: qwenProfile, streamingDisplayEnabled: true, streamPrefix: 'qwen_stream' },
+      {
+        name: 'Qwen audio stream',
+        runId: 94,
+        profile: {
+          id: 'qwen-audio-account',
+          provider: 'qwen_audio_stream',
+          apiKey: 'qwen-key',
+          appId: '',
+          model: '',
+          omniPrompt: '',
+        },
+        streamingDisplayEnabled: true,
+        streamPrefix: 'qwen_audio_stream',
+      },
+    ])('does not open a stream for a $name run that disables streaming', async ({
+      runId,
+      profile,
+      streamingDisplayEnabled,
+      streamPrefix,
+    }) => {
       mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
-        key === 'streamingDisplayEnabled' ? true : getDefault(key, fallback)
+        key === 'streamingDisplayEnabled' ? streamingDisplayEnabled : getDefault(key, fallback)
       ))
-      mocks.loadActiveAsrProfile.mockResolvedValue({
-        id: 'qwen-audio-account',
-        provider: 'qwen_audio_stream',
-        apiKey: 'qwen-key',
-        appId: '',
-        model: '',
-        omniPrompt: '',
+      mocks.loadActiveAsrProfile.mockResolvedValue(profile)
+      mocks.invoke.mockImplementation(async (command: string) => {
+        if (command === 'cloud_transcribe') return { text: 'recognized', elapsed_ms: 24 }
+        if (command.endsWith('_stream_finish')) return 'streamed'
+        return undefined
       })
-      mocks.invoke.mockImplementation(async (command: string) => (
-        command === 'qwen_audio_stream_finish' ? 'recognized' : undefined
-      ))
       const provider = new CloudAPIProvider()
       const onFinal = vi.fn()
       let resolveDone = () => {}
       const done = new Promise<void>((resolve) => { resolveDone = resolve })
       await provider.connect({ onFinal, onDone: () => resolveDone() })
+      const audio = new Uint8Array(16_000).fill(7)
 
-      expect(provider.start({ runId: 85, language: 'uk', disableStreaming: true })).toBe(true)
-      provider.sendAudio(new ArrayBuffer(16000))
-      await runToOpen('qwen_audio_stream_open')
+      expect(provider.start({ runId, language: 'uk', disableStreaming: true })).toBe(true)
+      provider.sendAudio(audio.buffer as ArrayBuffer)
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(provider.stop()).toBe(true)
       await done
 
-      expect(mocks.invoke.mock.calls.some(([command]) => command === 'qwen_audio_stream_open')).toBe(true)
+      const commands = mocks.invoke.mock.calls.map(([command]) => String(command))
+      for (const suffix of ['open', 'send', 'finish']) {
+        expect(commands).not.toContain(`${streamPrefix}_${suffix}`)
+      }
+      const cloudCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'cloud_transcribe')
+      expect(cloudCalls).toHaveLength(1)
+      const request = (cloudCalls[0][1] as {
+        request: { audio_b64: string; asr_config: { provider: string } }
+      }).request
+      expect(request.audio_b64).toBe(uint8ArrayToBase64(audio))
+      expect(request.asr_config.provider).toBe(profile.provider)
       expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recognized' }))
     })
 
