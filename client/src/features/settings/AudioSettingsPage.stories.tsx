@@ -114,6 +114,64 @@ export const VirtualDefaultAuto: Story = {
   },
 }
 
+export const MicTestBoostChange: Story = {
+  parameters: {
+    tauri: {
+      commands: {
+        list_capture_endpoints: () => virtualDefaultEndpoints,
+      },
+      settings: {
+        selectedMic: 'studio-mic',
+        micBoost: '1',
+        muteSystemAudioWhileRecording: false,
+        readySoundEnabled: true,
+        micKeepReady: false,
+      },
+    },
+  },
+  beforeEach: () => {
+    // A fake input whose level follows the gain node, so a boost change shows in the running test.
+    const gain = { value: 1 }
+    const track = { label: 'USB Studio Microphone', stop: () => {} }
+    // meta.beforeEach has already replaced navigator.mediaDevices and restores it afterwards.
+    Object.assign(navigator.mediaDevices, {
+      getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }),
+    })
+    const node = () => ({ connect: () => {}, disconnect: () => {} })
+    const sample = (index: number) => 0.012 * gain.value * Math.sin(index / 3)
+    const previousAudioContext = window.AudioContext
+    window.AudioContext = class {
+      createMediaStreamSource = node
+      createGain = () => ({ ...node(), gain })
+      createAnalyser = () => ({
+        ...node(),
+        fftSize: 256,
+        frequencyBinCount: 128,
+        getByteTimeDomainData: (data: Uint8Array) => {
+          data.forEach((_, i) => { data[i] = 128 + Math.round(sample(i) * 128) })
+        },
+        getFloatTimeDomainData: (data: Float32Array) => {
+          data.forEach((_, i) => { data[i] = sample(i) })
+        },
+      })
+      close = async () => {}
+    } as unknown as typeof AudioContext
+
+    return () => { window.AudioContext = previousAudioContext }
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    // The boost control appears once the saved settings are loaded.
+    await canvas.findByRole('radio', { name: 'Auto' })
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Test microphone' }))
+    await expect(await canvas.findByText('Quiet', {}, { timeout: 3000 })).toBeVisible()
+
+    await userEvent.click(canvas.getByRole('button', { name: '10×' }))
+    await expect(await canvas.findByText('Good', {}, { timeout: 3000 })).toBeVisible()
+  },
+}
+
 export const MicKeepReadyEnabled: Story = {
   parameters: {
     tauri: {

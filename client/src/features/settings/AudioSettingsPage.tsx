@@ -5,10 +5,20 @@ import MicrophoneSection, { type MicVolumeLevel } from './MicrophoneSection'
 import { buildMicAudioConstraints, listMicrophones } from '@/services/audio'
 import { getSetting, getSettingOrDefault, setSetting } from '@/services/store'
 import { refreshRecorderSettings } from '@/services/recorder'
-import { DEFAULT_MIC_BOOST, resolveMicBoost, type MicBoostSetting } from '@/services/defaults'
+import { DEFAULT_MIC_BOOST, resolveMicBoost, type MicBoostConfig, type MicBoostSetting } from '@/services/defaults'
 import { drawBars, resetWaveform } from '@/services/waveform'
 import { useT } from '@/i18n/useT'
 import { resolveMicPlan, type MicPlan } from '@/services/micRouting'
+
+/** What a boost change needs to reach the microphone test that is currently running. */
+interface MicTestRun {
+  /** Boost in effect for this run; null until it is picked on the page or read from the store. */
+  boost: MicBoostConfig | null
+  /** Browser AGC mode the stream was requested with; null before the request. */
+  requestedAutoGain: boolean | null
+  /** Applies a new gain to the audio graph; null until the graph exists. */
+  applyGain: ((gain: number) => void) | null
+}
 
 export default function AudioSettingsPage() {
   const t = useT()
@@ -29,8 +39,10 @@ export default function AudioSettingsPage() {
   const animRef = useRef<number>(0)
   const cleanupTestRef = useRef<(() => void) | null>(null)
   const testAttemptRef = useRef(0)
+  const testRunRef = useRef<MicTestRun | null>(null)
 
   const stopMicTest = useCallback(() => {
+    testRunRef.current = null
     if (cleanupTestRef.current) {
       cleanupTestRef.current()
       cleanupTestRef.current = null
@@ -87,12 +99,6 @@ export default function AudioSettingsPage() {
     await refreshRecorderSettings()
   }
 
-  const handleMicBoostChange = async (value: MicBoostSetting) => {
-    const next = resolveMicBoost(value).setting
-    setMicBoost(next)
-    await setSetting('micBoost', next)
-  }
-
   const toggleMuteSystemAudio = async () => {
     const next = !muteSystemAudio
     setMuteSystemAudio(next)
@@ -126,10 +132,11 @@ export default function AudioSettingsPage() {
     draw()
   }, [])
 
-  const testMic = async () => {
-    if (testing) return
+  const startMicTest = async (pickedBoost: MicBoostConfig | null) => {
     stopMicTest()
     const attempt = ++testAttemptRef.current
+    const run: MicTestRun = { boost: pickedBoost, requestedAutoGain: null, applyGain: null }
+    testRunRef.current = run
     setTesting(true)
     setVolumeLevel('idle')
     setMicError('')
@@ -160,7 +167,10 @@ export default function AudioSettingsPage() {
 
       // Mirror the constraints dictation uses: the test must exercise the same browser input
       // pipeline, including browser AGC in auto boost mode and the saved noise-suppression mode.
-      const boostConfig = resolveMicBoost(storedBoost)
+      // A boost picked on the page meanwhile wins: the stored one was requested before that write.
+      const boostConfig = run.boost ?? resolveMicBoost(storedBoost)
+      run.boost = boostConfig
+      run.requestedAutoGain = boostConfig.autoGainControl
       const noiseSuppression = Boolean(storedNoiseSuppression)
       const openStream = (deviceId: string) => navigator.mediaDevices.getUserMedia({
         audio: buildMicAudioConstraints(deviceId || undefined, boostConfig, noiseSuppression),
@@ -191,7 +201,8 @@ export default function AudioSettingsPage() {
       context = new AudioContext()
       source = context.createMediaStreamSource(stream)
       gainNode = context.createGain()
-      gainNode.gain.value = boostConfig.gain
+      // run.boost rather than boostConfig: the gain may have been changed while the stream opened.
+      gainNode.gain.value = run.boost.gain
       source.connect(gainNode)
       analyser = context.createAnalyser()
       analyser.fftSize = 256
@@ -218,9 +229,23 @@ export default function AudioSettingsPage() {
         else setVolumeLevel('normal')
       }, 500)
 
-      const timerId = setTimeout(() => {
-        stopMicTest()
-      }, 5000)
+      let timerId: ReturnType<typeof setTimeout> | undefined
+      const armStopTimer = () => {
+        clearTimeout(timerId)
+        timerId = setTimeout(() => {
+          stopMicTest()
+        }, 5000)
+      }
+      armStopTimer()
+
+      const graphGain = gainNode
+      run.applyGain = (gain) => {
+        graphGain.gain.value = gain
+        // The verdict keeps the loudest level heard, so it starts over with the new gain,
+        // and the user gets the full test window to judge it.
+        peakRms = 0
+        armStopTimer()
+      }
 
       const cleanup = () => {
         clearTimeout(timerId)
@@ -247,6 +272,30 @@ export default function AudioSettingsPage() {
       setMicError(msg)
       setVolumeLevel('idle')
     }
+  }
+
+  const testMic = () => {
+    if (testing) return
+    void startMicTest(null)
+  }
+
+  const applyBoostToRunningTest = (next: MicBoostConfig) => {
+    const run = testRunRef.current
+    if (!run) return
+    // Browser AGC is a capture constraint, so switching it needs a new stream.
+    if (run.requestedAutoGain !== null && run.requestedAutoGain !== next.autoGainControl) {
+      void startMicTest(next)
+      return
+    }
+    run.boost = next
+    run.applyGain?.(next.gain)
+  }
+
+  const handleMicBoostChange = async (value: MicBoostSetting) => {
+    const next = resolveMicBoost(value)
+    setMicBoost(next.setting)
+    applyBoostToRunningTest(next)
+    await setSetting('micBoost', next.setting)
   }
 
   return (

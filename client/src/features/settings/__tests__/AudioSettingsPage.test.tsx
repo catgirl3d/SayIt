@@ -253,6 +253,194 @@ describe('AudioSettingsPage microphone test', () => {
     expect(getUserMedia).not.toHaveBeenCalled()
   })
 
+  describe('a boost change while the test runs', () => {
+    // A steady input level. The fake analyser reports it after the gain node, like the real graph.
+    const INPUT_LEVEL = 0.005
+    const gain = { value: 1 }
+
+    beforeEach(() => {
+      gain.value = 1
+      const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+      vi.stubGlobal('AudioContext', class {
+        createMediaStreamSource = node
+        createGain = () => ({ ...node(), gain })
+        createAnalyser = () => ({
+          ...node(),
+          frequencyBinCount: 128,
+          getFloatTimeDomainData: (data: Float32Array) => { data.fill(INPUT_LEVEL * gain.value) },
+        })
+        close = async () => {}
+      })
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    function fakeInput() {
+      const track = { label: microphone, stop: vi.fn() }
+      const stream = { getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream
+      return { stream, track }
+    }
+
+    function savedBoost(read: () => unknown) {
+      mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+        if (key === 'selectedMic') return ''
+        if (key === 'micBoost') return read()
+        return getDefault(key, fallback)
+      })
+    }
+
+    /** Renders the page and waits until the saved boost is on screen. */
+    async function openPage(getUserMedia: unknown) {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia, enumerateDevices: async () => visibleInputs('physical-device') },
+      })
+      const view = render(<AudioSettingsPage />)
+      await screen.findByRole('radio', { name: 'Auto' })
+      return view
+    }
+
+    const startTest = () => fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }))
+    const pickGain = (value: number) => fireEvent.click(screen.getByRole('button', { name: `${value}×` }))
+    const pickAuto = () => fireEvent.click(screen.getByRole('radio', { name: 'Auto' }))
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const requestedAutoGain = (getUserMedia: ReturnType<typeof vi.fn>, call: number) =>
+      (getUserMedia.mock.calls[call][0] as { audio: MediaTrackConstraints }).audio.autoGainControl
+
+    it('applies a picked gain to the input that is already open', async () => {
+      savedBoost(() => '3')
+      const getUserMedia = vi.fn(async () => fakeInput().stream)
+      await openPage(getUserMedia)
+      startTest()
+      await waitFor(() => expect(gain.value).toBe(3))
+
+      pickGain(10)
+
+      await waitFor(() => expect(gain.value).toBe(10))
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
+    })
+
+    it('judges the level again from the new gain', async () => {
+      savedBoost(() => '10')
+      await openPage(async () => fakeInput().stream)
+      vi.useFakeTimers()
+      startTest()
+      await advance(0)
+      await advance(600)
+      expect(screen.getByText('Good')).toBeTruthy()
+
+      pickGain(1)
+      await advance(600)
+
+      expect(screen.getByText('Quiet')).toBeTruthy()
+    })
+
+    it('gives the new gain a full five seconds', async () => {
+      savedBoost(() => '3')
+      await openPage(async () => fakeInput().stream)
+      vi.useFakeTimers()
+      startTest()
+      await advance(0)
+      await advance(4000)
+      pickGain(10)
+
+      await advance(4000)
+      expect(screen.queryByRole('button', { name: 'Test microphone' })).toBeNull()
+
+      await advance(1500)
+      expect(screen.getByRole('button', { name: 'Test microphone' })).toBeTruthy()
+    })
+
+    it('reopens the input when Auto is picked, since browser AGC is a capture constraint', async () => {
+      savedBoost(() => '3')
+      // The write is still on its way, so a reopened test cannot learn the new mode from the store.
+      mocks.setSetting.mockReturnValue(new Promise(() => {}))
+      const first = fakeInput()
+      const second = fakeInput()
+      const getUserMedia = vi.fn().mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream)
+      await openPage(getUserMedia)
+      startTest()
+      await waitFor(() => expect(gain.value).toBe(3))
+
+      pickAuto()
+
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
+      expect(first.track.stop).toHaveBeenCalledTimes(1)
+      expect(requestedAutoGain(getUserMedia, 1)).toBe(true)
+      await waitFor(() => expect(gain.value).toBe(1))
+      expect(second.track.stop).not.toHaveBeenCalled()
+    })
+
+    it('applies a gain picked while the microphone is still opening', async () => {
+      savedBoost(() => '3')
+      const opening = deferred<MediaStream>()
+      const getUserMedia = vi.fn(() => opening.promise)
+      await openPage(getUserMedia)
+      startTest()
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+
+      pickGain(10)
+      await act(async () => { opening.resolve(fakeInput().stream) })
+
+      await waitFor(() => expect(gain.value).toBe(10))
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a gain picked while the test is still reading the saved one', async () => {
+      const testRead = deferred<unknown>()
+      let reads = 0
+      // The first read is the page load, the second one belongs to the test.
+      savedBoost(() => (++reads === 1 ? '3' : testRead.promise))
+      const getUserMedia = vi.fn(async () => fakeInput().stream)
+      await openPage(getUserMedia)
+      startTest()
+
+      pickGain(10)
+      await act(async () => { testRead.resolve('3') })
+
+      await waitFor(() => expect(gain.value).toBe(10))
+    })
+
+    it('reopens with AGC when Auto is picked while the microphone is still opening', async () => {
+      savedBoost(() => '3')
+      const opening = deferred<MediaStream>()
+      const first = fakeInput()
+      const getUserMedia = vi.fn()
+        .mockReturnValueOnce(opening.promise)
+        .mockResolvedValueOnce(fakeInput().stream)
+      await openPage(getUserMedia)
+      startTest()
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+
+      pickAuto()
+
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
+      expect(requestedAutoGain(getUserMedia, 1)).toBe(true)
+      await act(async () => { opening.resolve(first.stream) })
+      expect(first.track.stop).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the microphone closed when the boost changes after the test has ended', async () => {
+      savedBoost(() => '3')
+      const getUserMedia = vi.fn(async () => fakeInput().stream)
+      await openPage(getUserMedia)
+      vi.useFakeTimers()
+      startTest()
+      await advance(0)
+      await advance(5500)
+
+      pickGain(10)
+      pickAuto()
+      await advance(100)
+
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: 'Test microphone' })).toBeTruthy()
+    })
+  })
+
   it('saves the faster recording start preference and refreshes the recorder', async () => {
     render(<AudioSettingsPage />)
     const toggle = await screen.findByRole('switch', { name: 'Faster recording start' })
