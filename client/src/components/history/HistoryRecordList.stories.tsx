@@ -203,6 +203,17 @@ export const CrossMonthDayGroups: Story = {
     records: crossMonthRecords,
     ...callbacks,
   },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const text = await canvas.findByText('Newest October note', { selector: 'p' })
+    const row = text.closest<HTMLElement>('.group')
+    if (!row) throw new Error('History record row not found')
+    const record = within(row)
+    const details = record.getByRole('button', { name: t('record.details') })
+    await userEvent.click(details)
+    await expect(details.getAttribute('aria-expanded')).toBe('true')
+    await expect(record.getByText('ASR: nova-3')).toBeTruthy()
+  },
 }
 
 export const EmptyHistory: Story = {

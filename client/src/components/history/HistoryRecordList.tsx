@@ -9,7 +9,7 @@ import { pickVoiceDurationSec } from '@/services/timeModel'
 import { invoke } from '@tauri-apps/api/core'
 import { getLocale, t } from '@/i18n'
 import { useT } from '@/i18n/useT'
-import { CUSTOM_ASR_PROVIDER, SONIOX_ASR_MODEL } from '@/lib/asrModels'
+import { CUSTOM_ASR_PROVIDER, resolveAsrDisplayModel } from '@/lib/asrModels'
 import { errorDetailText } from '@/lib/errorMessages'
 import { historyAiNotAppliedDisplay, historyFailureReasonDisplay } from '@/i18n/displayNames'
 import { addRuntimeEvent } from '@/services/debugLog'
@@ -18,25 +18,12 @@ import { AudioProgressBar } from './AudioProgressBar'
 import { AsrCorrectionDialog } from './AsrCorrectionDialog'
 import { groupByDay } from './dayGroups'
 
-/** 云 API 内部 key → 用户友好的模型 ID */
-const ASR_PROVIDER_DISPLAY: Record<string, string> = {
-  doubao_v2: 'Doubao-Seed-ASR-2.0',
-  doubao: 'Doubao-Seed-ASR',
-  qwen: 'qwen3-asr-flash',
-  qwen_omni_35_plus: 'qwen3.5-omni-plus-realtime',
-  qwen_omni_35_flash: 'qwen3.5-omni-flash-realtime',
-  qwen_omni_flash: 'qwen3-omni-flash-realtime',
-  qwen_omni_turbo: 'qwen-omni-turbo-realtime',
-  qwen_omni_plus: 'qwen3.5-omni-plus-realtime',
-  soniox: SONIOX_ASR_MODEL,
-}
-
 function asrProviderDisplay(provider: string): string {
   const prefix = `${CUSTOM_ASR_PROVIDER}:`
   if (provider.startsWith(prefix)) {
     return `${t('asrProvider.openaiCompat')} · ${provider.slice(prefix.length)}`
   }
-  return ASR_PROVIDER_DISPLAY[provider] || provider
+  return resolveAsrDisplayModel(provider)
 }
 
 function recordingDownloadErrorMessage(error: unknown): string {
