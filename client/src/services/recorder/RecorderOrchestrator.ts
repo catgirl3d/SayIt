@@ -60,6 +60,11 @@ import {
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
 import { RunHistoryWriter, type WriteRunHistoryResult } from './runHistoryWriter'
+import {
+  LATE_FINAL_GRACE_MS,
+  ProcessingTimeout,
+  type TimedOutProcessingContext,
+} from './processingTimeout'
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
@@ -85,7 +90,6 @@ const VALID_TRANSITIONS: StateTransition[] = [
   ['processing', 'idle'],
 ]
 
-const LATE_FINAL_GRACE_MS = 15000
 const MODIFIER_PTT_RELEASE_GUARD_MS = 200
 const MIC_MUTED_AUTO_CANCEL_MS = 3000
 
@@ -111,21 +115,6 @@ function classifyHistoryProviderFailure(message: string): HistoryFailReasonCode 
     default:
       return 'provider_failed'
   }
-}
-
-interface TimedOutProcessingContext {
-  runId: number
-  timedOutAt: number
-  audioDurationSec: number
-  wallTimeSec: number
-  suppressLateFinalInsertion: boolean
-  promptResolution: PromptResolution | null
-  appContext: ActiveAppContext | null
-  audioChunks: ArrayBuffer[]
-  probeResult: ProbeResult | null
-  /** Mode of the run that timed out. The provider mode can change before the record is written,
-   *  and the History record must keep the mode the recording was made in. */
-  workMode: WorkMode
 }
 
 interface ResetToIdleOptions {
@@ -185,14 +174,14 @@ export class RecorderOrchestrator {
   private activeRunId = 0
   private run: RunContext = createRunContext()
   private readonly recording = new RecordingAccumulator()
-  /** A late final is finishing history/insertion; during this time a new recording must not reuse the Provider. */
-  private finalizingLateRunId = 0
   /** Token of the active dismissible card; rejects dismissal events queued for a replaced card. */
   private activeFallbackToken = 0
   /** Guards against re-entrant startRecording calls during async setup and latches an early PTT release. */
   private readonly startHandshake = new StartHandshake()
-  private processingTimeoutId: ReturnType<typeof setTimeout> | null = null
-  private timedOutProcessingContext: TimedOutProcessingContext | null = null
+  private readonly processingTimeout = new ProcessingTimeout({
+    isRunCurrent: (runId) => this.isRunCurrent(runId),
+    onGraceExpired: (context) => this.handleLateFinalGraceExpired(context),
+  })
   private readonly history = new RunHistoryWriter((runId) => this.isRunCurrent(runId))
 
   private handsFreeMode = false
@@ -253,8 +242,8 @@ export class RecorderOrchestrator {
       set recordedChunks(value) { recorder.recording.chunks = value },
       get finalHandledInCurrentRun() { return recorder.run.completion === 'settled' },
       set finalHandledInCurrentRun(value) { recorder.run.completion = value ? 'settled' : 'open' },
-      get processingTimeoutId() { return recorder.processingTimeoutId },
-      set processingTimeoutId(value) { recorder.processingTimeoutId = value },
+      get processingTimeoutId() { return recorder.processingTimeout.timerId },
+      set processingTimeoutId(value) { recorder.processingTimeout.timerId = value },
       get cachedProbeResult() { return recorder.run.probeResult },
       set cachedProbeResult(value) { recorder.run.probeResult = value },
       get currentActiveAppContext() { return recorder.run.appContext },
@@ -265,10 +254,10 @@ export class RecorderOrchestrator {
       set cachedPresets(value) { recorder.settings.setPromptPresets(value) },
       get cachedUserStats() { return recorder.settings.current.userStats },
       set cachedUserStats(value) { recorder.settings.setUserStats(value) },
-      get finalizingLateRunId() { return recorder.finalizingLateRunId },
-      set finalizingLateRunId(value) { recorder.finalizingLateRunId = value },
-      get timedOutProcessingContext() { return recorder.timedOutProcessingContext },
-      set timedOutProcessingContext(value) { recorder.timedOutProcessingContext = value },
+      get finalizingLateRunId() { return recorder.processingTimeout.finalizingLateRunId },
+      set finalizingLateRunId(value) { recorder.processingTimeout.finalizingLateRunId = value },
+      get timedOutProcessingContext() { return recorder.processingTimeout.timedOutContext },
+      set timedOutProcessingContext(value) { recorder.processingTimeout.timedOutContext = value },
       get activeFallbackToken() { return recorder.activeFallbackToken },
       set activeFallbackToken(value) { recorder.activeFallbackToken = value },
       get osMicMuted() { return recorder.volume.systemMuteConfirmed },
@@ -304,8 +293,7 @@ export class RecorderOrchestrator {
         this.state !== 'idle'
         || this.startHandshake.isStarting()
         || this.activeRunId !== 0
-        || this.finalizingLateRunId !== 0
-        || this.timedOutProcessingContext !== null
+        || this.processingTimeout.isBusy()
       ))
     if (localDictationActive || this.activeSubtitleMode === 'local') throw new Error(t('filesBusy'))
     this.fileTranscriptionReservation = { blockedMode: mode }
@@ -330,9 +318,7 @@ export class RecorderOrchestrator {
   private finishRun(runId: number) {
     if (runId === 0) return
     this.history.forgetPending(runId)
-    if (this.timedOutProcessingContext?.runId === runId) {
-      this.timedOutProcessingContext = null
-    }
+    this.processingTimeout.forgetRun(runId)
     if (this.activeRunId === runId) {
       this.activeRunId = 0
       this.run.mode = null
@@ -449,8 +435,8 @@ export class RecorderOrchestrator {
   async acquireSystemAudio(): Promise<void> {
     const mode = this.provider.mode
     if (this.subtitleModeActive || this.state !== 'idle' || this.startHandshake.isStarting()
-      || this.run.textInsertionInFlight || this.finalizingLateRunId !== 0
-      || this.activeRunId !== 0 || this.timedOutProcessingContext) {
+      || this.run.textInsertionInFlight || this.processingTimeout.isBusy()
+      || this.activeRunId !== 0) {
       throw new Error(t('systemAudio.busy'))
     }
     if (mode === 'local' && !this.fileTranscriptionAdmissionReady) throw new Error(t('filesUnavailable'))
@@ -627,7 +613,7 @@ export class RecorderOrchestrator {
   }
 
   cleanup() {
-    this.clearProcessingTimeout()
+    this.processingTimeout.clearTimer()
     this.clearMicMutedAutoCancelTimer()
     this.micMuteProbeSequence++
     this.overlayService.dispose()
@@ -706,13 +692,6 @@ export class RecorderOrchestrator {
     return true
   }
 
-  private clearProcessingTimeout() {
-    if (this.processingTimeoutId) {
-      clearTimeout(this.processingTimeoutId)
-      this.processingTimeoutId = null
-    }
-  }
-
   private clearMicMutedAutoCancelTimer() {
     if (this.micMutedAutoCancelId) {
       clearTimeout(this.micMutedAutoCancelId)
@@ -782,7 +761,7 @@ export class RecorderOrchestrator {
       handsFreeMode: this.handsFreeMode,
       textInsertionInFlight: this.run.textInsertionInFlight,
     })
-    this.clearProcessingTimeout()
+    this.processingTimeout.clearTimer()
     this.clearMicMutedAutoCancelTimer()
     this.micMuteProbeSequence++
     if (this.handsFreeAutoStopId) {
@@ -801,7 +780,7 @@ export class RecorderOrchestrator {
     this.volume = createVolumeState()
     clearCapturedInsertionTarget()
     if (!options?.preserveLateFinalContext) {
-      this.timedOutProcessingContext = null
+      this.processingTimeout.dropTimedOutRun()
     }
     this.transition('idle')
     if (!options?.keepOverlay) {
@@ -976,8 +955,8 @@ export class RecorderOrchestrator {
 
     const canceledRunId = this.activeRunId
     const historyArtifact = this.history.takePending(canceledRunId)
-    this.clearProcessingTimeout()
-    this.timedOutProcessingContext = null
+    this.processingTimeout.clearTimer()
+    this.processingTimeout.dropTimedOutRun()
     this.run.processingCancelable = false
     this.provider.cancel()
     this.recording.discardAudio()
@@ -1039,7 +1018,7 @@ export class RecorderOrchestrator {
 
   private settleEmptyAsr(runId: number, result: ASRResult) {
     // An empty ASR result is terminal for this run and suppresses protocol failure handling.
-    this.clearProcessingTimeout()
+    this.processingTimeout.clearTimer()
 
     const {
       audioDurationSec: audioDur,
@@ -1106,7 +1085,7 @@ export class RecorderOrchestrator {
     this.run.completion = 'settled'
     // The first processing final cancels the timeout synchronously in the callback, so the
     // final and the timeout cannot both finish the run.
-    this.clearProcessingTimeout()
+    this.processingTimeout.clearTimer()
     this.run.finalReceivedAt = Date.now()
 
     const localAudioDur = this.recording.audioDurationSec()
@@ -1137,7 +1116,7 @@ export class RecorderOrchestrator {
   }
 
   private handleLateFinal(result: FinalResult) {
-    const lateContext = this.consumeTimedOutProcessingContext()
+    const lateContext = this.processingTimeout.takeLateFinal()
     if (!lateContext) return
 
     addRuntimeEvent('warn', 'recorder', 'Received a late final result for a timed-out session', {
@@ -1152,12 +1131,78 @@ export class RecorderOrchestrator {
     // arrives after the next start cannot clear the new session.
     this.provider.cancel()
     if (this.provider.mode === 'server') this.ensureConnection()
-    this.finalizingLateRunId = lateContext.runId
-    void this.processFinalResult(result, lateContext, {
-      allowInsertionWhenIdle: true,
-      source: 'late_after_timeout',
-    }).finally(() => {
-      if (this.finalizingLateRunId === lateContext.runId) this.finalizingLateRunId = 0
+    void this.processingTimeout.finalizeLate(
+      lateContext.runId,
+      () => this.processFinalResult(result, lateContext, {
+        allowInsertionWhenIdle: true,
+        source: 'late_after_timeout',
+      }),
+    )
+  }
+
+  /**
+   * The processing deadline of the run passed: holds a snapshot of the run for a late final and
+   * returns to idle. A run that is no longer processing, or is inserting its text, is left alone.
+   */
+  private handleProcessingTimeout(
+    runId: number,
+    stopped: { audioDur: number; wallTimeSec: number; processingTimeoutMs: number },
+  ) {
+    const { audioDur, wallTimeSec, processingTimeoutMs } = stopped
+    if (this.state !== 'processing' || !this.isRunCurrent(runId)) return
+    if (this.run.textInsertionInFlight) {
+      addRuntimeEvent(
+        'warn',
+        'recorder',
+        'Processing timed out while text insertion is active; extending wait',
+      )
+      return
+    }
+    const timedOutCtx: TimedOutProcessingContext = {
+      runId,
+      timedOutAt: Date.now(),
+      workMode: this.provider.mode,
+      audioDurationSec: audioDur,
+      wallTimeSec,
+      suppressLateFinalInsertion: this.settings.current.suppressLateFinalInsertion,
+      promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
+      appContext: this.run.appContext ? { ...this.run.appContext } : null,
+      audioChunks: this.recording.snapshot().audioChunks,
+      probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
+    }
+    addRuntimeEvent('warn', 'recorder', 'Processing timed out; returning to idle', {
+      audioSec: audioDur,
+      timeoutMs: processingTimeoutMs,
+      lateFinalGraceMs: LATE_FINAL_GRACE_MS,
+    })
+
+    // Safety net: if no late final arrives within the grace period, the recording is saved
+    // to History (flagged as an empty result) so the user can "re-recognize" it there and a
+    // timeout does not lose the whole recording. resetToIdle does not clear the recording
+    // accumulator, but the next recording resets it, so the write works from the audio and
+    // metadata snapshot held by timedOutCtx instead of the live recorder fields.
+    this.processingTimeout.holdTimedOutRun(timedOutCtx)
+    this.resetToIdle({ preserveLateFinalContext: true })
+  }
+
+  /**
+   * No late final arrived within the grace period: shows the timeout card, retires the provider
+   * session and saves the recording to History for a retry.
+   */
+  private handleLateFinalGraceExpired(timedOutCtx: TimedOutProcessingContext) {
+    // Retire the old Provider session before saving timeout recovery asynchronously; server mode
+    // must rotate its socket so final/done/error events from this generation cannot leak into
+    // the next one.
+    this.presentFailureCard(
+      timedOutCtx.runId,
+      t('recorder.processingTimeoutTitle'),
+      t('recorder.processingTimeoutDetail'),
+    )
+    this.provider.cancel()
+    if (this.provider.mode === 'server') this.ensureConnection()
+    void this.persistTimedOutRunHistory(timedOutCtx, 'grace_expired').then((hasSavedAudio) => {
+      this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', timedOutCtx.runId)
+      this.finishRun(timedOutCtx.runId)
     })
   }
 
@@ -1166,7 +1211,7 @@ export class RecorderOrchestrator {
     if (this.run.completion === 'settled') return
     if (this.run.textInsertionInFlight) return
     const runId = this.activeRunId
-    this.clearProcessingTimeout()
+    this.processingTimeout.clearTimer()
     if (this.run.completion === 'asr_text') {
       this.finishRun(runId)
       this.resetToIdle()
@@ -1211,7 +1256,7 @@ export class RecorderOrchestrator {
     }
     const friendlyFailure = describeProviderError(msg)
     addRuntimeEvent('error', 'backend', msg)
-    this.clearProcessingTimeout()
+    this.processingTimeout.clearTimer()
     this.run.processingCancelable = false
     this.run.completion = 'settled'
 
@@ -1286,7 +1331,7 @@ export class RecorderOrchestrator {
 
     // Cancel the processing timeout — we're handling the result now.
     if (this.state === 'processing') {
-      this.clearProcessingTimeout()
+      this.processingTimeout.clearTimer()
     }
 
     // 始终使用本次 final 携带的 probe 快照，不能读取可能已被下一次录音覆盖的实例字段。
@@ -1497,13 +1542,13 @@ export class RecorderOrchestrator {
       || this.state !== 'idle'
       || this.startHandshake.isStarting()
       || this.run.textInsertionInFlight
-      || this.finalizingLateRunId !== 0
+      || this.processingTimeout.finalizingLateRunId !== 0
     ) {
       addRuntimeEvent('info', 'recorder', 'Ignored start-recording request', {
         state: this.state,
         locked: this.startHandshake.isStarting(),
         textInsertionInFlight: this.run.textInsertionInFlight,
-        finalizingLateRunId: this.finalizingLateRunId,
+        finalizingLateRunId: this.processingTimeout.finalizingLateRunId,
       })
       return false
     }
@@ -1672,10 +1717,9 @@ export class RecorderOrchestrator {
     // that can still save the timed-out recording; it is started first and not awaited (the
     // new recording must not wait on disk). It works from the context snapshot alone, so the
     // run reset below cannot affect it.
-    const timedOutContext = this.timedOutProcessingContext
+    const timedOutContext = this.processingTimeout.takeTimedOutRun()
     if (timedOutContext) {
       void this.persistTimedOutRunHistory(timedOutContext, 'new_recording')
-      this.timedOutProcessingContext = null
       provider.cancel()
       this.finishRun(timedOutContext.runId)
     }
@@ -1685,7 +1729,6 @@ export class RecorderOrchestrator {
     this.run = createRunContext(providerMode)
     this.activeFallbackToken = 0
     this.startHandshake.begin()
-    this.timedOutProcessingContext = null
     this.clearMicMutedAutoCancelTimer()
     this.volume = resetVolumeMute(this.volume)
 
@@ -2063,60 +2106,10 @@ export class RecorderOrchestrator {
       timeoutMs: processingTimeoutMs,
     })
     this.overlayService.showThinking(audioDur, runId, { ai: aiEligibleForThisRun })
-    this.processingTimeoutId = setTimeout(() => {
-      if (this.state !== 'processing' || !this.isRunCurrent(runId)) return
-      if (this.run.textInsertionInFlight) {
-        addRuntimeEvent('warn', 'recorder', 'Processing timed out while text insertion is active; extending wait')
-        return
-      }
-      const timedOutCtx: TimedOutProcessingContext = {
-        runId,
-        timedOutAt: Date.now(),
-        workMode: this.provider.mode,
-        audioDurationSec: audioDur,
-        wallTimeSec,
-        suppressLateFinalInsertion: this.settings.current.suppressLateFinalInsertion,
-        promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
-        appContext: this.run.appContext ? { ...this.run.appContext } : null,
-        audioChunks: this.recording.snapshot().audioChunks,
-        probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
-      }
-      this.timedOutProcessingContext = timedOutCtx
-      addRuntimeEvent('warn', 'recorder', 'Processing timed out; returning to idle', {
-        audioSec: audioDur,
-        timeoutMs: processingTimeoutMs,
-        lateFinalGraceMs: LATE_FINAL_GRACE_MS,
-      })
-
-      // Safety net: if no late final arrives within the grace period, the recording is saved
-      // to History (flagged as an empty result) so the user can "re-recognize" it there and a
-      // timeout does not lose the whole recording. resetToIdle does not clear the recording
-      // accumulator, but the next recording resets it, so the write works from the audio and
-      // metadata snapshot held by timedOutCtx instead of the live recorder fields.
-      window.setTimeout(() => {
-        // Skip if the context is gone: onFinal consumed it during the grace period (the late
-        // final is already in History), or a new recording retired it (startRecordingInner has
-        // already saved this run's record). Either way exactly one record exists per run.
-        if (this.timedOutProcessingContext !== timedOutCtx || !this.isRunCurrent(timedOutCtx.runId)) return
-        // The grace period has expired, so reject late results. Retire the old Provider session
-        // before saving timeout recovery asynchronously; server mode must rotate its socket so
-        // final/done/error events from this generation cannot leak into the next one.
-        this.timedOutProcessingContext = null
-        this.presentFailureCard(
-          timedOutCtx.runId,
-          t('recorder.processingTimeoutTitle'),
-          t('recorder.processingTimeoutDetail'),
-        )
-        this.provider.cancel()
-        if (this.provider.mode === 'server') this.ensureConnection()
-        void this.persistTimedOutRunHistory(timedOutCtx, 'grace_expired').then((hasSavedAudio) => {
-          this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', timedOutCtx.runId)
-          this.finishRun(timedOutCtx.runId)
-        })
-      }, LATE_FINAL_GRACE_MS)
-
-      this.resetToIdle({ preserveLateFinalContext: true })
-    }, processingTimeoutMs)
+    this.processingTimeout.armTimer(
+      processingTimeoutMs,
+      () => this.handleProcessingTimeout(runId, { audioDur, wallTimeSec, processingTimeoutMs }),
+    )
   }
 
   // ── Toggle / hands-free ──
@@ -2328,19 +2321,6 @@ export class RecorderOrchestrator {
 
   private computeProcessingTimeoutMs(audioDurationSec: number) {
     return _computeProcessingTimeoutMs(audioDurationSec, this.provider.mode)
-  }
-
-  private consumeTimedOutProcessingContext() {
-    const context = this.timedOutProcessingContext
-    if (!context) return null
-    if (!this.isRunCurrent(context.runId)) {
-      this.timedOutProcessingContext = null
-      return null
-    }
-    // 超过 15 秒时把 context 留给已排队的宽限期兜底定时器，避免双方都放弃收尾。
-    if (Date.now() - context.timedOutAt > LATE_FINAL_GRACE_MS) return null
-    this.timedOutProcessingContext = null
-    return context
   }
 
   private async processFinalResult(
