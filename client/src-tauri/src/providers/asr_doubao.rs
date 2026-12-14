@@ -328,7 +328,12 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
     if let Some(missing) = auth.missing_field() {
         return TestResult {
             ok: false,
-            message: format!("{} has not been configured", missing),
+            message: diag::fail_code(
+                SCOPE,
+                "credentials",
+                ErrorCode::ProviderBadKey,
+                format!("{} has not been configured", missing),
+            ),
             elapsed_ms: 0,
             detail: String::new(),
         };
@@ -608,5 +613,27 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.text, "hello");
+    }
+
+    /// A missing credential fails before any network I/O, and carries the provider_bad_key code.
+    #[tokio::test]
+    async fn missing_credential_is_reported_with_an_error_code() {
+        let config = AsrProviderConfig {
+            provider: "doubao".to_string(),
+            api_key: String::new(),
+            app_id: String::new(),
+            extra: serde_json::Value::Null,
+        };
+
+        let result = test_connection(&config).await;
+
+        assert!(!result.ok);
+        assert_eq!(
+            envelope(&result.message).0,
+            "provider_bad_key",
+            "{}",
+            result.message
+        );
+        assert_eq!(result.elapsed_ms, 0);
     }
 }

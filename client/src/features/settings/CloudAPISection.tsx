@@ -146,8 +146,18 @@ async function runAsrTest(
     try {
       const result = await testAsrConnection(profile, language)
       if (!result.ok) {
-        const message = result.message || t('asr.msg.liveHandshakeFailed')
-        return { kind: 'handshake', ok: false, check: { ok: false, at: Date.now(), reason: message }, message }
+        if (!result.message) {
+          const message = t('asr.msg.liveHandshakeFailed')
+          return { kind: 'handshake', ok: false, check: { ok: false, at: Date.now(), reason: message }, message }
+        }
+        const friendly = describeProviderError(result.message)
+        return {
+          kind: 'handshake',
+          ok: false,
+          check: { ok: false, at: Date.now(), reason: friendly.message },
+          message: t('asr.msg.testFailed', { message: friendly.message }),
+          detail: friendly.detail,
+        }
       }
       return { kind: 'handshake', ok: true, check: { ok: true, at: Date.now() }, message: t('asr.msg.liveHandshakeOk') }
     } catch (err) {

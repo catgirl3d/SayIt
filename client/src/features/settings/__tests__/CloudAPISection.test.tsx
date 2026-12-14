@@ -435,6 +435,22 @@ describe('CloudAPISection Deepgram Flux', () => {
     expect(coreMocks.invoke).not.toHaveBeenCalledWith('cloud_transcribe', expect.anything())
   })
 
+  it('shows the friendly reason instead of the raw envelope when the Flux handshake is rejected', async () => {
+    diagnosticsMocks.testAsrConnection.mockResolvedValue({
+      ok: false,
+      message: 'sayit_error:provider_bad_key:Deepgram Flux handshake rejected (HTTP 401)',
+    })
+
+    render(<CloudAPISection speechLanguage="en" />)
+    fireEvent.click(await screen.findByLabelText(t('asr.testAria', { title: 'Deepgram Flux' })))
+
+    await waitFor(() => expect(document.body.textContent).toContain(t('err.provider.badKey')))
+    expect(document.body.textContent).not.toContain('sayit_error:')
+    expect(profileStoreMocks.saveAsrProfileChecks).toHaveBeenCalledWith([
+      { profile: fluxProfile, check: { ok: false, at: expect.any(Number), reason: t('err.provider.badKey') } },
+    ])
+  })
+
   it('runs Test all for a Flux-only list without preparing audio', async () => {
     profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [fluxProfile], activeId: '' })
     profileStoreMocks.saveAsrProfileChecks.mockResolvedValue({ profiles: [fluxProfile], activeId: '' })

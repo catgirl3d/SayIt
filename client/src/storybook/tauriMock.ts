@@ -108,7 +108,11 @@ function cloneJsonValue(value: JsonValue): JsonValue {
   if (Array.isArray(value)) return value.map(cloneJsonValue)
 
   const clone: Record<string, JsonValue> = {}
-  for (const [key, child] of Object.entries(value)) clone[key] = cloneJsonValue(child)
+  const children: Array<[string, JsonValue | undefined]> = Object.entries(value)
+  for (const [key, child] of children) {
+    // Mirror JSON IPC: an undefined object property is dropped, so the clone must not keep the key.
+    if (child !== undefined) clone[key] = cloneJsonValue(child)
+  }
   return clone
 }
 
@@ -121,7 +125,10 @@ function isJsonValue(value: unknown): value is JsonValue {
   if (Array.isArray(value)) return value.every(isJsonValue)
   if (typeof value !== 'object') return false
 
-  return Object.values(value).every(isJsonValue)
+  // JSON IPC (JSON.stringify) drops undefined object properties, so only those may be undefined.
+  // Undefined array items and top-level values stay rejected.
+  const children: unknown[] = Object.values(value)
+  return children.every((child) => child === undefined || isJsonValue(child))
 }
 
 function asRecord(args: InvokeArgs | undefined, command: string): Record<string, unknown> {

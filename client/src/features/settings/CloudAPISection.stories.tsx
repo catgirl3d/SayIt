@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, within } from 'storybook/test'
+import { t } from '@/i18n'
 import CloudAPISection from './CloudAPISection'
 import type { AsrProfile } from '@/services/settings/asrProviderCatalog'
 
@@ -181,6 +182,32 @@ export const FluxLiveOnly: Story = {
     await expect(await canvas.findByText('Subtitles only', { exact: true })).toBeVisible()
     await userEvent.click(await canvas.findByRole('radio', { name: /Deepgram Flux/i }))
     await expect(await canvas.findByText(/cannot be selected for normal dictation/i)).toBeVisible()
+  },
+}
+
+export const FluxTestRejectedKey: Story = {
+  args: { speechLanguage: 'en' },
+  parameters: {
+    tauri: {
+      commands: {
+        test_asr_connection: () => ({
+          ok: false,
+          message: 'sayit_error:provider_bad_key:Deepgram Flux handshake rejected (HTTP 401)',
+          elapsed_ms: 120,
+          detail: '',
+        }),
+        // Saving a profile refreshes the mode status, which lists downloaded local models; this story has none.
+        list_downloaded_models: () => [],
+      },
+      settings: settingsFor(configuredProfiles, 'asr-storybook-deepgram'),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByLabelText(t('asr.testAria', { title: 'Deepgram Flux' })))
+    const badKeyMessages = await canvas.findAllByText(t('err.provider.badKey'), { exact: false })
+    await expect(badKeyMessages[0]).toBeVisible()
+    expect(canvasElement.textContent).not.toContain('sayit_error:')
   },
 }
 

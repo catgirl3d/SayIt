@@ -19,6 +19,18 @@ const groqWhisperProfile = {
   omniPrompt: '',
 } satisfies AsrProfile
 
+const sonioxProfile = {
+  id: 'asr-storybook-soniox',
+  provider: 'soniox',
+  model: 'stt-async-v6',
+  apiKey: 'storybook-placeholder',
+  appId: '',
+  console: 'new',
+  otherKey: '',
+  workspaceId: '',
+  omniPrompt: '',
+} satisfies AsrProfile
+
 const meta = {
   title: 'settings/DiagnosticsPage',
   component: DiagnosticsPage,
@@ -69,6 +81,42 @@ export const CloudAsrManualOnly: Story = {
     // Leave the shared provider in the suite's default Server mode. A CloudAPIProvider
     // left behind by this story would close its streams through unmocked commands when
     // a later story reconnects.
+    await setSetting('workMode', 'server')
+    await initProviderFromStore()
+  },
+}
+
+export const CloudAsrRejectedKey: Story = {
+  parameters: {
+    tauri: {
+      commands: {
+        test_asr_connection: () => ({
+          ok: false,
+          message: 'sayit_error:provider_bad_key:Soniox rejected the key (HTTP 401)',
+          elapsed_ms: 120,
+          detail: '',
+        }),
+      },
+      settings: {
+        workMode: 'cloud_api',
+        aiEnabled: false,
+        'speechInput.language': 'en',
+        'cloudAsr.profiles': [sonioxProfile],
+        'cloudAsr.activeProfileId': sonioxProfile.id,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const asrLabel = await canvas.findByText(t('diagnostics.health.asr'))
+    const asrRow = within(asrLabel.closest('div') as HTMLElement)
+    // The readable reason is the row headline; the provider's own text sits below it.
+    await expect(await asrRow.findByText(t('err.provider.badKey'), { exact: false })).toBeVisible()
+    await expect(await asrRow.findByText('Soniox rejected the key (HTTP 401)')).toBeVisible()
+    expect(canvasElement.textContent).not.toContain('sayit_error:')
+  },
+  afterEach: async () => {
+    // Same reset as CloudAsrManualOnly: leave the shared provider in Server mode.
     await setSetting('workMode', 'server')
     await initProviderFromStore()
   },
