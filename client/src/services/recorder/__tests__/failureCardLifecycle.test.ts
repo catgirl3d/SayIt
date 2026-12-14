@@ -107,6 +107,7 @@ import { OverlayService } from '../OverlayService'
 import { MAX_RECORDING_SEC } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
+import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
 
 function deferred<T = void>() {
@@ -2952,6 +2953,152 @@ describe('start handshake', () => {
     stopGate.resolve()
     await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
     recorder.cleanup()
+  })
+})
+
+describe('run completion', () => {
+  it('ignores a duplicate final result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 301, 1, 'processing')
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onFinal?.(makeFinal())
+    callbacks.onFinal?.(makeFinal())
+
+    await waitForCompletedFinal(recorder)
+    expect(harness.addHistory).toHaveBeenCalledTimes(1)
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+  })
+
+  it('ignores late ASR and done callbacks while the final is being written', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 302, 1, 'processing')
+    const historyGate = deferred<void>()
+    harness.addHistory.mockReturnValueOnce(historyGate.promise)
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    callbacks.onDone?.()
+    await flushMicrotasks()
+
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(false)
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'failure' && payload.failureTitle === t('recorder.protocolIncompleteTitle')
+    ))).toBe(false)
+    expect(recorder.getState()).toBe('processing')
+
+    historyGate.resolve()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'recognized words' }),
+    ))
+    await flushMicrotasks()
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+  })
+
+  it('ignores a warning that arrives after an empty ASR result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 303, 1, 'processing')
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    callbacks.onWarning?.(DEEPGRAM_KEYTERM_LIMIT)
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(true))
+    expect(JSON.stringify(harness.invoke.mock.calls)).not.toContain(t('asr.deepgramKeytermLimitToast'))
+  })
+
+  it('accepts a warning after non-empty ASR while the final is still pending', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 307, 1, 'processing')
+    recorder.testSeam().cachedProbeResult = {
+      editable: true,
+      hwnd: '0x1',
+      process: 'Editor',
+      detail: 'editable',
+    }
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onASR?.({ text: 'partial transcript', asrMs: 4, durationSec: 1 })
+    callbacks.onWarning?.(DEEPGRAM_KEYTERM_LIMIT)
+    callbacks.onFinal?.(makeFinal())
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: t('asr.deepgramKeytermLimitToast'),
+      toastTone: 'warn',
+    }))
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+  })
+
+  it('closes the run for late callbacks when Esc cancels the recording', async () => {
+    const recorder = new RecorderOrchestrator()
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'isReady').mockReturnValue(true)
+    vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    await recorder.init()
+    prepareRun(recorder, 304, 1, 'recording')
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    pressEscapeWhileRecording(304)
+    callbacksFor(recorder).onDone?.()
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+
+    stopGate.resolve()
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastCanceled'))
+    ))).toBe(true)
+  })
+
+  it('characterizes current behavior: an error after a settled final still takes over the run', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 305, 1, 'processing')
+    const historyGate = deferred<void>()
+    harness.addHistory.mockReturnValueOnce(historyGate.promise)
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    callbacks.onError?.('boom')
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'failure',
+      failureTitle: t('recorder.recognitionFailedTitle'),
+    })
+
+    historyGate.resolve()
+    await flushMicrotasks()
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(0)
+  })
+
+  it('starts a new run with an open completion state', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 306, 1, 'processing')
+    const firstCallbacks = callbacksFor(recorder)
+    firstCallbacks.onASR?.({ text: 'first transcript', asrMs: 4, durationSec: 1 })
+    firstCallbacks.onDone?.()
+    expect(recorder.getState()).toBe('idle')
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+
+    recorder.testSeam().finalHandledInCurrentRun = true
+    configureRealPromptFixture()
+    const recording = await startRealRecording(recorder)
+    expect(recorder.testSeam().finalHandledInCurrentRun).toBe(false)
+    prepareRun(recorder, recording.runId, 1, 'processing')
+    callbacksFor(recorder).onDone?.()
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'failure',
+      failureTitle: t('recorder.protocolIncompleteTitle'),
+      cardToken: recording.runId,
+    })
   })
 })
 
