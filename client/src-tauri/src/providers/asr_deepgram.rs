@@ -964,7 +964,12 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         ),
         Ok(Ok(false)) => TestResult {
             ok: false,
-            message: "Deepgram closed the stream before completing the probe".to_string(),
+            message: diag::fail_code(
+                SCOPE,
+                "probe_closed",
+                ErrorCode::ConnectFailed,
+                "Deepgram closed the stream before completing the probe".to_string(),
+            ),
             elapsed_ms,
             detail: String::new(),
         },
@@ -976,7 +981,12 @@ pub async fn test_connection(config: &AsrProviderConfig) -> TestResult {
         },
         Err(_) => TestResult {
             ok: false,
-            message: "Deepgram did not respond in time".to_string(),
+            message: diag::fail_code(
+                SCOPE,
+                "probe_timeout",
+                ErrorCode::ProviderTimeout,
+                "Deepgram did not respond in time".to_string(),
+            ),
             elapsed_ms,
             detail: String::new(),
         },
