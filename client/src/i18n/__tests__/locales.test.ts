@@ -303,6 +303,7 @@ describe('历史失败原因显示', () => {
   it.each([
     { code: 'server_busy', key: 'err.server.busy' },
     { code: 'server_asr_unavailable', key: 'err.server.asrUnavailable' },
+    { code: 'local_asr_failed', key: 'err.local.asrFailed' },
   ] as const)('localizes $code history failures in the active locale', ({ code, key }) => {
     const record = { failReasonCode: code }
 

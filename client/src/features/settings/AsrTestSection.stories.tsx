@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, userEvent, waitFor, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import { t } from '@/i18n'
 import { resetBackendBaseUrl, setBackendBaseUrl } from '@/services/runtimeConfig'
 import AsrTestSection from './AsrTestSection'
@@ -41,6 +41,12 @@ function createTestWavBase64(): string {
 
 const testAudioBase64 = createTestWavBase64()
 
+const runLocalBenchmark = fn(() => ({
+  text: 'The local recognition test completed successfully.',
+  elapsed_ms: 280,
+  model_id: 'sensevoice-small-gguf',
+}))
+
 const meta = {
   title: 'settings/AsrTestSection',
   component: AsrTestSection,
@@ -55,20 +61,20 @@ export const LocalSuccess: Story = {
     tauri: {
       commands: {
         get_test_audio_b64: () => testAudioBase64,
-        run_asr_benchmark: () => ({
-          text: 'The local recognition test completed successfully.',
-          elapsed_ms: 280,
-          model_id: 'sensevoice-small-gguf',
-        }),
+        run_asr_benchmark: runLocalBenchmark,
       },
-      settings: { 'localAsr.modelId': 'sensevoice-small-gguf' },
+      settings: { 'localAsr.modelId': 'sensevoice-small-gguf', 'localAsr.accelerator': 'cpu' },
     },
   },
   play: async ({ canvasElement }) => {
+    runLocalBenchmark.mockClear()
     const canvas = within(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
     await waitFor(() => {
       expect(canvas.getByText('The local recognition test completed successfully.')).toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(runLocalBenchmark).toHaveBeenCalledWith(expect.objectContaining({ accelerator: 'cpu' }))
     })
   },
 }
@@ -79,7 +85,7 @@ export const LocalFailure: Story = {
     tauri: {
       commands: {
         get_test_audio_b64: () => testAudioBase64,
-        run_asr_benchmark: () => { throw new Error('local model is unavailable') },
+        run_asr_benchmark: () => Promise.reject('sayit_error:local_asr_failed:The model has not been downloaded'),
       },
       settings: { 'localAsr.modelId': 'nemotron-asr-streaming-0.6b-gguf' },
     },
@@ -88,7 +94,9 @@ export const LocalFailure: Story = {
     const canvas = within(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: /run test/i }))
     await waitFor(() => {
-      expect(canvas.getByRole('alert')).toBeInTheDocument()
+      const alert = canvas.getByRole('alert')
+      expect(alert).toHaveTextContent('Local recognition failed.')
+      expect(alert).not.toHaveTextContent('Connection failed.')
     })
   },
 }

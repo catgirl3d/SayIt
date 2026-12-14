@@ -84,6 +84,7 @@ export type HistoryFailReasonCode =
   | 'server_quota_exceeded'
   | 'server_busy'
   | 'server_asr_unavailable'
+  | 'local_asr_failed'
   | 'provider_failed'
 
 export async function getHistory(): Promise<HistoryRecord[]> {

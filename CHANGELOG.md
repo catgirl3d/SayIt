@@ -52,6 +52,8 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Testing an Ollama or OpenAI-compatible AI connection no longer reports success or an empty answer when the server replies with something that is not valid JSON, such as a proxy's web page. The test now fails instead.
 
 #### Speech Recognition and Models
+- When local recognition fails, dictation, computer subtitles and the recognition test in Settings now say that local recognition failed instead of "Connection failed.", and suggest changing the local model or hardware acceleration. History shows the same reason for a failed local dictation.
+- The local recognition test in Settings now runs with the selected hardware acceleration, as dictation does, instead of always choosing it automatically.
 - When a speech recognition or AI provider rejects a request as invalid (HTTP 422), SayIt now says so and points to the model, language and other settings instead of reporting a connection failure, and file transcription no longer sends that fragment two more times.
 - An out-of-credit response (HTTP 402) from a cloud speech recognition or AI provider is now reported as insufficient balance instead of a connection failure, and file transcription no longer sends such a fragment two more times. A provider's own request timeout (HTTP 408) is now reported as a timeout, and an ElevenLabs "not found" response as a missing model, instead of a connection failure.
 - Gemini Live now reports a rejected API key, a denied permission or a missing model as such, instead of an unreachable service or a connection failure.

@@ -29,6 +29,7 @@ export const NATIVE_ERROR_CODES = [
   'download_permission',
   'download_checksum',
   'download_failed',
+  'local_asr_failed',
   'connect_failed',
 ] as const
 

@@ -47,7 +47,7 @@ pub async fn local_transcribe(
     accelerator: Option<String>,
 ) -> Result<LocalAsrResult, String> {
     let samples = decode_pcm(&audio_b64).map_err(|e| {
-        crate::providers::diag::fail_code("local/asr", "decode_pcm", ErrorCode::ConnectFailed, e)
+        crate::providers::diag::fail_code("local/asr", "decode_pcm", ErrorCode::LocalAsrFailed, e)
     })?;
     if samples.is_empty() {
         crate::providers::diag::empty_result(
@@ -97,13 +97,13 @@ pub async fn local_transcribe(
                 return Err(diag::fail_code(
                     "local/asr",
                     "vad",
-                    ErrorCode::ConnectFailed,
+                    ErrorCode::LocalAsrFailed,
                     format!("Voice activity detection failed; recognition was canceled: {e}"),
                 ));
             }
         };
         let text = gguf_asr::transcribe(&model_id, lang, &accel, trimmed, SR)
-            .map_err(|e| diag::fail_code("local/asr", "transcribe", ErrorCode::ConnectFailed, e))?;
+            .map_err(|e| diag::fail_code("local/asr", "transcribe", ErrorCode::LocalAsrFailed, e))?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         if text.trim().is_empty() {
             // VAD 认定有人声、模型却什么都没输出 —— 模型/量化档/加速器组合有问题的信号
@@ -124,7 +124,7 @@ pub async fn local_transcribe(
         crate::providers::diag::fail_code(
             "local/asr",
             "join",
-            ErrorCode::ConnectFailed,
+            ErrorCode::LocalAsrFailed,
             format!("Inference task failed: {}", e),
         )
     })?
@@ -397,16 +397,16 @@ mod tests {
         assert!(err.contains("16-bit"), "unexpected error: {err}");
     }
 
-    /// A local decode failure carries an explicit code: a base64 error whose text mentions
-    /// "offset 401" used to read as a rejected key when the code was guessed from the message.
+    /// A local decode failure carries an explicit code, so a base64 error whose text contains
+    /// "offset 401" is never read as a rejected key.
     #[tokio::test]
-    async fn invalid_base64_reports_connect_failed_and_keeps_the_offset() {
+    async fn invalid_base64_reports_local_asr_failed_and_keeps_the_offset() {
         let err = local_transcribe("A".repeat(401) + "!", "any-model".into(), None, None)
             .await
             .unwrap_err();
         let (code, detail) =
             crate::error_protocol::decode(&err).unwrap_or_else(|| panic!("not an envelope: {err}"));
-        assert_eq!(code, "connect_failed", "{err}");
+        assert_eq!(code, "local_asr_failed", "{err}");
         assert!(detail.contains("offset 401"), "unexpected error: {err}");
     }
 }
