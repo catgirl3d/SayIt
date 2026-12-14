@@ -94,6 +94,8 @@ type StateTransition =
   | ['recording', 'idle']
   | ['processing', 'idle']
 
+type RunCompletion = 'open' | 'asr_text' | 'settled'
+
 const VALID_TRANSITIONS: StateTransition[] = [
   ['idle', 'recording'],
   ['recording', 'processing'],
@@ -236,8 +238,9 @@ export class RecorderOrchestrator {
   /** Wall time captured at stopRecording — used for history durationSec so it
    *  matches what the user saw on the overlay (not inflated by backend latency). */
   private wallTimeAtStopSec = 0
-  private finalHandledInCurrentRun = false
-  private asrResultReceivedInCurrentRun = false
+  /** A run has exactly one terminal outcome; 'asr_text' means non-empty ASR arrived but the
+   *  final has not, and onDone finishes that run silently. */
+  private runCompletion: RunCompletion = 'open'
   private activeAsrWarning: AsrWarningCode | null = null
   private textInsertionInFlight = false
   /** 迟到 final 正在完成历史/插入；此期间禁止新录音复用 Provider。 */
@@ -363,8 +366,8 @@ export class RecorderOrchestrator {
       set wallTimeAtStopSec(value) { recorder.wallTimeAtStopSec = value },
       get recordedChunks() { return recorder.recordedChunks },
       set recordedChunks(value) { recorder.recordedChunks = value },
-      get finalHandledInCurrentRun() { return recorder.finalHandledInCurrentRun },
-      set finalHandledInCurrentRun(value) { recorder.finalHandledInCurrentRun = value },
+      get finalHandledInCurrentRun() { return recorder.runCompletion === 'settled' },
+      set finalHandledInCurrentRun(value) { recorder.runCompletion = value ? 'settled' : 'open' },
       get processingTimeoutId() { return recorder.processingTimeoutId },
       set processingTimeoutId(value) { recorder.processingTimeoutId = value },
       get cachedProbeResult() { return recorder.cachedProbeResult },
@@ -1050,8 +1053,7 @@ export class RecorderOrchestrator {
     this.captureAcceptingAudio = false
     this.activeCapture = null
     this.handsFreeMode = false
-    this.finalHandledInCurrentRun = false
-    this.asrResultReceivedInCurrentRun = false
+    this.runCompletion = 'open'
     this.activeAsrWarning = null
     this.textInsertionInFlight = false
     this.processingCancelable = false
@@ -1290,10 +1292,11 @@ export class RecorderOrchestrator {
     }
 
     const canceledRunId = this.activeRunId
-    // 在任何 await 之前离开 recording 并让 run 失效。这样同时到达的 PTT up 不会
-    // 再进入正常 stopRecording，Provider 的迟到 partial/error 也会被 run guard 丢弃。
+    // Leave recording and invalidate the run before any await: a PTT up arriving at the same
+    // moment must not enter the normal stopRecording, and the provider's late partial/error is
+    // dropped by the run guard.
     if (!this.transition('processing')) return
-    this.finalHandledInCurrentRun = true
+    this.runCompletion = 'settled'
     this.processingCancelable = false
     this.overlayService.stopListeningTicker()
     this.restoreSystemMuteIfNeeded()
@@ -1374,21 +1377,21 @@ export class RecorderOrchestrator {
 
       onWarning: (code) => {
         const runId = this.activeRunId
-        if (!this.isRunCurrent(runId) || this.finalHandledInCurrentRun) return
+        if (!this.isRunCurrent(runId) || this.runCompletion === 'settled') return
         if (code === DEEPGRAM_KEYTERM_LIMIT) this.activeAsrWarning = code
       },
 
       onASR: (result) => {
         if (this.state !== 'processing') return
-        if (this.finalHandledInCurrentRun) return
+        if (this.runCompletion === 'settled') return
         const runId = this.activeRunId
         if (!this.isRunCurrent(runId)) return
         if (result.asrWarning === DEEPGRAM_KEYTERM_LIMIT) this.activeAsrWarning = result.asrWarning
-        this.asrResultReceivedInCurrentRun = true
-        if (result.text && result.text.trim() !== '') return
+        const hasText = Boolean(result.text && result.text.trim() !== '')
+        this.runCompletion = hasText ? 'asr_text' : 'settled'
+        if (hasText) return
 
         // An empty ASR result is terminal for this run and suppresses protocol failure handling.
-        this.finalHandledInCurrentRun = true
         this.clearProcessingTimeout()
 
         const audioDur = this.getAudioDurationSec()
@@ -1485,12 +1488,13 @@ export class RecorderOrchestrator {
           })
           return
         }
-        if (this.finalHandledInCurrentRun) {
+        if (this.runCompletion === 'settled') {
           addRuntimeEvent('warn', 'recorder', 'Ignored duplicate final result')
           return
         }
-        this.finalHandledInCurrentRun = true
-        // 首个 processing final 在同步回调路径立即撤销 timeout，避免二者双收尾。
+        this.runCompletion = 'settled'
+        // The first processing final cancels the timeout synchronously in the callback, so the
+        // final and the timeout cannot both finish the run.
         this.clearProcessingTimeout()
         this.finalReceivedAt = Date.now()
 
@@ -1522,16 +1526,16 @@ export class RecorderOrchestrator {
 
       onDone: () => {
         if (this.state !== 'processing') return
-        if (this.finalHandledInCurrentRun) return
+        if (this.runCompletion === 'settled') return
         if (this.textInsertionInFlight) return
         const runId = this.activeRunId
         this.clearProcessingTimeout()
-        if (this.asrResultReceivedInCurrentRun) {
+        if (this.runCompletion === 'asr_text') {
           this.finishRun(runId)
           this.resetToIdle()
           return
         }
-        this.finalHandledInCurrentRun = true
+        this.runCompletion = 'settled'
         const audioDurationSec = this.getAudioDurationSec()
         const wallTimeSec = this.wallTimeAtStopSec > 0 ? this.wallTimeAtStopSec : audioDurationSec
         const audioChunks = this.recordedChunks.slice()
@@ -1571,7 +1575,7 @@ export class RecorderOrchestrator {
         addRuntimeEvent('error', 'backend', msg)
         this.clearProcessingTimeout()
         this.processingCancelable = false
-        this.finalHandledInCurrentRun = true
+        this.runCompletion = 'settled'
 
         // Stop capture and enter a state that cannot trigger stopRecording again.
         let captureStop: Promise<void> | null = null
@@ -2025,8 +2029,7 @@ export class RecorderOrchestrator {
       summary: this.currentPromptResolution.summary,
     })
 
-    this.finalHandledInCurrentRun = false
-    this.asrResultReceivedInCurrentRun = false
+    this.runCompletion = 'open'
     this.audioSentSamples = 0
     this.wallTimeAtStopSec = 0
     this.recordedChunks = []

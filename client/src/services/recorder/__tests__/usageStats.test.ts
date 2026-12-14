@@ -67,7 +67,7 @@ function createOrchestrator() {
     audioSentSamples: 32000,
     currentActiveAppContext: null,
     currentPromptResolution: null,
-    finalHandledInCurrentRun: false,
+    runCompletion: 'open',
     processingTimeoutId: null,
     recordedChunks: [],
     state: 'processing',
