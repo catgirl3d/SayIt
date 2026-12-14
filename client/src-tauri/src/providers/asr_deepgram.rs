@@ -1044,7 +1044,7 @@ async fn open_realtime_session(
             _ => {}
         }
     }
-    cleanup_realtime(&mut lifecycle).await?;
+    cleanup_realtime(&mut lifecycle).await.into_result()?;
 
     if missing_api_key(&config) {
         return Err(missing_key_error());
@@ -1280,12 +1280,18 @@ async fn run_realtime_reader(
                         (Some(s.transcript.display()), false)
                     }
                 }
+                // `finished` is set under the same lock as the verdict inputs (`saw_metadata`,
+                // `error`), so `finish` never sees them without it. A deadline that fell
+                // between this lock and the end of the reader would otherwise report a
+                // timeout for an answer Deepgram did give: an empty recognition or an error.
                 ServerEvent::Metadata => {
                     s.saw_metadata = true;
+                    s.finished = true;
                     (None, true)
                 }
                 ServerEvent::Error(message) => {
                     s.error = Some(message.clone());
+                    s.finished = true;
                     (None, true)
                 }
                 ServerEvent::Other => (None, false),
@@ -1337,20 +1343,52 @@ async fn run_realtime_reader(
     s.finished = true;
 }
 
-async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> Result<(), String> {
+/// Result of tearing down the active realtime session.
+///
+/// A released slot is a success even when cleanup hit an error: the frontend's
+/// `closeLiveOwner` treats a resolved close as confirmation that the native session is
+/// gone, and every cleanup failure is already written through `fail_code` as it happens.
+/// Only a reserved owner means the native session may still be there.
+enum CleanupOutcome {
+    /// The session was retired cleanly.
+    Released,
+    /// The session was retired, but cleanup hit a logged, non-reserving failure.
+    ReleasedWithError(String),
+    /// A timeout left the owner reserved because the socket may still be alive.
+    Reserved(String),
+}
+
+impl CleanupOutcome {
+    /// Only a reserved owner is an error; a released slot is a success, see the enum.
+    fn into_result(self) -> Result<(), String> {
+        match self {
+            Self::Released | Self::ReleasedWithError(_) => Ok(()),
+            Self::Reserved(error) => Err(error),
+        }
+    }
+}
+
+async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> CleanupOutcome {
+    // Only a timeout keeps the owner reserved: the socket may still be alive. Any other
+    // cleanup error releases the slot. A failed close especially: the socket is already
+    // dead, and every later close resends the same queued Close frame and fails again.
     let mut current = RT_SESSION.lock().await;
     let Some(session) = current.as_mut() else {
-        return Ok(());
+        return CleanupOutcome::Released;
     };
 
     session.active.store(false, Ordering::SeqCst);
+    // `fail_code` logs each failure when it is built, so building it eagerly records every
+    // cleanup failure; only the first one becomes the outcome.
+    let mut first_error = None;
+
     if let Some(keepalive) = session.keepalive.as_mut() {
         match asr_deepgram_live::retire_task(keepalive, true).await {
             asr_deepgram_live::TaskRetirement::Completed
             | asr_deepgram_live::TaskRetirement::Cancelled => session.keepalive = None,
             asr_deepgram_live::TaskRetirement::Failed(error) => {
                 session.keepalive = None;
-                return Err(diag::fail_code(
+                first_error.get_or_insert(diag::fail_code(
                     SCOPE,
                     "keepalive_cleanup",
                     ErrorCode::ConnectFailed,
@@ -1358,7 +1396,7 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
                 ));
             }
             asr_deepgram_live::TaskRetirement::TimedOut => {
-                return Err(diag::fail_code(
+                return CleanupOutcome::Reserved(diag::fail_code(
                     SCOPE,
                     "keepalive_cleanup_timeout",
                     ErrorCode::ProviderTimeout,
@@ -1368,34 +1406,41 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
         }
     }
 
-    let close_result = asr_deepgram_live::close_socket(session.sink.clone()).await;
-    match close_result {
-        asr_deepgram_live::CloseOutcome::Closed => {}
+    let close_failed = match asr_deepgram_live::close_socket(session.sink.clone()).await {
+        asr_deepgram_live::CloseOutcome::Closed => false,
         asr_deepgram_live::CloseOutcome::Failed(error) => {
-            return Err(diag::fail_code(
+            first_error.get_or_insert(diag::fail_code(
                 SCOPE,
                 "close_stream",
                 ErrorCode::ConnectFailed,
                 format!("Failed to close Deepgram stream: {}", error),
             ));
+            true
         }
         asr_deepgram_live::CloseOutcome::TimedOut => {
-            return Err(diag::fail_code(
+            return CleanupOutcome::Reserved(diag::fail_code(
                 SCOPE,
                 "close_stream_timeout",
                 ErrorCode::ProviderTimeout,
                 "Deepgram stream close timed out; owner remains reserved".to_string(),
             ));
         }
-    }
+    };
 
+    // A failed close means no reply to the Close frame will come. A reader that is still
+    // running would wait for that reply and end in a timeout, which would reserve the slot
+    // again, so abort it; a reader that has already stopped retires at once. A Cancelled
+    // retirement after an explicit abort is expected, not a failure.
     if let Some(reader) = session.reader.as_mut() {
-        match asr_deepgram_live::retire_task(reader, false).await {
+        match asr_deepgram_live::retire_task(reader, close_failed).await {
             asr_deepgram_live::TaskRetirement::Completed => session.reader = None,
+            asr_deepgram_live::TaskRetirement::Cancelled if close_failed => {
+                session.reader = None;
+            }
             asr_deepgram_live::TaskRetirement::Cancelled
             | asr_deepgram_live::TaskRetirement::Failed(_) => {
                 session.reader = None;
-                return Err(diag::fail_code(
+                first_error.get_or_insert(diag::fail_code(
                     SCOPE,
                     "reader_cleanup",
                     ErrorCode::ConnectFailed,
@@ -1403,7 +1448,7 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
                 ));
             }
             asr_deepgram_live::TaskRetirement::TimedOut => {
-                return Err(diag::fail_code(
+                return CleanupOutcome::Reserved(diag::fail_code(
                     SCOPE,
                     "reader_cleanup_timeout",
                     ErrorCode::ProviderTimeout,
@@ -1415,7 +1460,10 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> R
     }
 
     *current = None;
-    Ok(())
+    match first_error {
+        Some(error) => CleanupOutcome::ReleasedWithError(error),
+        None => CleanupOutcome::Released,
+    }
 }
 
 /// Send one audio frame (raw PCM16, base64-encoded by the caller).
@@ -1635,6 +1683,13 @@ fn realtime_finish_result(state: &RtState) -> Result<String, RealtimeFailure> {
 /// Finish the session: send CloseStream, wait for the final transcript.
 #[tauri::command]
 pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String, String> {
+    finish_stream(session_id, FINISH_TIMEOUT).await
+}
+
+async fn finish_stream(
+    session_id: Option<String>,
+    finish_timeout: Duration,
+) -> Result<String, String> {
     let mut lifecycle = RT_LIFECYCLE.lock().await;
     let (state, sink, active) = {
         let current = RT_SESSION.lock().await;
@@ -1691,48 +1746,77 @@ pub async fn deepgram_stream_finish(session_id: Option<String>) -> Result<String
         }
     }
 
-    let deadline = Instant::now() + FINISH_TIMEOUT;
+    enum FinishVerdict {
+        Finished(Result<String, RealtimeFailure>),
+        TimedOut(String),
+    }
+
+    let deadline = Instant::now() + finish_timeout;
     let verdict = loop {
-        let verdict = {
+        // The verdict and the timeout snapshot are taken under one state lock, so a result
+        // that lands at the deadline is either finished or part of the timeout text.
+        let outcome = {
             let state = state.lock().await;
             if state.finished {
-                Some(realtime_finish_result(&state))
+                Some(FinishVerdict::Finished(realtime_finish_result(&state)))
+            } else if Instant::now() >= deadline {
+                Some(FinishVerdict::TimedOut(state.transcript.display()))
             } else {
                 None
             }
         };
-        if let Some(verdict) = verdict {
-            break Some(verdict);
+        match outcome {
+            Some(FinishVerdict::Finished(Ok(text))) => break Ok(text),
+            Some(FinishVerdict::Finished(Err(RealtimeFailure::Recognition(message)))) => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "recognition_error",
+                    ErrorCode::ConnectFailed,
+                    format!("Recognition error: {}", message),
+                ));
+            }
+            Some(FinishVerdict::Finished(Err(RealtimeFailure::Transport(code, message)))) => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "recv",
+                    code,
+                    format!("Failed to receive result: {}", message),
+                ));
+            }
+            Some(FinishVerdict::Finished(Err(RealtimeFailure::ClosedBeforeResult))) => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "closed_before_result",
+                    ErrorCode::ConnectFailed,
+                    "Deepgram closed the connection before recognition completed".to_string(),
+                ));
+            }
+            Some(FinishVerdict::TimedOut(text)) if text.is_empty() => {
+                break Err(diag::fail_code(
+                    SCOPE,
+                    "finish_timeout",
+                    ErrorCode::ProviderTimeout,
+                    format!(
+                        "Timed out waiting for the final result within {}ms",
+                        finish_timeout.as_millis()
+                    ),
+                ));
+            }
+            Some(FinishVerdict::TimedOut(text)) => {
+                diag::log(
+                    SCOPE,
+                    "finish_timeout",
+                    "Timed out waiting for the final result; returning the partial transcript without the end-of-stream marker",
+                );
+                break Ok(text);
+            }
+            None => tokio::time::sleep(Duration::from_millis(30)).await,
         }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
     };
-    let text = match verdict {
-        Some(Ok(text)) => Ok(text),
-        Some(Err(RealtimeFailure::Recognition(message))) => Err(diag::fail_code(
-            SCOPE,
-            "recognition_error",
-            ErrorCode::ConnectFailed,
-            format!("Recognition error: {}", message),
-        )),
-        Some(Err(RealtimeFailure::Transport(code, message))) => Err(diag::fail_code(
-            SCOPE,
-            "recv",
-            code,
-            format!("Failed to receive result: {}", message),
-        )),
-        Some(Err(RealtimeFailure::ClosedBeforeResult)) => Err(diag::fail_code(
-            SCOPE,
-            "closed_before_result",
-            ErrorCode::ConnectFailed,
-            "Deepgram closed the connection before recognition completed".to_string(),
-        )),
-        None => Ok(state.lock().await.transcript.display()),
-    };
-    cleanup_realtime(&mut lifecycle).await?;
-    text
+    let cleanup = cleanup_realtime(&mut lifecycle).await.into_result();
+    let text = verdict?;
+    cleanup?;
+    Ok(text)
 }
 
 /// Close the session without waiting for results (interrupted recording).
@@ -1749,7 +1833,7 @@ pub async fn deepgram_stream_close(session_id: Option<String>) -> Result<(), Str
             ));
         }
     }
-    cleanup_realtime(&mut lifecycle).await
+    cleanup_realtime(&mut lifecycle).await.into_result()
 }
 
 #[cfg(test)]
@@ -2049,6 +2133,25 @@ mod tests {
         format!("ws://{}/v1/listen", address)
     }
 
+    /// Accepts the handshake and resets the TCP connection (RST) on the test's signal.
+    /// A plain drop (FIN) does not make the close fail, while RST does. The signal is
+    /// sent only after the client has read the handshake response; an RST right after
+    /// 101 can discard that response.
+    async fn spawn_reset_socket_fixture()
+    -> (String, tokio::sync::oneshot::Sender<()>, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (reset_tx, reset_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            reset_rx.await.unwrap();
+            ws.get_ref().set_zero_linger().unwrap();
+            drop(ws);
+        });
+        (format!("ws://{}/v1/listen", address), reset_tx, server)
+    }
+
     async fn spawn_command_fixture() -> (String, JoinHandle<Vec<serde_json::Value>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2098,6 +2201,40 @@ mod tests {
                                 .await
                                 .unwrap();
                         }
+                    }
+                    tungstenite::Message::Close(_) => {
+                        let _ = ws.close(None).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            received
+        });
+        (format!("ws://{}/v1/listen", address), server)
+    }
+
+    /// Answers the client's Close frame but never answers CloseStream, so a finish
+    /// deadline elapses while the reader can still retire. `initial_message` delivers a
+    /// final result before the wait starts.
+    async fn spawn_finish_timeout_fixture(
+        initial_message: Option<&'static str>,
+    ) -> (String, JoinHandle<Vec<serde_json::Value>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            if let Some(message) = initial_message {
+                ws.send(tungstenite::Message::Text(message.into()))
+                    .await
+                    .unwrap();
+            }
+            let mut received = Vec::new();
+            while let Some(message) = ws.next().await {
+                match message.unwrap() {
+                    tungstenite::Message::Text(text) => {
+                        received.push(serde_json::from_str(&text).unwrap());
                     }
                     tungstenite::Message::Close(_) => {
                         let _ = ws.close(None).await;
@@ -2808,6 +2945,228 @@ mod tests {
         assert!(emitter_weak.upgrade().is_none());
     }
 
+    async fn wait_until_reader_finished(state: &Arc<Mutex<RtState>>) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if state.lock().await.finished {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the reset must finish the session reader");
+    }
+
+    #[tokio::test]
+    async fn close_releases_a_live_session_whose_socket_was_reset() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, reset, reset_server) = spawn_reset_socket_fixture().await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            Some("reset-owner".to_string()),
+            emitter,
+        )
+        .await
+        .unwrap();
+        reset.send(()).unwrap();
+
+        let payload = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (event, payload) = rx.recv().await.unwrap();
+                if event == "deepgram-live-error" && payload["sessionId"] == "reset-owner" {
+                    return payload;
+                }
+            }
+        })
+        .await
+        .expect("a reset socket reports its owner");
+        assert_eq!(
+            crate::error_protocol::decode(payload["message"].as_str().unwrap())
+                .map(|(code, _)| code),
+            Some("provider_unreachable"),
+            "{payload}"
+        );
+
+        deepgram_stream_close(Some("reset-owner".to_string()))
+            .await
+            .unwrap();
+        assert!(RT_SESSION.lock().await.is_none());
+
+        let (healthy_base, healthy_server) = spawn_command_fixture().await;
+        open_realtime_session(
+            &healthy_base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            Some("next-owner".to_string()),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        deepgram_stream_close(Some("next-owner".to_string()))
+            .await
+            .unwrap();
+        assert!(RT_SESSION.lock().await.is_none());
+        reset_server.await.unwrap();
+        let _ = healthy_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_releases_after_a_failed_close_and_aborts_a_running_reader() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, reset, reset_server) = spawn_reset_socket_fixture().await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            Some("abort-owner".to_string()),
+            emitter,
+        )
+        .await
+        .unwrap();
+        reset.send(()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (event, payload) = rx.recv().await.unwrap();
+                if event == "deepgram-live-error" && payload["sessionId"] == "abort-owner" {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("a reset socket reports its owner");
+
+        let (retirement_tx, retirement_rx) = tokio::sync::oneshot::channel();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let mut lifecycle = RT_LIFECYCLE.lock().await;
+        {
+            let mut current = RT_SESSION.lock().await;
+            let previous = current
+                .as_mut()
+                .unwrap()
+                .reader
+                .replace(tokio::spawn(async move {
+                    let _retirement_signal = TaskRetirementSignal(Some(retirement_tx));
+                    let _ = ready_tx.send(());
+                    std::future::pending::<()>().await;
+                }));
+            drop(previous);
+        }
+        ready_rx.await.expect("the replacement reader must start");
+
+        let error = match cleanup_realtime(&mut lifecycle).await {
+            CleanupOutcome::ReleasedWithError(error) => error,
+            CleanupOutcome::Released => {
+                panic!("cleanup released the slot without the close error")
+            }
+            CleanupOutcome::Reserved(error) => panic!("cleanup reserved the slot: {error}"),
+        };
+        drop(lifecycle);
+        let (code, detail) = crate::error_protocol::decode(&error).unwrap();
+        assert_eq!(code, "connect_failed", "{error}");
+        assert!(
+            detail.starts_with("Failed to close Deepgram stream"),
+            "detail={detail}"
+        );
+        assert!(RT_SESSION.lock().await.is_none());
+        retirement_rx
+            .await
+            .expect("the pending reader task must be aborted");
+        reset_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn open_replaces_a_dictation_session_whose_socket_was_reset() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, reset, reset_server) = spawn_reset_socket_fixture().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            emitter,
+        )
+        .await
+        .unwrap();
+        reset.send(()).unwrap();
+
+        let state = RT_SESSION.lock().await.as_ref().unwrap().state.clone();
+        wait_until_reader_finished(&state).await;
+        assert!(
+            state.lock().await.transport_error.is_some(),
+            "the reset must be reported as a transport failure"
+        );
+
+        let (healthy_base, healthy_server) = spawn_command_fixture().await;
+        open_realtime_session(
+            &healthy_base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        deepgram_stream_close(None).await.unwrap();
+        assert!(RT_SESSION.lock().await.is_none());
+        reset_server.await.unwrap();
+        let _ = healthy_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn finish_reports_the_reset_and_releases_the_session() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, reset, reset_server) = spawn_reset_socket_fixture().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            emitter,
+        )
+        .await
+        .unwrap();
+        reset.send(()).unwrap();
+
+        let state = RT_SESSION.lock().await.as_ref().unwrap().state.clone();
+        wait_until_reader_finished(&state).await;
+
+        let error = deepgram_stream_finish(None).await.unwrap_err();
+        let (code, detail) = crate::error_protocol::decode(&error).unwrap();
+        assert_eq!(code, "provider_unreachable", "{error}");
+        assert!(
+            detail.starts_with("Failed to receive result"),
+            "detail={detail}"
+        );
+        assert!(RT_SESSION.lock().await.is_none());
+        reset_server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn untagged_finish_sends_close_stream_and_returns_cumulative_microphone_text() {
         let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
@@ -2855,6 +3214,88 @@ mod tests {
             vec![serde_json::json!({ "type": "CloseStream" })]
         );
         assert!(RT_SESSION.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn finish_timeout_without_text_is_a_provider_timeout() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, server) = spawn_finish_timeout_fixture(None).await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            emitter,
+        )
+        .await
+        .unwrap();
+
+        let error = finish_stream(None, Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        let (code, detail) = crate::error_protocol::decode(&error).unwrap();
+        assert_eq!(code, "provider_timeout", "{error}");
+        assert!(
+            detail.contains("Timed out waiting for the final result"),
+            "detail={detail}"
+        );
+        assert!(RT_SESSION.lock().await.is_none());
+        let received = server.await.unwrap();
+        assert!(
+            received.iter().any(|value| value["type"] == "CloseStream"),
+            "received={received:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_timeout_keeps_the_partial_text() {
+        let _test_guard = REALTIME_TEST_LOCK.lock().unwrap();
+        let (base, server) = spawn_finish_timeout_fixture(Some(
+            r#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"partial microphone text"}]}}"#,
+        ))
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter: EventEmitter = Arc::new(move |event, payload| {
+            let _ = tx.send((event.to_string(), payload));
+        });
+        open_realtime_session(
+            &base,
+            test_config(serde_json::json!({})),
+            16000,
+            None,
+            None,
+            emitter,
+        )
+        .await
+        .unwrap();
+
+        let partial = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (event, payload) = rx.recv().await.unwrap();
+                if event == "asr-partial" {
+                    return payload["text"].as_str().unwrap().to_string();
+                }
+            }
+        })
+        .await
+        .expect("the final result must be emitted before finish");
+        assert_eq!(partial, "partial microphone text");
+
+        let text = finish_stream(None, Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert_eq!(text, "partial microphone text");
+        assert!(RT_SESSION.lock().await.is_none());
+        let received = server.await.unwrap();
+        assert!(
+            received.iter().any(|value| value["type"] == "CloseStream"),
+            "received={received:?}"
+        );
     }
 
     // Exercise the same collector used by buffered session finish and connection probes.
