@@ -2601,6 +2601,229 @@ describe('History writes', () => {
   })
 })
 
+describe('microphone volume warnings', () => {
+  function mockMicReports(
+    report: (deviceLabel: string | null) => { matched: boolean; muted: boolean } | Promise<{ matched: boolean; muted: boolean }>,
+    extra?: (command: string, args: unknown) => unknown,
+  ) {
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_mic_mute_state') {
+        const label = (args as { deviceLabel?: string | null } | undefined)?.deviceLabel ?? null
+        return report(label)
+      }
+      if (extra) {
+        const handled = extra(command, args)
+        if (handled !== undefined) return handled
+      }
+      if (command === 'paste_text') return { ok: true, strategy: 'sendinput' }
+      if (command === 'get_recording_context') return harness.recordingContext
+      if (command === 'get_probe_result') {
+        return { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' }
+      }
+      return 1
+    })
+  }
+
+  function mockMicMuteState(state: { matched: boolean; muted: boolean }) {
+    mockMicReports(() => state)
+  }
+
+  async function startMutedRecorder() {
+    configureRealPromptFixture()
+    mockMicMuteState({ matched: true, muted: true })
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+    return { recorder, onFrame }
+  }
+
+  function silentFrame(samples = 1600) {
+    return new Int16Array(samples)
+  }
+
+  function voicedFrame(samples = 1600) {
+    return new Int16Array(samples).fill(1000)
+  }
+
+  it('confirms the system mute clue from all-zero audio and auto-cancels the recording', async () => {
+    const { recorder, onFrame } = await startMutedRecorder()
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted') && payload.warningTone === 'error'
+    ))).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().osMicMuted).toBe(false)
+  })
+
+  it('drops the system mute clue as soon as any non-zero audio arrives', async () => {
+    const { recorder, onFrame } = await startMutedRecorder()
+
+    onFrame(silentFrame())
+    const quietButReal = silentFrame()
+    quietButReal[0] = 1
+    onFrame(quietButReal)
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  const VIRTUAL_MIC = 'CABLE Output (VB-Audio Virtual Cable)'
+  const REAL_MIC = 'Microphone Array (Intel Smart Sound Technology)'
+
+  it('drops the clue when the actual device reports it is not muted', async () => {
+    configureRealPromptFixture()
+    mockMicReports((label) => label === null
+      ? { matched: true, muted: true }
+      : { matched: true, muted: false })
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('clears a confirmed mute when the actual device later reports not muted', async () => {
+    configureRealPromptFixture()
+    const actualCheck = deferred<{ matched: boolean; muted: boolean }>()
+    mockMicReports((label) => label === null
+      ? { matched: true, muted: true }
+      : actualCheck.promise)
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const seam = recorder.testSeam()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(true)
+    const timersWithMuteAlert = vi.getTimerCount()
+
+    actualCheck.resolve({ matched: true, muted: false })
+    await flushMicrotasks()
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === '' && payload.warningTone === 'warn'
+    ))).toBe(true)
+    expect(vi.getTimerCount()).toBe(timersWithMuteAlert - 1)
+    expect(seam.osMicMuted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('drops the default-device mute clue when a virtual input is replaced', async () => {
+    configureRealPromptFixture()
+    const endpoints = [
+      { name: VIRTUAL_MIC, enumerator: 'ROOT', isVirtual: true, isDefault: true, isDefaultCommunications: false },
+      { name: REAL_MIC, enumerator: 'USB', isVirtual: false, isDefault: false, isDefaultCommunications: false },
+    ]
+    mockMicReports(
+      (label) => label === null
+        ? { matched: true, muted: true }
+        : { matched: false, muted: false },
+      (command) => command === 'list_capture_endpoints' ? endpoints : undefined,
+    )
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        enumerateDevices: async () => [
+          { deviceId: 'default', groupId: 'virtual', kind: 'audioinput', label: `Default - ${VIRTUAL_MIC}` },
+          { deviceId: 'virtual', groupId: 'virtual', kind: 'audioinput', label: VIRTUAL_MIC },
+          { deviceId: 'real', groupId: 'real', kind: 'audioinput', label: REAL_MIC },
+        ],
+      },
+    })
+    harness.startCapture.mockResolvedValue({ deviceId: 'real', groupId: 'real', label: REAL_MIC })
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('ignores a muted system report once speech was already heard', async () => {
+    configureRealPromptFixture()
+    const actualCheck = deferred<{ matched: boolean; muted: boolean }>()
+    mockMicReports((label) => label === null
+      ? { matched: true, muted: false }
+      : actualCheck.promise)
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 5; index++) onFrame(voicedFrame())
+    actualCheck.resolve({ matched: true, muted: true })
+    await flushMicrotasks()
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('clears a confirmed mute and its auto-cancel timer when voice returns', async () => {
+    const { recorder, onFrame } = await startMutedRecorder()
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+    const timersWithAutoCancel = vi.getTimerCount()
+    for (let index = 0; index < 5; index++) onFrame(voicedFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === '' && payload.warningTone === 'warn'
+    ))).toBe(true)
+    expect(vi.getTimerCount()).toBe(timersWithAutoCancel - 1)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+})
+
 describe('microphone keep-ready', () => {
   it('holds the active endpoint after a successful start when the setting is enabled', async () => {
     configureRealPromptFixture()
