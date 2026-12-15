@@ -5398,7 +5398,7 @@ describe('system output mute during a recording', () => {
     expect(muteCommands()).toEqual(['mute_system_output', 'restore_system_output'])
   })
 
-  it('has nothing to restore after a failed mute', async () => {
+  it('asks for the restore even after a failed mute', async () => {
     const defaultInvoke = harness.invoke.getMockImplementation()
     harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === 'mute_system_output') throw new Error('no output device')
@@ -5409,7 +5409,7 @@ describe('system output mute during a recording', () => {
 
     await cancelRealRecording(recorder, runId)
 
-    expect(muteCommands()).toEqual(['mute_system_output'])
+    expect(muteCommands()).toEqual(['mute_system_output', 'restore_system_output'])
   })
 })
 
