@@ -2113,16 +2113,16 @@ describe('overlay AI processing gate', () => {
 
   it('keeps a local run blocking file admission after the provider switches to cloud until the run is canceled', async () => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
     const { runId } = await startRealRecording(recorder, 'local')
     expect(recorder.getState()).toBe('recording')
 
     await switchProvider('cloud_api')
-    expect(() => recorder.reserveFileTranscription()).toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow()
 
     await cancelRealRecording(recorder, runId)
     expect(recorder.getState()).toBe('idle')
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it('lets a file use the local engine while a cloud run goes on after a switch to local', async () => {
@@ -2132,7 +2132,7 @@ describe('overlay AI processing gate', () => {
 
     await switchProvider('local')
 
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it('freezes the provider AI expectation after server start', async () => {
@@ -2240,18 +2240,18 @@ describe('exclusive system-audio ownership', () => {
 
   it('keeps the local engine busy while a canceled recording is still stopping its capture', async () => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
     const { runId } = await startRealRecording(recorder, 'local')
     const captureStopped = deferred<void>()
     harness.stopCapture.mockReturnValueOnce(captureStopped.promise)
     const canceling = cancelRealRecording(recorder, runId)
 
-    expect(() => recorder.reserveFileTranscription()).toThrow(t('filesBusy'))
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
     await expect(acquireSubtitles(recorder)).rejects.toThrow(t('systemAudio.busy'))
 
     captureStopped.resolve()
     await canceling
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it('owns the overlay before the native hide starts', async () => {

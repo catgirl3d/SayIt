@@ -50,7 +50,7 @@ export function testSeam(recorder: RecorderOrchestrator) {
     get activeFallbackToken() { return recorder['overlayService'].cardToken },
     get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
     get cachedMicId() { return recorder.settings.current.micId },
-    get subtitleModeActive() { return recorder['subtitleModeActive'] },
+    get subtitleModeActive() { return recorder.admission.subtitlesActive },
     get overlayService() { return recorder['overlayService'] },
     freezeRunAiConfig: recorder['freezeRunAiConfig'].bind(recorder),
     buildProviderCallbacks: recorder['buildProviderCallbacks'].bind(recorder),

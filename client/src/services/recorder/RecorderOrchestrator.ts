@@ -57,6 +57,7 @@ import {
 } from './emptyRunHistory'
 import { ResultDelivery } from './resultDelivery'
 import { ProviderConnection } from './providerConnection'
+import { RecorderAdmission } from './recorderAdmission'
 import { SystemOutputMute } from './systemOutputMute'
 import {
   LATE_FINAL_GRACE_MS,
@@ -99,12 +100,6 @@ export class RecorderOrchestrator {
   private state: RecorderState = 'idle'
   private onStateChange: ((s: RecorderState) => void) | null = null
   private initialized = false
-  /** Blocks dictation bridge events and reconnects during subtitles; startRecording, reconnectProvider,
-   *  acquireSystemAudio, and toast/preset suppression retain their own checks. */
-  private subtitleModeActive = false
-  private activeSubtitleMode: WorkMode | null = null
-  private fileTranscriptionReservation: { blockedMode: WorkMode } | null = null
-  private fileTranscriptionAdmissionReady = false
   private runSequence = 0
   private activeRunId = 0
   private run: RunContext = createRunContext()
@@ -145,10 +140,16 @@ export class RecorderOrchestrator {
     },
   )
   private get provider(): TranscriptionProvider { return getProvider() }
+  readonly admission = new RecorderAdmission({
+    currentMode: () => this.provider.mode,
+    runMode: () => this.run.mode,
+    isDictationBusy: () => this.state !== 'idle' || this.startHandshake.isStarting()
+      || this.processingTimeout.isBusy() || this.activeRunId !== 0,
+  })
   private readonly connection = new ProviderConnection({
     currentProvider: getProvider,
     buildCallbacks: () => this.buildProviderCallbacks(),
-    isProviderLent: () => this.subtitleModeActive,
+    isProviderLent: () => this.admission.subtitlesActive,
   })
   /** 5-minute auto-stop timer for hands-free mode */
   private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
@@ -165,34 +166,6 @@ export class RecorderOrchestrator {
 
   getState() {
     return this.state
-  }
-
-  setFileTranscriptionAdmissionReady(ready: boolean) {
-    this.fileTranscriptionAdmissionReady = ready
-  }
-
-  reserveFileTranscription() {
-    if (this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
-    const mode = this.provider.mode
-    const localDictationActive = this.run.mode === 'local'
-      || (this.run.mode === null && mode === 'local' && (
-        this.state !== 'idle'
-        || this.startHandshake.isStarting()
-        || this.activeRunId !== 0
-        || this.processingTimeout.isBusy()
-      ))
-    if (localDictationActive || this.activeSubtitleMode === 'local') throw new Error(t('filesBusy'))
-    this.fileTranscriptionReservation = { blockedMode: mode }
-  }
-
-  releaseFileTranscription() {
-    this.fileTranscriptionReservation = null
-  }
-
-  assertLocalSystemAudioAdmission() {
-    if (!this.fileTranscriptionAdmissionReady) throw new Error(t('filesUnavailable'))
-    if (this.subtitleModeActive && this.provider.mode === 'local') this.activeSubtitleMode = 'local'
-    if (this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
   }
 
   private isRunCurrent(runId: number) {
@@ -238,7 +211,7 @@ export class RecorderOrchestrator {
       // (none of these waits on IPC).
       this.settings.setActivePresetId(presetId)
       setActivePresetKnown(presetId, target.name)
-      if (this.state === 'idle' && !this.subtitleModeActive) {
+      if (this.state === 'idle' && !this.admission.subtitlesActive) {
         this.overlayService.showPresetSwitched(target.name)
       }
       addRuntimeEvent('info', 'recorder', 'Cleanup preset switched by shortcut', { presetId, name: target.name })
@@ -257,7 +230,7 @@ export class RecorderOrchestrator {
   /** Dictation bridge events are ignored while the subtitle session owns the provider and overlay. */
   private dictationEventHandler<T>(handler: (payload: T) => void): (payload: T) => void {
     return (payload) => {
-      if (this.subtitleModeActive) return
+      if (this.admission.subtitlesActive) return
       handler(payload)
     }
   }
@@ -275,26 +248,15 @@ export class RecorderOrchestrator {
   }
 
   async acquireSystemAudio(): Promise<void> {
-    const mode = this.provider.mode
-    if (this.subtitleModeActive || this.state !== 'idle' || this.startHandshake.isStarting()
-      || this.processingTimeout.isBusy() || this.activeRunId !== 0) {
-      throw new Error(t('systemAudio.busy'))
-    }
-    if (mode === 'local' && !this.fileTranscriptionAdmissionReady) throw new Error(t('filesUnavailable'))
-    if (mode === 'local' && this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
-    // Reserve shared provider/overlay ownership before any IPC can let a hotkey through.
-    this.subtitleModeActive = true
-    this.activeSubtitleMode = mode
-    this.overlayService.stopListeningTicker()
-    this.overlayService.resetStreamingText()
-    this.overlayService.resetWarnings()
+    // Claim the provider and the overlay before any IPC can let a hotkey through.
+    this.admission.claimForSubtitles()
     await this.overlayService.hide()
     await this.connection.settled()
     this.provider.disconnect()
   }
 
   async releaseSystemAudio(): Promise<void> {
-    if (!this.subtitleModeActive) return
+    if (!this.admission.subtitlesActive) return
     let reconnectFailed = false
     try {
       await this.refreshRuntimeSettings()
@@ -304,8 +266,7 @@ export class RecorderOrchestrator {
       reconnectFailed = true
     } finally {
       // Keep ownership through refresh and reconnect; neither can affect a newer subtitle session.
-      this.subtitleModeActive = false
-      this.activeSubtitleMode = null
+      this.admission.releaseFromSubtitles()
     }
     if (reconnectFailed) this.connection.ensure()
   }
@@ -459,7 +420,7 @@ export class RecorderOrchestrator {
   }
 
   showAiEnabledToast(enabled: boolean) {
-    if (this.state === 'idle' && !this.subtitleModeActive) this.overlayService.showAiCleanupToggled(enabled)
+    if (this.state === 'idle' && !this.admission.subtitlesActive) this.overlayService.showAiCleanupToggled(enabled)
   }
 
   /** Decide at recording start whether the live-caption bubble is active (reads the
@@ -501,7 +462,7 @@ export class RecorderOrchestrator {
    *  address would still show as connected. A recording in progress keeps its connection, so the
    *  current session is not interrupted. */
   reconnectProvider() {
-    if (this.subtitleModeActive) return
+    if (this.admission.subtitlesActive) return
     if (this.state === 'idle') {
       this.provider.disconnect()
     }
@@ -1012,20 +973,13 @@ export class RecorderOrchestrator {
   }
 
   private admitStart(provider: TranscriptionProvider, providerMode: WorkMode): boolean {
-    if (providerMode === 'local' && !this.fileTranscriptionAdmissionReady) {
-      addRuntimeEvent('info', 'recorder', 'Ignored local start while file transcription admission is restoring')
-      this.overlayService.showError(t('filesUnavailable'))
-      return false
-    }
-    if (providerMode === 'local' && this.fileTranscriptionReservation) {
-      addRuntimeEvent('info', 'recorder', 'Ignored local start while file transcription owns local admission', {
-        blockedMode: this.fileTranscriptionReservation.blockedMode,
-      })
-      this.overlayService.showError(t('filesBusy'))
+    const localRefusal = this.admission.refuseLocalDictation(providerMode)
+    if (localRefusal) {
+      this.overlayService.showError(localRefusal)
       return false
     }
     if (
-      this.subtitleModeActive
+      this.admission.subtitlesActive
       || this.state !== 'idle'
       || this.startHandshake.isStarting()
       || this.processingTimeout.finalizingLateRunId !== 0
@@ -1597,7 +1551,6 @@ export class RecorderOrchestrator {
   // ── Toggle / hands-free ──
 
   private pttToggle(isHandsFree = false) {
-    if (this.subtitleModeActive) return
     const now = Date.now()
     if (now - this.lastToggleTime < 500) {
       addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {

@@ -56,8 +56,8 @@ describe('file transcription recorder admission', () => {
 
   it('rejects a local hotkey start before provider readiness or microphone capture', async () => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
-    recorder.reserveFileTranscription()
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.reserveFileTranscription()
 
     await recorder.startRecording()
 
@@ -75,18 +75,18 @@ describe('file transcription recorder admission', () => {
       return undefined
     })
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
     const starting = recorder.startRecording()
     await Promise.resolve()
 
-    expect(() => recorder.reserveFileTranscription()).toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow()
     expect(state.startCapture).not.toHaveBeenCalled()
 
     const ipc = {
       listen: vi.fn(async <T>(_event: string, _handler: (event: { payload: T }) => void) => () => undefined),
       invoke: vi.fn(async <T>(command: string, _args?: Record<string, unknown>) => (command === 'get_file_transcription_state' ? null : undefined) as T),
     } as unknown as FileTranscriptionBridge
-    const service = new FileTranscriptionService(ipc, recorder)
+    const service = new FileTranscriptionService(ipc, recorder.admission)
     await expect(service.startWithCurrentSettings({
       filePath: 'C:/recording.mp4',
       outputDirectory: 'C:/output',
@@ -131,13 +131,13 @@ describe('file transcription recorder admission', () => {
     const recorder = new RecorderOrchestrator()
     busy(testSeam(recorder))
 
-    expect(() => recorder.reserveFileTranscription()).toThrow(t('filesBusy'))
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
   })
 
   it('allows cloud dictation to continue while a file owns local admission', async () => {
     state.provider.mode = 'cloud_api'
     const recorder = new RecorderOrchestrator()
-    recorder.reserveFileTranscription()
+    recorder.admission.reserveFileTranscription()
 
     await recorder.startRecording()
 
@@ -147,11 +147,11 @@ describe('file transcription recorder admission', () => {
 
   it('refuses a second file until the first one is released', () => {
     const recorder = new RecorderOrchestrator()
-    recorder.reserveFileTranscription()
-    expect(() => recorder.reserveFileTranscription()).toThrow(t('filesBusy'))
+    recorder.admission.reserveFileTranscription()
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
 
-    recorder.releaseFileTranscription()
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    recorder.admission.releaseFileTranscription()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it('lets a file use the local engine while a cloud recorder waits for a late result', () => {
@@ -159,7 +159,7 @@ describe('file transcription recorder admission', () => {
     const recorder = new RecorderOrchestrator()
     testSeam(recorder).finalizingLateRunId = 84
 
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it.each([
@@ -167,8 +167,8 @@ describe('file transcription recorder admission', () => {
     { name: 'a file uses the local engine', ready: true, message: 'filesBusy' },
   ] as const)('tells the user why a local press is refused while $name', async ({ ready, message }) => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(ready)
-    if (ready) recorder.reserveFileTranscription()
+    recorder.admission.setFileTranscriptionAdmissionReady(ready)
+    if (ready) recorder.admission.reserveFileTranscription()
 
     await recorder.startRecording()
 
@@ -190,36 +190,36 @@ describe('computer subtitles and the local engine', () => {
     const recorder = new RecorderOrchestrator()
     await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('filesUnavailable'))
 
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
     await expect(recorder.acquireSystemAudio()).resolves.toBeUndefined()
   })
 
   it('refuses local subtitles while a file uses the local engine', async () => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
-    recorder.reserveFileTranscription()
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.reserveFileTranscription()
     await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('filesBusy'))
 
-    recorder.releaseFileTranscription()
+    recorder.admission.releaseFileTranscription()
     await expect(recorder.acquireSystemAudio()).resolves.toBeUndefined()
   })
 
   it('lets cloud subtitles run whatever the file service does', async () => {
     state.provider.mode = 'cloud_api'
     const recorder = new RecorderOrchestrator()
-    recorder.reserveFileTranscription()
+    recorder.admission.reserveFileTranscription()
 
     await expect(recorder.acquireSystemAudio()).resolves.toBeUndefined()
   })
 
   it('refuses a file during local subtitles and admits it after they end', async () => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
     await recorder.acquireSystemAudio()
-    expect(() => recorder.reserveFileTranscription()).toThrow(t('filesBusy'))
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
 
     await recorder.releaseSystemAudio()
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it.each([
@@ -231,13 +231,13 @@ describe('computer subtitles and the local engine', () => {
     async ({ subtitles, selected, refused }) => {
       state.provider.mode = 'cloud_api'
       const recorder = new RecorderOrchestrator()
-      recorder.setFileTranscriptionAdmissionReady(true)
+      recorder.admission.setFileTranscriptionAdmissionReady(true)
       if (subtitles) await recorder.acquireSystemAudio()
       state.provider.mode = selected
 
-      recorder.assertLocalSystemAudioAdmission()
+      recorder.admission.assertLocalSystemAudioAdmission()
 
-      const reserve = () => recorder.reserveFileTranscription()
+      const reserve = () => recorder.admission.reserveFileTranscription()
       if (refused) expect(reserve).toThrow(t('filesBusy'))
       else expect(reserve).not.toThrow()
     },
@@ -245,10 +245,10 @@ describe('computer subtitles and the local engine', () => {
 
   it('the local check refuses subtitles while files are restoring or use the engine', () => {
     const recorder = new RecorderOrchestrator()
-    expect(() => recorder.assertLocalSystemAudioAdmission()).toThrow(t('filesUnavailable'))
+    expect(() => recorder.admission.assertLocalSystemAudioAdmission()).toThrow(t('filesUnavailable'))
 
-    recorder.setFileTranscriptionAdmissionReady(true)
-    recorder.reserveFileTranscription()
-    expect(() => recorder.assertLocalSystemAudioAdmission()).toThrow(t('filesBusy'))
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.reserveFileTranscription()
+    expect(() => recorder.admission.assertLocalSystemAudioAdmission()).toThrow(t('filesBusy'))
   })
 })
