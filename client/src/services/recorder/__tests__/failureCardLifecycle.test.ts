@@ -3770,6 +3770,34 @@ describe('dictation hotkeys', () => {
     expect(recorder.getState()).toBe('recording')
   })
 
+  it.each([
+    { name: 'a file uses the local engine', refusal: 'file' },
+    { name: 'a late result is being delivered', refusal: 'late-result' },
+  ] as const)('obeys the hold key after a hands-free start refused because $name', async ({ refusal }) => {
+    const { recorder } = await createHotkeyRecorder()
+    if (refusal === 'file') {
+      const local = await switchProvider('local')
+      vi.spyOn(local, 'isReady').mockReturnValue(true)
+      vi.spyOn(local, 'connect').mockResolvedValue(undefined)
+      vi.spyOn(local, 'start').mockReturnValue(true)
+      vi.spyOn(local, 'cancel').mockImplementation(() => undefined)
+      recorder.admission.setFileTranscriptionAdmissionReady(true)
+      recorder.admission.reserveFileTranscription()
+    } else {
+      testSeam(recorder).finalizingLateRunId = 951
+    }
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('idle')
+
+    recorder.admission.releaseFileTranscription()
+    testSeam(recorder).finalizingLateRunId = 0
+    await vi.advanceTimersByTimeAsync(500)
+    await press('ptt-down')
+    expect(recorder.getState()).toBe('recording')
+    await press('ptt-up')
+    expect(recorder.getState()).toBe('idle')
+  })
+
   it('goes on hands-free when the hands-free key is pressed while the hold key is starting', async () => {
     const { recorder, provider } = await createHotkeyRecorder()
     const connected = deferred()

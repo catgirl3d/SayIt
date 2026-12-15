@@ -995,7 +995,6 @@ export class RecorderOrchestrator {
     // Not ready (for example, the server-mode backend is not connected): warn and do not enter
     // recording, so the overlay does not get stuck where it cannot be closed.
     if (!provider.isReady()) {
-      this.handsFreeMode = false
       addRuntimeEvent('warn', 'recorder', 'Provider not ready; ignored start-recording request', { mode: providerMode })
       this.overlayService.showError(providerNotReadyMessage(providerMode))
       this.connection.ensure()
@@ -1573,6 +1572,9 @@ export class RecorderOrchestrator {
         recorderState: this.state,
       })
       void this.startRecording()
+      // A refused start leaves no run whose end would end the mode, and the hold key would stay
+      // ignored. A start already in progress continues hands-free.
+      if (!this.startHandshake.isStarting()) this.handsFreeMode = false
       return
     }
 
