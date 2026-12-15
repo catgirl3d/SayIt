@@ -89,9 +89,9 @@ export async function refreshPreset() {
   await orchestrator.refreshRuntimeSettings()
 }
 
-/** 临时禁用/启用 PTT（用于欢迎向导热键确认步骤） */
+/** Ignores the dictation keys while the welcome guide asks the user to try one. */
 export function setPttSuppressed(suppressed: boolean) {
-  orchestrator.setPttSuppressed(suppressed)
+  orchestrator.hotkeys.setSuppressed(suppressed)
 }
 
 export function acquireSystemAudio() {

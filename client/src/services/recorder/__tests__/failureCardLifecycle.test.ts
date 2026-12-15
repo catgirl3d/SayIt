@@ -2278,7 +2278,7 @@ describe('exclusive system-audio ownership', () => {
     vi.spyOn(provider, 'isReady').mockReturnValue(true)
     vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
     await recorder.init()
-    recorder.setPttSuppressed(true)
+    recorder.hotkeys.setSuppressed(true)
     const payload = {
       source: 'test',
       keycode: 91,
@@ -3675,12 +3675,12 @@ describe('dictation hotkeys', () => {
     { event: 'toggle-hands-free' },
   ] as const)('starts nothing on $event while the keys are suppressed', async ({ event }) => {
     const { recorder } = await createHotkeyRecorder()
-    recorder.setPttSuppressed(true)
+    recorder.hotkeys.setSuppressed(true)
     await press(event)
     expect(recorder.getState()).toBe('idle')
     expect(ignoreReasons()).toEqual(['ptt_suppressed'])
 
-    recorder.setPttSuppressed(false)
+    recorder.hotkeys.setSuppressed(false)
     await press(event)
     expect(recorder.getState()).toBe('recording')
   })
@@ -3688,11 +3688,11 @@ describe('dictation hotkeys', () => {
   it('keeps recording when the hold key is released while the keys are suppressed', async () => {
     const { recorder } = await createHotkeyRecorder()
     await press('ptt-down')
-    recorder.setPttSuppressed(true)
+    recorder.hotkeys.setSuppressed(true)
     await press('ptt-up')
     expect(recorder.getState()).toBe('recording')
 
-    recorder.setPttSuppressed(false)
+    recorder.hotkeys.setSuppressed(false)
     await press('ptt-up')
     expect(recorder.getState()).toBe('idle')
   })
