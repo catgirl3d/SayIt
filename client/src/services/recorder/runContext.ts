@@ -19,7 +19,6 @@ export interface RunContext {
   /** Audio callbacks are ignored until provider.start succeeds. */
   acceptingAudio: boolean
   capture: { label: string; isVirtual: boolean | null } | null
-  finalReceivedAt: number
   appContext: ActiveAppContext | null
   promptResolution: PromptResolution | null
   /** Probe result captured at startRecording time (before audio capture begins).
@@ -54,7 +53,6 @@ export function createRunContext(mode: WorkMode | null = null): RunContext {
     asrWarning: null,
     acceptingAudio: false,
     capture: null,
-    finalReceivedAt: 0,
     appContext: null,
     promptResolution: null,
     probeResult: null,

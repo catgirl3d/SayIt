@@ -10,7 +10,6 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   asrWarning: null,
   acceptingAudio: false,
   capture: null,
-  finalReceivedAt: 0,
   appContext: null,
   promptResolution: null,
   probeResult: null,

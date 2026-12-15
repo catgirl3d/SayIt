@@ -2,16 +2,11 @@ import * as bridge from '../bridge'
 import { stopCapture } from '../audio'
 import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type ASRResult, type FinalResult, type WorkMode } from '../transcription'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
-import { DEEPGRAM_KEYTERM_LIMIT, type AiFailureReason, type AsrWarningCode } from '../transcription/types'
-import { resolveServerModeAiProvider } from '../transcription/aiOutcome'
-import {
-  formatAsrHistoryProvider,
-  isStreamingDisplayReady,
-} from '@/lib/asrModels'
+import { DEEPGRAM_KEYTERM_LIMIT, type AsrWarningCode } from '../transcription/types'
+import { isStreamingDisplayReady } from '@/lib/asrModels'
 import {
   getPromptPresets,
   getSetting,
-  recordUsage,
   setActivePresetId,
   type HistoryFailReasonCode,
   type PromptPreset,
@@ -21,7 +16,7 @@ import { addRuntimeEvent } from '../debugLog'
 import { PCM_BYTES_PER_SAMPLE } from '../pcmFormat'
 import { invoke } from '@tauri-apps/api/core'
 import { createWaveformBarState, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
-import { elapsedSecFromPerf, pickVoiceDurationSec } from '../timeModel'
+import { elapsedSecFromPerf } from '../timeModel'
 import {
   captureActiveInsertionTarget,
   clearCapturedInsertionTarget,
@@ -29,23 +24,18 @@ import {
   stopInsertionTargetTracking,
   type TextInsertionAttempt,
 } from '../textInsertion'
-import { applyTextTransforms } from '../textPostProcess'
 import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
-import { getUserStats } from '../personalization/store'
 import type { PromptResolution, UserStats } from '../personalization/types'
 import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
 import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
-  buildStatsAppId as _buildStatsAppId,
   isModifierPTTSetting as _isModifierPTTSetting,
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
-  resolveAiCleanupFailure,
   emptyResultAsrProvider,
-  finalFailReason,
   type MicLevel,
 } from './helpers'
 import {
@@ -59,14 +49,16 @@ import {
   type VolumeState,
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
-import { RunHistoryWriter, type WriteRunHistoryResult } from './runHistoryWriter'
+import { RunHistoryWriter } from './runHistoryWriter'
+import { buildRunHistoryMetadata, type RunHistoryMetadata } from './runHistoryMetadata'
+import { ResultDelivery } from './resultDelivery'
 import {
   LATE_FINAL_GRACE_MS,
   ProcessingTimeout,
   type TimedOutProcessingContext,
 } from './processingTimeout'
 import { RecorderSettings } from './recorderSettings'
-import { createRunContext, type RunContext } from './runContext'
+import { createRunContext, type RunContext, type RunSnapshot } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
 import { openRunCapture, type OpenedRunCapture, type RunCaptureOpening } from './runCapture'
 import { RecordingAccumulator } from './recordingAccumulator'
@@ -75,7 +67,7 @@ import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
 import { classifyActiveMic, rememberWorkingMic } from '../micRouting'
 import { ServerNotConfiguredError, WebSocketConnectError } from '../runtimeConfig'
-import { resolveContextAwareOutput, type TextContextLog } from '../contextAware'
+import { type TextContextLog } from '../contextAware'
 
 type StateTransition =
   | ['idle', 'recording']
@@ -197,7 +189,20 @@ export class RecorderOrchestrator {
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
-  private readonly pasteService = new PasteService()
+  private readonly delivery = new ResultDelivery(
+    {
+      overlay: this.overlayService,
+      paste: new PasteService(),
+      history: this.history,
+      settings: this.settings,
+    },
+    {
+      isRunCurrent: (runId) => this.isRunCurrent(runId),
+      settleRun: (runId, options) => this.settleRun(runId, options),
+      closeCancelWindow: () => { this.run.processingCancelable = false },
+      waitForModifierRelease: () => this.waitForModifierPTTReleaseIfNeeded(),
+    },
+  )
   private get provider(): TranscriptionProvider { return getProvider() }
   /** 5-minute auto-stop timer for hands-free mode */
   private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
@@ -319,6 +324,13 @@ export class RecorderOrchestrator {
       this.run.aiConfig = null
       this.run.processingCancelable = false
     }
+  }
+
+  /** Finishes a delivered run; while the recorder is still processing it, also returns to idle.
+   *  The run of a late final is already idle. */
+  private settleRun(runId: number, options?: ResetToIdleOptions) {
+    this.finishRun(runId)
+    if (this.state === 'processing') this.resetToIdle(options)
   }
 
   /** If "mute system audio while recording" is enabled, mute system output after the ready tone
@@ -779,7 +791,7 @@ export class RecorderOrchestrator {
     audioDurationSec: number
     wallTimeSec: number
     audioChunks: ArrayBuffer[]
-    historyMeta: ReturnType<RecorderOrchestrator['buildHistoryMetadata']>
+    historyMeta: RunHistoryMetadata
     failReason: string
     failReasonCode?: HistoryFailReasonCode
   }): Promise<boolean> {
@@ -818,12 +830,12 @@ export class RecorderOrchestrator {
     ctx: TimedOutProcessingContext,
     trigger: 'grace_expired' | 'new_recording',
   ): Promise<boolean> {
-    // Built before the first await: its fallback to the live prompt resolution must not pick
-    // up a newer run that starts while the write is in flight. A failure here is logged like
-    // any failed write, so the promise never rejects and the callers still finish the run.
-    let historyMeta: ReturnType<RecorderOrchestrator['buildHistoryMetadata']>
+    // Built before the write, so metadata that cannot be built leaves no audio file behind. A
+    // failure here is logged like any failed write, so the promise never rejects and the
+    // callers still finish the run.
+    let historyMeta: RunHistoryMetadata
     try {
-      historyMeta = this.buildHistoryMetadata(ctx.promptResolution, ctx.appContext)
+      historyMeta = buildRunHistoryMetadata(ctx.promptResolution, ctx.appContext, ctx.workMode)
     } catch (error) {
       addRuntimeEvent('warn', 'recorder', 'Failed to write timeout recovery history entry', { error: String(error) })
       return false
@@ -846,7 +858,6 @@ export class RecorderOrchestrator {
         failReason: t('recorder.processingTimeoutTitle'),
         failReasonCode: 'processing_timeout',
         ...historyMeta,
-        workMode: ctx.workMode,
       }),
     })
     if (outcome.status !== 'written') return false
@@ -1060,7 +1071,6 @@ export class RecorderOrchestrator {
     // The first processing final cancels the timeout synchronously in the callback, so the
     // final and the timeout cannot both finish the run.
     this.processingTimeout.clearTimer()
-    this.run.finalReceivedAt = Date.now()
 
     const localAudioDur = this.recording.audioDurationSec()
     console.log('[ptt-diag] onFinal', {
@@ -1071,21 +1081,10 @@ export class RecorderOrchestrator {
       llmMs: result.llmMs,
     })
 
-    const snap = this.recording.snapshot()
-    void this.processFinalResult(result, {
-      runId: this.activeRunId,
-      timedOutAt: 0,
-      workMode: this.provider.mode,
-      audioDurationSec: snap.audioDurationSec,
-      wallTimeSec: snap.wallTimeSec,
-      suppressLateFinalInsertion: false,
-      promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
-      appContext: this.run.appContext ? { ...this.run.appContext } : null,
-      audioChunks: snap.audioChunks,
-      probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
-    }, {
-      allowInsertionWhenIdle: false,
-      source: 'processing',
+    void this.delivery.deliver(result, this.snapshotRun(), {
+      late: false,
+      suppressInsertion: false,
+      asrWarning: this.run.asrWarning,
     })
   }
 
@@ -1107,9 +1106,10 @@ export class RecorderOrchestrator {
     if (this.provider.mode === 'server') this.ensureConnection()
     void this.processingTimeout.finalizeLate(
       lateContext.runId,
-      () => this.processFinalResult(result, lateContext, {
-        allowInsertionWhenIdle: true,
-        source: 'late_after_timeout',
+      () => this.delivery.deliver(result, lateContext, {
+        late: true,
+        suppressInsertion: lateContext.suppressLateFinalInsertion,
+        asrWarning: this.run.asrWarning,
       }),
     )
   }
@@ -1120,21 +1120,14 @@ export class RecorderOrchestrator {
    */
   private handleProcessingTimeout(
     runId: number,
-    stopped: { audioDur: number; wallTimeSec: number; processingTimeoutMs: number },
+    stopped: { audioDur: number; processingTimeoutMs: number },
   ) {
-    const { audioDur, wallTimeSec, processingTimeoutMs } = stopped
+    const { audioDur, processingTimeoutMs } = stopped
     if (this.state !== 'processing' || !this.isRunCurrent(runId)) return
     const timedOutCtx: TimedOutProcessingContext = {
-      runId,
+      ...this.snapshotRun(),
       timedOutAt: Date.now(),
-      workMode: this.provider.mode,
-      audioDurationSec: audioDur,
-      wallTimeSec,
       suppressLateFinalInsertion: this.settings.current.suppressLateFinalInsertion,
-      promptResolution: this.run.promptResolution ? { ...this.run.promptResolution } : null,
-      appContext: this.run.appContext ? { ...this.run.appContext } : null,
-      audioChunks: this.recording.snapshot().audioChunks,
-      probeResult: this.run.probeResult ? { ...this.run.probeResult } : null,
     }
     addRuntimeEvent('warn', 'recorder', 'Processing timed out; returning to idle', {
       audioSec: audioDur,
@@ -1278,163 +1271,6 @@ export class RecorderOrchestrator {
     }).then((hasSavedAudio) => {
       if (showFailure) this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
     })
-  }
-
-  // ── Text insertion: uses pre-probed editable result ──
-
-  private async handleTextInsertion(
-    text: string,
-    options: { allowWhenIdle?: boolean; runId: number; probeResult?: ProbeResult | null; warning?: string; aiCleanupFailure?: AiFailureReason },
-  ) {
-    const insertionStartedAt = Date.now()
-    const { runId } = options
-    const allowWhenIdle = options.allowWhenIdle === true
-    if (!this.isRunCurrent(runId)) return
-
-    // Guard: if we're no longer in processing (e.g. timeout fired), bail out unless this
-    // is the explicitly retained late-final path.
-    if (this.state !== 'processing' && !allowWhenIdle) {
-      addRuntimeEvent('warn', 'recorder', 'Skipped text insertion because state is no longer processing', { state: this.state, runId })
-      return
-    }
-
-    // Cancel the processing timeout — we're handling the result now.
-    if (this.state === 'processing') {
-      this.processingTimeout.clearTimer()
-    }
-
-    // 始终使用本次 final 携带的 probe 快照，不能读取可能已被下一次录音覆盖的实例字段。
-    const capturedProbe = options.probeResult ?? null
-    const probe = capturedProbe ?? await this.pasteService.getProbeResult()
-    if (!this.isRunCurrent(runId)) return
-
-    const usedCapturedProbe = capturedProbe !== null
-    const probeAgeMs = typeof probe.completedAt === 'number' ? Date.now() - probe.completedAt : undefined
-    const probeDurationMs = (
-      typeof probe.completedAt === 'number'
-      && typeof probe.startedAt === 'number'
-    )
-      ? probe.completedAt - probe.startedAt
-      : undefined
-    addRuntimeEvent('info', 'recorder', 'Paste decision', {
-      runId,
-      probeId: probe.probeId,
-      editable: probe.editable,
-      hwnd: probe.hwnd,
-      focusHwnd: probe.focusHwnd,
-      pid: probe.pid,
-      process: probe.process,
-      verdict: probe.verdict,
-      isCurrentAppProcess: probe.isCurrentAppProcess,
-      windowClass: probe.windowClass,
-      focusClass: probe.focusClass,
-      usedCapturedProbe,
-      probeAgeMs,
-      probeDurationMs,
-      finalToDecisionMs: this.run.finalReceivedAt > 0 ? insertionStartedAt - this.run.finalReceivedAt : undefined,
-      detail: probe.detail,
-      textLen: text.length,
-    })
-
-    if (probe.isCurrentAppProcess) {
-      // SayIt 自身也是 Chromium 窗口，renderer 直插对 React 受控组件无效
-      // （DOM value 被设置但 React state 不同步，下次 re-render 会覆盖）。
-      // 所以不走 renderer 直插，而是和外部窗口一样走 Rust paste（Ctrl+V）。
-      addRuntimeEvent('info', 'recorder', 'Target is SayIt; using native paste instead of renderer insertion', {
-        probeId: probe.probeId,
-        editable: probe.editable,
-        hwnd: probe.hwnd,
-        focusHwnd: probe.focusHwnd,
-      })
-    }
-
-    if (!probe.editable) {
-      // 目标不可编辑时只展示主动操作卡片，不提前改写用户剪贴板。
-      addRuntimeEvent('info', 'recorder', 'Target is not editable; showing fallback card', {
-        probeId: probe.probeId,
-        pid: probe.pid,
-        process: probe.process,
-        verdict: probe.verdict,
-        isCurrentAppProcess: probe.isCurrentAppProcess,
-        detail: probe.detail,
-      })
-      if (!this.isRunCurrent(runId)) return
-      this.showFallbackAndReset(text, 'not_editable', runId, options.warning)
-      return
-    }
-
-    await this.waitForModifierPTTReleaseIfNeeded()
-    if (!this.isRunCurrent(runId)) return
-
-    // pasteText 一旦进入 Rust SendInput 就无法撤销。先关闭本地取消屏障，再确认原生
-    // Esc 模式已关闭，最后验代；已排队的旧 cancel 因 processingCancelable=false 只能被忽略。
-    this.run.processingCancelable = false
-    await this.overlayService.disableEscapeAction()
-    if (!this.isRunCurrent(runId)) return
-
-    // Target was editable → paste (pass the captured probe so Rust uses the original hwnd)
-    const pasteStartedAt = Date.now()
-    const result = await this.pasteService.pasteText(text, probe, this.settings.current.protectClipboard)
-    if (!this.isRunCurrent(runId)) return
-
-    if (result.ok) {
-      addRuntimeEvent('info', 'recorder', 'External text insertion succeeded', {
-        strategy: result.strategy,
-        detail: result.detail,
-        attempts: result.attempts,
-        finalToPasteDoneMs: this.run.finalReceivedAt > 0 ? Date.now() - this.run.finalReceivedAt : undefined,
-        pasteExecMs: Date.now() - pasteStartedAt,
-      })
-
-      this.finishRun(runId)
-      // A failed AI cleanup is reported only after the text is actually inserted; when the
-      // Deepgram dictionary notice is also due, it rides along on the same single-line toast.
-      if (options.warning && !options.aiCleanupFailure) this.overlayService.showAsrWarning()
-      if (this.state === 'processing') {
-        this.resetToIdle({ keepOverlay: Boolean(options.warning) || Boolean(options.aiCleanupFailure) })
-      }
-      if (options.aiCleanupFailure) {
-        this.overlayService.showAiCleanupFailed(
-          options.aiCleanupFailure,
-          options.warning ? t('asr.deepgramKeytermLimitToast') : undefined,
-        )
-      }
-      return
-    }
-
-    // Paste command failed (SendInput error, timeout, etc.). The card now lets the user
-    // explicitly copy or dismiss; do not overwrite the clipboard automatically here.
-    const level = result.reason === 'paste_exception' ? 'error' : 'warn'
-    addRuntimeEvent(level, 'recorder', 'External text insertion failed; showing fallback card', {
-      strategy: result.strategy,
-      reason: result.reason,
-      detail: result.detail,
-      attempts: result.attempts,
-      finalToPasteDoneMs: this.run.finalReceivedAt > 0 ? Date.now() - this.run.finalReceivedAt : undefined,
-      pasteExecMs: Date.now() - pasteStartedAt,
-    })
-    this.showFallbackAndReset(text, result.reason || 'paste_failed', runId, options.warning)
-  }
-
-  /**
-   * Show fallback card and transition to idle.
-   * Ensures overlay layout is switched to fallback BEFORE hiding other states.
-   */
-  private showFallbackAndReset(text: string, reason: string, runId: number, warning?: string) {
-    if (!this.isRunCurrent(runId)) return
-    addRuntimeEvent('info', 'recorder', 'Showing fallback card', {
-      runId,
-      reason,
-      textLen: text.length,
-      stateBeforeReset: this.state,
-    })
-    // 先发布带本代 token 的 fallback，再结束 run；后续旧 dismiss 只能匹配这张卡片。
-    this.overlayService.showFallback(text, reason, runId, warning)
-    this.finishRun(runId)
-    // Then: transition to idle but keep overlay visible
-    if (this.state === 'processing') {
-      this.resetToIdle({ keepOverlay: true })
-    }
   }
 
   // ── Connection management ──
@@ -2073,7 +1909,7 @@ export class RecorderOrchestrator {
     this.overlayService.showThinking(audioDur, runId, { ai: aiEligibleForThisRun })
     this.processingTimeout.armTimer(
       processingTimeoutMs,
-      () => this.handleProcessingTimeout(runId, { audioDur, wallTimeSec, processingTimeoutMs }),
+      () => this.handleProcessingTimeout(runId, { audioDur, processingTimeoutMs }),
     )
   }
 
@@ -2197,428 +2033,30 @@ export class RecorderOrchestrator {
     return _summarizeAppContext(context)
   }
 
-  private buildStatsAppId(appContext: ActiveAppContext | null, promptResolution: PromptResolution | null) {
-    return _buildStatsAppId(appContext, promptResolution?.appId)
+  /** The stopped run as its result will need it, now or after a timeout. */
+  private snapshotRun(): RunSnapshot {
+    const { promptResolution, appContext, probeResult } = this.run
+    return {
+      runId: this.activeRunId,
+      workMode: this.provider.mode,
+      ...this.recording.snapshot(),
+      promptResolution: promptResolution ? { ...promptResolution } : null,
+      appContext: appContext ? { ...appContext } : null,
+      probeResult: probeResult ? { ...probeResult } : null,
+    }
   }
 
   /** Recording measurements and History metadata of the current run, read synchronously so a
    *  later await cannot mix in another run. */
   private snapshotRunForHistory() {
+    const { promptResolution, appContext } = this.run
     return {
       ...this.recording.snapshot(),
-      historyMeta: this.buildHistoryMetadata(this.run.promptResolution, this.run.appContext),
+      historyMeta: buildRunHistoryMetadata(promptResolution, appContext, this.provider.mode),
     }
-  }
-
-  private buildHistoryMetadata(
-    promptResolution?: PromptResolution | null,
-    appContext?: ActiveAppContext | null,
-  ) {
-    const resolved = promptResolution || this.run.promptResolution || undefined
-    const ctx = appContext === undefined ? this.run.appContext : appContext
-    return {
-      appId: resolved?.appId,
-      appName: resolved?.appName,
-      // 录音时聚焦窗口的原始信息（用于反馈排错）
-      windowTitle: ctx?.windowTitle || undefined,
-      processName: ctx?.processName || undefined,
-      windowClass: ctx?.windowClass || undefined,
-      promptPresetId: resolved?.preset.id,
-      promptPresetName: resolved?.preset.name,
-      promptRuleId: resolved?.matchedRule?.id,
-      promptSummary: resolved?.summary,
-      workMode: this.provider.mode,
-    }
-  }
-
-  /** Asynchronously resolves the ASR/AI provider info for the given work mode. The caller passes
-   *  the mode captured for the run, which can differ from the live provider mode. */
-  private async buildProviderMetadata(mode: WorkMode, finalResult?: FinalResult): Promise<{
-    asrProvider?: string
-    aiProvider?: string
-    aiModel?: string
-    aiSource?: FinalResult['aiSource']
-    aiStatus?: FinalResult['aiStatus']
-  }> {
-    const executionMeta = {
-      aiSource: finalResult?.aiSource,
-      aiStatus: finalResult?.aiStatus,
-    }
-    if (mode === 'server') {
-      let asrProvider = finalResult?.asrModel || finalResult?.asrEngine || 'server'
-      // 后端返回 HuggingFace repo 全名如 "Qwen/Qwen3-ASR-1.7B"，只取模型名
-      const slashIdx = asrProvider.lastIndexOf('/')
-      if (slashIdx >= 0) asrProvider = asrProvider.slice(slashIdx + 1)
-      if (finalResult?.aiSource === 'custom') {
-        return {
-          asrProvider,
-          aiProvider: finalResult.aiProvider,
-          aiModel: finalResult.aiModel,
-          ...executionMeta,
-        }
-      }
-      return {
-        asrProvider,
-        aiProvider: resolveServerModeAiProvider(finalResult?.aiSource),
-        ...executionMeta,
-      }
-    }
-    if (mode === 'cloud_api') {
-      // Provenance travels with the result. Never fall back to the runtime
-      // `cloudAsr.provider` here: the active profile can be switched while the
-      // recognition is still being written, which would mislabel the record.
-      const asrProvider = formatAsrHistoryProvider(finalResult?.asrEngine, finalResult?.asrModel)
-      const aiProvider = finalResult?.aiProvider || await getSetting<string>('cloudAi.provider')
-      const aiModel = finalResult?.aiModel || await getSetting<string>('cloudAi.model')
-      return { asrProvider, aiProvider: aiProvider || undefined, aiModel: aiModel || undefined, ...executionMeta }
-    }
-    if (mode === 'local') {
-      const modelId = await getSetting<string>('localAsr.modelId')
-      const aiEnabled = Boolean(await getSetting<boolean>('aiEnabled'))
-      const aiProvider = finalResult?.aiProvider
-        || (aiEnabled ? await getSetting<string>('cloudAi.provider') : undefined)
-      const aiModel = finalResult?.aiModel
-        || (aiEnabled ? await getSetting<string>('cloudAi.model') : undefined)
-      return { asrProvider: modelId || 'local', aiProvider, aiModel: aiModel || undefined, ...executionMeta }
-    }
-    return executionMeta
   }
 
   private computeProcessingTimeoutMs(audioDurationSec: number) {
     return _computeProcessingTimeoutMs(audioDurationSec, this.provider.mode)
-  }
-
-  private async processFinalResult(
-    result: FinalResult,
-    context: TimedOutProcessingContext,
-    options: { allowInsertionWhenIdle: boolean; source: 'processing' | 'late_after_timeout' },
-  ) {
-    const runId = context.runId
-    const suppressLateFinalInsertion = options.source === 'late_after_timeout'
-      && context.suppressLateFinalInsertion
-    if (!this.isRunCurrent(runId)) return
-    const warning = (result.asrWarning ?? this.run.asrWarning) === DEEPGRAM_KEYTERM_LIMIT
-      ? t('asr.deepgramKeytermLimitWarning')
-      : undefined
-    // A failed AI cleanup is only reported to the user once the text is actually inserted.
-    const aiCleanupFailure = resolveAiCleanupFailure(result)
-
-    // llmText === asrText 说明这段没经过 AI 整理（极速模式，或后端未跑 LLM 直接回 asrText）。
-    // 此时文本仍是纯 ASR，「格式规范」由我们兜底；AI 整理过的文本则把格式交给 AI，只做文本替换。
-    // New clients may talk to an older server that does not understand text_context. In that case
-    // contextApplied is absent: paste the original selection back unchanged instead of replacing it
-    // with a spoken edit command.
-    const { baseText, rawAsr, selectedEditWasApplied } = resolveContextAwareOutput({
-      asrText: result.asrText,
-      llmText: result.llmText,
-      contextApplied: result.contextApplied,
-      textContext: context.appContext?.textContext,
-    })
-    if (suppressLateFinalInsertion && baseText.trim()) {
-      if (!(await this.admitSuppressedLateFinal(runId))) return
-    }
-
-    const textToPaste = selectedEditWasApplied
-      ? await this.transformFinalText(baseText, rawAsr, { runId, suppressLateFinalInsertion, warning })
-      : baseText
-    if (textToPaste === null || !this.isRunCurrent(runId)) return
-
-    const hasText = Boolean(textToPaste && textToPaste.trim())
-    const emptyAfterProcessing = !hasText && Boolean(result.asrText?.trim())
-    const showEmptyFailure = emptyAfterProcessing
-      && (this.state === 'processing' || options.source === 'late_after_timeout')
-    const audioDur = context.audioDurationSec
-    const wallSec = context.wallTimeSec > 0 ? context.wallTimeSec : audioDur
-
-    if (showEmptyFailure) {
-      this.run.processingCancelable = false
-      this.overlayService.showFailureCard(
-        runId,
-        t('recorder.emptyAfterProcessingTitle'),
-        t('recorder.emptyAfterProcessingDetail'),
-        warning,
-      )
-    }
-
-    addRuntimeEvent('info', 'recorder', 'Final result received', {
-      runId,
-      hasText,
-      asrMs: result.asrMs,
-      llmMs: result.llmMs,
-      durationSec: result.durationSec,
-      audioSec: audioDur,
-      textLen: textToPaste ? textToPaste.length : 0,
-      source: options.source,
-      contextApplied: result.contextApplied,
-    })
-
-    const historyOutcome = await this.writeFinalHistory(result, context, {
-      textToPaste,
-      hasText,
-      audioDur,
-      wallSec,
-    })
-
-    if (!this.isRunCurrent(runId)) {
-      if (historyOutcome.status === 'written') {
-        await this.history.discard({
-          recordId: historyOutcome.recordId,
-          audioFilePath: historyOutcome.audioFilePath,
-        })
-      }
-      return
-    }
-    const historyWriteSucceeded = historyOutcome.status === 'written'
-    const historyRetryAvailable = historyWriteSucceeded
-      && emptyAfterProcessing
-      && Boolean(historyOutcome.audioFilePath)
-
-    if (suppressLateFinalInsertion && hasText && !historyWriteSucceeded) {
-      this.finishRun(runId)
-      return
-    }
-
-    if (!hasText) {
-      this.settleEmptyFinal(result, runId, { showEmptyFailure, historyRetryAvailable, audioDur, warning })
-      return
-    }
-
-    if (suppressLateFinalInsertion) {
-      this.finishRun(runId)
-      if (warning) this.overlayService.showAsrWarning()
-      return
-    }
-
-    await this.deliverFinalText(result, context, {
-      textToPaste,
-      audioDur,
-      wallSec,
-      allowWhenIdle: options.allowInsertionWhenIdle,
-      warning,
-      aiCleanupFailure,
-    })
-  }
-
-  /**
-   * A suppressed late final is kept only for History, so it goes on only when History is enabled.
-   * Returns false when the run is already settled here (History is off or its setting cannot be
-   * read) or is no longer current.
-   */
-  private async admitSuppressedLateFinal(runId: number): Promise<boolean> {
-    try {
-      if (!(await getSetting<boolean>('historyEnabled'))) {
-        this.finishRun(runId)
-        return false
-      }
-    } catch {
-      if (!this.isRunCurrent(runId)) return false
-      addRuntimeEvent('warn', 'recorder', 'History setting unavailable; discarded late result', { runId })
-      this.finishRun(runId)
-      return false
-    }
-    return this.isRunCurrent(runId)
-  }
-
-  /**
-   * Applies the text transforms to the final's text. When they throw, the failure is settled here
-   * (a suppressed late final is dropped, text falls back to the card, an empty result shows the
-   * no-speech toast) and null is returned.
-   */
-  private async transformFinalText(
-    baseText: string,
-    rawAsr: boolean,
-    failure: { runId: number; suppressLateFinalInsertion: boolean; warning: string | undefined },
-  ): Promise<string | null> {
-    const { runId, suppressLateFinalInsertion, warning } = failure
-    try {
-      return await applyTextTransforms(baseText, { rawAsr })
-    } catch (error) {
-      if (!this.isRunCurrent(runId)) return null
-      addRuntimeEvent('warn', 'recorder', 'Text post-processing failed', { error: String(error), runId })
-      if (suppressLateFinalInsertion) {
-        this.finishRun(runId)
-      } else if (baseText && baseText.trim()) {
-        this.showFallbackAndReset(baseText, 'text_transform_failed', runId, warning)
-      } else {
-        if (this.state === 'processing') {
-          this.overlayService.showNoSpeech({
-            reason: 'text_transform_failed',
-            mode: this.provider.mode,
-            error: String(error),
-            runId,
-          })
-        }
-        this.finishRun(runId)
-        if (this.state === 'processing') this.resetToIdle({ keepOverlay: true })
-      }
-      return null
-    }
-  }
-
-  /** Writes the final's History record as a revocable write of its run. */
-  private writeFinalHistory(
-    result: FinalResult,
-    context: TimedOutProcessingContext,
-    text: { textToPaste: string; hasText: boolean; audioDur: number; wallSec: number },
-  ): Promise<WriteRunHistoryResult> {
-    const { textToPaste, hasText, audioDur, wallSec } = text
-    return this.history.write({
-      runId: context.runId,
-      mode: 'revocable',
-      audioChunks: context.audioChunks,
-      audioSaveFailureLog: 'Failed to save audio file',
-      writeFailureLog: 'Failed to write history entry',
-      buildRecord: async () => {
-        const providerMeta = await this.buildProviderMetadata(context.workMode, result)
-        return {
-          asrText: result.asrText,
-          llmText: textToPaste,
-          asrMs: result.asrMs,
-          llmMs: result.llmMs,
-          durationSec: wallSec,
-          audioDurationSec: audioDur > 0 ? audioDur : undefined,
-          asrDurationSec: result.durationSec > 0 ? result.durationSec : undefined,
-          charCount: hasText ? textToPaste.length : 0,
-          isEmpty: !hasText,
-          ...finalFailReason(hasText, result.asrText),
-          ...this.buildHistoryMetadata(context.promptResolution, context.appContext),
-          ...providerMeta,
-          workMode: context.workMode,
-        }
-      },
-    })
-  }
-
-  /**
-   * Settles a final with no text to insert: updates the recovery of the empty-after-processing
-   * card, or shows the no-speech toast while processing, or keeps the dropped-dictionary warning
-   * visible for a late result. Then finishes the run.
-   */
-  private settleEmptyFinal(
-    result: FinalResult,
-    runId: number,
-    empty: {
-      showEmptyFailure: boolean
-      historyRetryAvailable: boolean
-      audioDur: number
-      warning: string | undefined
-    },
-  ): void {
-    const { showEmptyFailure, historyRetryAvailable, audioDur, warning } = empty
-    if (showEmptyFailure) {
-      this.overlayService.updateFailureRecovery(historyRetryAvailable ? 'history' : 'none', runId)
-    } else if (this.state === 'processing') {
-      this.overlayService.showNoSpeech({
-        reason: 'final_empty',
-        mode: this.provider.mode,
-        audioSec: Number(audioDur.toFixed(1)),
-        asrMs: result.asrMs,
-        llmMs: result.llmMs,
-        asrLen: result.asrText?.length ?? 0,
-        llmLen: result.llmText?.length ?? 0,
-        runId,
-      }, warning ? t('asr.deepgramKeytermLimitToast') : undefined)
-    } else if (warning) {
-      // A late empty final has no card of its own; keep the dropped dictionary visible.
-      this.overlayService.showAsrWarning()
-    }
-    this.finishRun(runId)
-    if (this.state === 'processing') {
-      this.resetToIdle({ keepOverlay: true })
-    }
-  }
-
-  /**
-   * Records usage for a final with text and inserts it; an insertion that throws falls back to the
-   * card. Resolves only after the insertion: handleLateFinal keeps a new recording blocked until
-   * then.
-   */
-  private async deliverFinalText(
-    result: FinalResult,
-    context: TimedOutProcessingContext,
-    delivery: {
-      textToPaste: string
-      audioDur: number
-      wallSec: number
-      allowWhenIdle: boolean
-      warning: string | undefined
-      aiCleanupFailure: AiFailureReason | undefined
-    },
-  ): Promise<void> {
-    const runId = context.runId
-    const { textToPaste, audioDur, wallSec, allowWhenIdle, warning, aiCleanupFailure } = delivery
-    // The single usage write point: the run is current, the text is non-empty,
-    // and it is not a suppressed late final — independent of the history setting.
-    void this.recordUsageFromFinal(
-      runId,
-      textToPaste,
-      pickVoiceDurationSec({ holdSec: wallSec, audioSec: audioDur, asrSec: result.durationSec }),
-      context.promptResolution,
-      context.appContext,
-      context.workMode,
-    )
-
-    try {
-      await this.handleTextInsertion(textToPaste, {
-        allowWhenIdle,
-        runId,
-        probeResult: context.probeResult,
-        warning,
-        aiCleanupFailure,
-      })
-    } catch (error) {
-      if (!this.isRunCurrent(runId)) return
-      addRuntimeEvent('error', 'recorder', 'Text insertion threw; showing fallback card', {
-        error: String(error),
-        runId,
-      })
-      this.showFallbackAndReset(textToPaste, 'paste_exception', runId, warning)
-    }
-  }
-
-  /**
-   * Records one completed dictation in the usage log, then refreshes the
-   * personalization profile that is derived from it.
-   */
-  private async recordUsageFromFinal(
-    runId: number,
-    finalText: string,
-    durationSec: number,
-    promptResolution: PromptResolution | null,
-    appContext: ActiveAppContext | null,
-    runMode: WorkMode,
-  ) {
-    if (!finalText.trim() || !this.isRunCurrent(runId)) return
-
-    const appId = this.buildStatsAppId(appContext, promptResolution)
-    try {
-      await recordUsage({
-        charCount: finalText.length,
-        durationSec,
-        appId,
-        workMode: runMode,
-        promptPresetId: promptResolution?.preset.id,
-      })
-    } catch (error) {
-      addRuntimeEvent('warn', 'personalization', 'failed to record usage', { error: String(error), runId })
-      return
-    }
-    void bridge.emit('stats-updated')
-
-    const refreshVersion = this.settings.beginUserStatsRefresh()
-    try {
-      const nextStats = await getUserStats()
-      if (!this.settings.applyUserStats(nextStats, refreshVersion)) return
-      addRuntimeEvent('info', 'personalization', 'usage recorded', {
-        appId,
-        appName: promptResolution?.appName,
-        charCount: finalText.length,
-        totalWords: nextStats.totalWords,
-        totalSessions: nextStats.totalSessions,
-      })
-    } catch (error) {
-      if (!this.settings.isLatestUserStatsRefresh(refreshVersion)) return
-      addRuntimeEvent('warn', 'personalization', 'failed to refresh usage profile', { error: String(error) })
-    }
   }
 }
