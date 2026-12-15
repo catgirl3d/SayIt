@@ -1,10 +1,15 @@
-//! 录音期间静音系统输出（默认扬声器）——防止外放的声音被麦克风回采。
+//! Mutes the system output (the default speakers) while recording to stop
+//! speaker sound from leaking into the microphone.
 //!
-//! 只在采集期间静音，松开热键立即恢复到用户原本的静音状态：
-//! - `mute_system_output`：记录当前默认输出设备的静音状态，然后静音。
-//! - `restore_system_output`：恢复到之前记录的状态（若用户本来就是静音，则保持静音）。
+//! Output is muted only during capture and restored to the user's original mute
+//! state as soon as the hotkey is released:
+//! - `mute_system_output`: remembers the current default output device's mute
+//!   state, then mutes it.
+//! - `restore_system_output`: restores the state recorded before muting (a
+//!   device the user had already muted stays muted).
 //!
-//! 用「保存/恢复原状态」而非「无脑取消静音」，避免录完后把用户原本的静音误开成有声。
+//! Saving and restoring the original state instead of blindly unmuting avoids
+//! turning the user's intentional mute into audible output after a recording.
 
 use serde::Serialize;
 
@@ -34,23 +39,144 @@ pub struct CaptureEndpoint {
     pub is_default_communications: bool,
 }
 
-/// 保存的「静音前的原始状态」。None 表示当前未处于我们施加的静音中。
-#[cfg(windows)]
-static SAVED_MUTE_STATE: Lazy<Mutex<Option<bool>>> = Lazy::new(|| Mutex::new(None));
+/// The device we muted and the mute state it had before.
+#[derive(Debug)]
+struct MutedOutput {
+    device_id: String,
+    was_muted: bool,
+}
 
-/// 获取默认渲染端点（扬声器）的音量控制接口，并在其上执行闭包。
+/// Mutes one output device at a time and remembers how to undo it.
+#[derive(Debug, Default)]
+struct OutputMute {
+    /// None while none of our mutes is active.
+    muted: Option<MutedOutput>,
+}
+
+/// The Windows-facing operations needed by `OutputMute`; unit tests substitute
+/// an in-memory implementation.
+trait OutputDevices {
+    fn default_device_id(&self) -> Result<String, String>;
+    fn get_mute(&self, device_id: &str) -> Result<bool, String>;
+    fn set_mute(&self, device_id: &str, muted: bool) -> Result<(), String>;
+}
+
+impl OutputMute {
+    fn mute(&mut self, devices: &impl OutputDevices) -> Result<bool, String> {
+        // Keep the original state while our mute is active; repeated calls must
+        // not overwrite it.
+        if self.muted.is_some() {
+            return Ok(true);
+        }
+        let device_id = devices.default_device_id()?;
+        let was_muted = devices.get_mute(&device_id)?;
+        if !was_muted {
+            devices.set_mute(&device_id, true)?;
+        }
+        // Remember the state only after the device was muted, so a failed mute
+        // leaves nothing to restore.
+        self.muted = Some(MutedOutput {
+            device_id,
+            was_muted,
+        });
+
+        crate::logging::write_log_line(&format!(
+            "[RUST] [audio_mute] muted output (prev_muted={})",
+            was_muted
+        ));
+        Ok(true)
+    }
+
+    fn restore(&mut self, devices: &impl OutputDevices) -> Result<bool, String> {
+        let Some(saved) = self.muted.take() else {
+            return Ok(false);
+        };
+        // Restore the device that was actually muted, even if the default
+        // output changed while the recording was running.
+        devices.set_mute(&saved.device_id, saved.was_muted)?;
+        crate::logging::write_log_line(&format!(
+            "[RUST] [audio_mute] restored output (mute={})",
+            saved.was_muted
+        ));
+        Ok(true)
+    }
+}
+
 #[cfg(windows)]
-unsafe fn with_endpoint_volume<F, R>(f: F) -> Result<R, String>
+static OUTPUT_MUTE: Lazy<Mutex<OutputMute>> = Lazy::new(|| Mutex::new(OutputMute::default()));
+
+/// Windows implementation that resolves output endpoints by device id so a
+/// restore targets the device that was actually muted, not a new default.
+#[cfg(windows)]
+struct WindowsOutputDevices {
+    enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator,
+}
+
+#[cfg(windows)]
+impl WindowsOutputDevices {
+    unsafe fn endpoint(
+        &self,
+        device_id: &str,
+    ) -> Result<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume, String> {
+        use windows::Win32::System::Com::CLSCTX_ALL;
+        use windows::core::HSTRING;
+
+        let device = self
+            .enumerator
+            .GetDevice(&HSTRING::from(device_id))
+            .map_err(|e| format!("IMMDeviceEnumerator.GetDevice: {}", e))?;
+        device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate IAudioEndpointVolume: {}", e))
+    }
+}
+
+#[cfg(windows)]
+impl OutputDevices for WindowsOutputDevices {
+    fn default_device_id(&self) -> Result<String, String> {
+        use windows::Win32::Media::Audio::{eConsole, eRender};
+
+        unsafe {
+            let device = self
+                .enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .map_err(|e| format!("GetDefaultAudioEndpoint: {}", e))?;
+            get_device_id(&device)
+        }
+    }
+
+    fn get_mute(&self, device_id: &str) -> Result<bool, String> {
+        unsafe {
+            let endpoint = self.endpoint(device_id)?;
+            let muted = endpoint.GetMute().map_err(|e| format!("GetMute: {}", e))?;
+            Ok(muted.as_bool())
+        }
+    }
+
+    fn set_mute(&self, device_id: &str, muted: bool) -> Result<(), String> {
+        unsafe {
+            let endpoint = self.endpoint(device_id)?;
+            endpoint
+                .SetMute(
+                    windows::Win32::Foundation::BOOL::from(muted),
+                    std::ptr::null(),
+                )
+                .map_err(|e| format!("SetMute: {}", e))
+        }
+    }
+}
+
+/// Creates the output-device accessor on the calling thread with the COM
+/// apartment initialized for the duration of the operation.
+#[cfg(windows)]
+unsafe fn with_output_devices<F, R>(f: F) -> Result<R, String>
 where
-    F: FnOnce(&windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> Result<R, String>,
+    F: FnOnce(&WindowsOutputDevices) -> Result<R, String>,
 {
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    use windows::Win32::Media::Audio::{
-        IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
-    };
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance,
-        CoInitializeEx, CoUninitialize,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
     };
 
     let co_init_result = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -60,16 +186,7 @@ where
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("CoCreateInstance MMDeviceEnumerator: {}", e))?;
-
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
-            .map_err(|e| format!("GetDefaultAudioEndpoint: {}", e))?;
-
-        let endpoint: IAudioEndpointVolume = device
-            .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("Activate IAudioEndpointVolume: {}", e))?;
-
-        f(&endpoint)
+        f(&WindowsOutputDevices { enumerator })
     })();
 
     if need_co_uninit {
@@ -79,37 +196,14 @@ where
     result
 }
 
-/// 记录当前默认输出设备静音状态并将其静音。
-/// 返回 true 表示已处理（Windows），false 表示非 Windows 平台跳过。
+/// Mutes the current default output device and remembers its original state.
+/// Returns true when handled on Windows, or false when skipped on other platforms.
 #[tauri::command]
 pub fn mute_system_output() -> Result<bool, String> {
     #[cfg(windows)]
     unsafe {
-        with_endpoint_volume(|ep| {
-            let was_muted = ep
-                .GetMute()
-                .map_err(|e| format!("GetMute: {}", e))?
-                .as_bool();
-
-            // 仅在首次静音时保存原状态，避免重复调用覆盖真实原值
-            {
-                let mut saved = SAVED_MUTE_STATE.lock().unwrap();
-                if saved.is_none() {
-                    *saved = Some(was_muted);
-                }
-            }
-
-            if !was_muted {
-                ep.SetMute(true, std::ptr::null())
-                    .map_err(|e| format!("SetMute(true): {}", e))?;
-            }
-
-            crate::logging::write_log_line(&format!(
-                "[RUST] [audio_mute] muted output (prev_muted={})",
-                was_muted
-            ));
-            Ok(true)
-        })
+        let mut output = OUTPUT_MUTE.lock().unwrap();
+        with_output_devices(|devices| output.mute(devices))
     }
     #[cfg(not(windows))]
     {
@@ -117,32 +211,18 @@ pub fn mute_system_output() -> Result<bool, String> {
     }
 }
 
-/// 恢复到 `mute_system_output` 之前记录的静音状态。
-/// 若没有记录（未曾静音），则不做任何操作。
+/// Restores the state remembered by `mute_system_output`. Does nothing when no
+/// mute was applied.
 #[tauri::command]
 pub fn restore_system_output() -> Result<bool, String> {
     #[cfg(windows)]
     unsafe {
-        let saved = {
-            let mut s = SAVED_MUTE_STATE.lock().unwrap();
-            s.take()
-        };
-
-        match saved {
-            Some(prev) => with_endpoint_volume(|ep| {
-                ep.SetMute(
-                    windows::Win32::Foundation::BOOL::from(prev),
-                    std::ptr::null(),
-                )
-                .map_err(|e| format!("SetMute restore: {}", e))?;
-                crate::logging::write_log_line(&format!(
-                    "[RUST] [audio_mute] restored output (mute={})",
-                    prev
-                ));
-                Ok(true)
-            }),
-            None => Ok(false),
+        let mut output = OUTPUT_MUTE.lock().unwrap();
+        // Every exit calls this: leave Windows audio alone when there is nothing to restore.
+        if output.muted.is_none() {
+            return Ok(false);
         }
+        with_output_devices(|devices| output.restore(devices))
     }
     #[cfg(not(windows))]
     {
@@ -518,7 +598,172 @@ pub fn get_mic_mute_state(device_label: Option<String>) -> MicMuteState {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_mic_label;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    use super::{OutputDevices, OutputMute, normalize_mic_label};
+
+    struct FakeDevices {
+        default_id: Cell<&'static str>,
+        muted: RefCell<HashMap<&'static str, bool>>,
+        set_calls: RefCell<Vec<(String, bool)>>,
+        fail_next_set: Cell<bool>,
+    }
+
+    impl FakeDevices {
+        fn new(default_id: &'static str, devices: &[(&'static str, bool)]) -> Self {
+            Self {
+                default_id: Cell::new(default_id),
+                muted: RefCell::new(devices.iter().copied().collect()),
+                set_calls: RefCell::new(Vec::new()),
+                fail_next_set: Cell::new(false),
+            }
+        }
+
+        fn set_default(&self, device_id: &'static str) {
+            self.default_id.set(device_id);
+        }
+
+        fn is_muted(&self, device_id: &str) -> bool {
+            *self.muted.borrow().get(device_id).expect("device exists")
+        }
+
+        fn set_calls(&self) -> Vec<(String, bool)> {
+            self.set_calls.borrow().clone()
+        }
+    }
+
+    impl OutputDevices for FakeDevices {
+        fn default_device_id(&self) -> Result<String, String> {
+            Ok(self.default_id.get().to_string())
+        }
+
+        fn get_mute(&self, device_id: &str) -> Result<bool, String> {
+            self.muted
+                .borrow()
+                .get(device_id)
+                .copied()
+                .ok_or_else(|| format!("unknown output device: {device_id}"))
+        }
+
+        fn set_mute(&self, device_id: &str, muted: bool) -> Result<(), String> {
+            if self.fail_next_set.replace(false) {
+                return Err("SetMute failed".to_string());
+            }
+            let mut states = self.muted.borrow_mut();
+            let Some(state) = states.get_mut(device_id) else {
+                return Err(format!("unknown output device: {device_id}"));
+            };
+            *state = muted;
+            drop(states);
+            self.set_calls
+                .borrow_mut()
+                .push((device_id.to_string(), muted));
+            Ok(())
+        }
+    }
+
+    fn calls(calls: &[(&str, bool)]) -> Vec<(String, bool)> {
+        calls
+            .iter()
+            .map(|(device_id, muted)| ((*device_id).to_string(), *muted))
+            .collect()
+    }
+
+    #[test]
+    fn mutes_the_default_output_device_and_restores_it() {
+        let devices = FakeDevices::new("speakers", &[("speakers", false)]);
+        let mut output = OutputMute::default();
+
+        assert_eq!(output.mute(&devices), Ok(true));
+        assert!(devices.is_muted("speakers"));
+        assert_eq!(devices.set_calls(), calls(&[("speakers", true)]));
+
+        assert_eq!(output.restore(&devices), Ok(true));
+        assert!(!devices.is_muted("speakers"));
+        assert_eq!(
+            devices.set_calls(),
+            calls(&[("speakers", true), ("speakers", false)])
+        );
+    }
+
+    #[test]
+    fn keeps_a_device_muted_by_the_user_muted_after_restore() {
+        let devices = FakeDevices::new("speakers", &[("speakers", true)]);
+        let mut output = OutputMute::default();
+
+        assert_eq!(output.mute(&devices), Ok(true));
+        assert!(devices.is_muted("speakers"));
+        assert!(devices.set_calls().is_empty());
+
+        assert_eq!(output.restore(&devices), Ok(true));
+        assert!(devices.is_muted("speakers"));
+        assert_eq!(devices.set_calls(), calls(&[("speakers", true)]));
+    }
+
+    #[test]
+    fn restores_the_device_that_was_muted_when_the_default_changes() {
+        let devices = FakeDevices::new("speakers", &[("speakers", false), ("headphones", false)]);
+        let mut output = OutputMute::default();
+
+        assert_eq!(output.mute(&devices), Ok(true));
+        devices.set_default("headphones");
+
+        assert_eq!(output.restore(&devices), Ok(true));
+        assert!(!devices.is_muted("speakers"));
+        assert!(!devices.is_muted("headphones"));
+        assert_eq!(
+            devices.set_calls(),
+            calls(&[("speakers", true), ("speakers", false)])
+        );
+    }
+
+    #[test]
+    fn failed_mute_leaves_nothing_to_restore_and_allows_the_next_mute() {
+        let devices = FakeDevices::new("speakers", &[("speakers", false)]);
+        devices.fail_next_set.set(true);
+        let mut output = OutputMute::default();
+
+        assert!(output.mute(&devices).is_err());
+        assert!(!devices.is_muted("speakers"));
+        assert_eq!(output.restore(&devices), Ok(false));
+        assert!(devices.set_calls().is_empty());
+
+        assert_eq!(output.mute(&devices), Ok(true));
+        assert!(devices.is_muted("speakers"));
+        assert_eq!(output.restore(&devices), Ok(true));
+        assert!(!devices.is_muted("speakers"));
+    }
+
+    #[test]
+    fn repeated_mute_keeps_the_original_state_and_touches_nothing() {
+        let devices = FakeDevices::new("speakers", &[("speakers", false)]);
+        let mut output = OutputMute::default();
+
+        assert_eq!(output.mute(&devices), Ok(true));
+        let calls_after_first = devices.set_calls();
+        assert_eq!(output.mute(&devices), Ok(true));
+        assert_eq!(devices.set_calls(), calls_after_first);
+        assert!(devices.is_muted("speakers"));
+
+        assert_eq!(output.restore(&devices), Ok(true));
+        assert!(!devices.is_muted("speakers"));
+    }
+
+    #[test]
+    fn restore_without_a_mute_and_repeated_restore_do_nothing() {
+        let devices = FakeDevices::new("speakers", &[("speakers", false)]);
+        let mut output = OutputMute::default();
+
+        assert_eq!(output.restore(&devices), Ok(false));
+        assert!(devices.set_calls().is_empty());
+
+        assert_eq!(output.mute(&devices), Ok(true));
+        assert_eq!(output.restore(&devices), Ok(true));
+        let calls_after_restore = devices.set_calls();
+        assert_eq!(output.restore(&devices), Ok(false));
+        assert_eq!(devices.set_calls(), calls_after_restore);
+    }
 
     #[test]
     fn browser_route_prefix_does_not_change_endpoint_identity() {
