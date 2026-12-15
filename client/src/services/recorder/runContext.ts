@@ -23,10 +23,26 @@ export interface RunContext {
   appContext: ActiveAppContext | null
   promptResolution: PromptResolution | null
   /** Probe result captured at startRecording time (before audio capture begins).
-   *  Used by handleTextInsertion so we inject into the window that was focused
-   *  when the user started speaking, not whatever happens to be focused later. */
+   *  The insertion uses it to paste into the window that was focused when the user
+   *  started speaking, not whatever happens to be focused later. */
   probeResult: ProbeResult | null
   startPerf: number
+}
+
+/** A stopped run as its result needs it: copied from the run and the recording, so nothing that
+ *  happens to the recorder afterwards can change it. */
+export interface RunSnapshot {
+  runId: number
+  /** Mode the recording was made in. The provider mode can change before the result is delivered
+   *  or recorded, and the History record and the usage log must keep this one. */
+  workMode: WorkMode
+  audioDurationSec: number
+  /** How long the user held the recording; the audio duration when the hold time is unknown. */
+  wallTimeSec: number
+  promptResolution: PromptResolution | null
+  appContext: ActiveAppContext | null
+  audioChunks: ArrayBuffer[]
+  probeResult: ProbeResult | null
 }
 
 export function createRunContext(mode: WorkMode | null = null): RunContext {

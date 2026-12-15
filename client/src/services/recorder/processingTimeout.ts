@@ -1,24 +1,12 @@
-import type { WorkMode } from '../transcription'
-import type { ActiveAppContext } from '../../types/appContext'
-import type { PromptResolution } from '../personalization/types'
-import type { ProbeResult } from './PasteService'
+import type { RunSnapshot } from './runContext'
 
 /** How long after a processing timeout a late final is still accepted. */
 export const LATE_FINAL_GRACE_MS = 15000
 
-export interface TimedOutProcessingContext {
-  runId: number
+export interface TimedOutProcessingContext extends RunSnapshot {
   timedOutAt: number
-  audioDurationSec: number
-  wallTimeSec: number
+  /** The "do not insert late results" setting as it was when the run timed out. */
   suppressLateFinalInsertion: boolean
-  promptResolution: PromptResolution | null
-  appContext: ActiveAppContext | null
-  audioChunks: ArrayBuffer[]
-  probeResult: ProbeResult | null
-  /** Mode of the run that timed out. The provider mode can change before the record is written,
-   *  and the History record must keep the mode the recording was made in. */
-  workMode: WorkMode
 }
 
 export interface ProcessingTimeoutPorts {

@@ -1,0 +1,434 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FinalResult } from '@/services/transcription'
+import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
+import type { UserStats } from '@/services/personalization/types'
+import type { PasteResult, ProbeResult } from '../PasteService'
+import type { RunHistoryFields } from '../runHistoryWriter'
+import type { RunSnapshot } from '../runContext'
+import type { ResultDeliveryOptions, ResultDeliveryPorts } from '../resultDelivery'
+
+const harness = vi.hoisted(() => ({
+  getSetting: vi.fn(),
+  applyTextTransforms: vi.fn(),
+  addRuntimeEvent: vi.fn(),
+  recordUsage: vi.fn(),
+  getUserStats: vi.fn(),
+  emit: vi.fn(),
+}))
+
+vi.mock('@/services/store', () => ({
+  getActivePresetId: vi.fn(),
+  getPromptPresets: vi.fn(),
+  getSetting: (...args: unknown[]) => harness.getSetting(...args),
+  recordUsage: (...args: unknown[]) => harness.recordUsage(...args),
+  setSetting: vi.fn(),
+}))
+vi.mock('@/services/textPostProcess', () => ({
+  applyTextTransforms: (...args: unknown[]) => harness.applyTextTransforms(...args),
+}))
+vi.mock('@/services/debugLog', () => ({
+  addRuntimeEvent: (...args: unknown[]) => harness.addRuntimeEvent(...args),
+}))
+vi.mock('@/services/personalization/store', () => ({
+  getAppPromptRules: vi.fn(),
+  getUserStats: (...args: unknown[]) => harness.getUserStats(...args),
+}))
+vi.mock('@/services/bridge', () => ({
+  deleteAudioFile: vi.fn(),
+  emit: (...args: unknown[]) => harness.emit(...args),
+  hideOverlay: vi.fn(),
+  presentOverlay: vi.fn(),
+  updateOverlay: vi.fn(),
+}))
+
+import { OverlayService } from '../OverlayService'
+import { RecorderSettings } from '../recorderSettings'
+import { ResultDelivery } from '../resultDelivery'
+import { RunHistoryWriter } from '../runHistoryWriter'
+
+const EDITABLE: ProbeResult = {
+  editable: true,
+  hwnd: '0x1',
+  process: 'Editor',
+  detail: 'editable',
+}
+
+const PROFILE: UserStats = {
+  totalWords: 0,
+  totalSessions: 0,
+  domainWords: {},
+  appUsageCount: {},
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+async function flushUntil(check: () => boolean) {
+  for (let round = 0; round < 100 && !check(); round++) await Promise.resolve()
+}
+
+function makeResult(overrides: Partial<FinalResult> = {}): FinalResult {
+  return {
+    asrText: 'hello',
+    llmText: 'hello',
+    asrMs: 10,
+    llmMs: 0,
+    durationSec: 2,
+    ...overrides,
+  }
+}
+
+function makeRun(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
+  return {
+    runId: 51,
+    workMode: 'cloud_api',
+    audioDurationSec: 1.5,
+    wallTimeSec: 2,
+    promptResolution: null,
+    appContext: null,
+    audioChunks: [],
+    probeResult: EDITABLE,
+    ...overrides,
+  }
+}
+
+function makeOptions(overrides: Partial<ResultDeliveryOptions> = {}): ResultDeliveryOptions {
+  return {
+    late: false,
+    suppressInsertion: false,
+    asrWarning: null,
+    ...overrides,
+  }
+}
+
+function createDeliveryFixture() {
+  const overlay = new OverlayService(() => 0)
+  const showFailureCard = vi.spyOn(overlay, 'showFailureCard').mockImplementation(() => {})
+  const showFallback = vi.spyOn(overlay, 'showFallback').mockImplementation(() => {})
+  vi.spyOn(overlay, 'showNoSpeech').mockImplementation(() => {})
+  const showAsrWarning = vi.spyOn(overlay, 'showAsrWarning').mockImplementation(() => {})
+  const showAiCleanupFailed = vi.spyOn(overlay, 'showAiCleanupFailed').mockImplementation(() => {})
+  vi.spyOn(overlay, 'updateFailureRecovery').mockImplementation(() => {})
+  const disableEscapeAction = vi.spyOn(overlay, 'disableEscapeAction').mockResolvedValue(undefined)
+
+  const history = new RunHistoryWriter(() => true)
+  const write = vi.spyOn(history, 'write').mockResolvedValue({
+    status: 'written',
+    recordId: 'rec-1',
+    audioFilePath: 'history/audio.wav',
+  })
+  const discard = vi.spyOn(history, 'discard').mockResolvedValue(undefined)
+
+  const settings = new RecorderSettings()
+  const pasteText = vi.fn(async (): Promise<PasteResult> => ({
+    ok: true,
+    strategy: 'send_input',
+  }))
+  const paste = { getProbeResult: async (): Promise<ProbeResult> => EDITABLE, pasteText }
+
+  const isRunCurrent = vi.fn((_runId: number) => true)
+  const settleRun = vi.fn()
+  const ports: ResultDeliveryPorts = {
+    isRunCurrent,
+    settleRun,
+    closeCancelWindow: () => {},
+    waitForModifierRelease: async () => {},
+  }
+  const delivery = new ResultDelivery({ overlay, paste, history, settings }, ports)
+
+  return {
+    delivery,
+    showFailureCard,
+    showFallback,
+    showAsrWarning,
+    showAiCleanupFailed,
+    disableEscapeAction,
+    write,
+    discard,
+    pasteText,
+    isRunCurrent,
+    settleRun,
+  }
+}
+
+beforeEach(() => {
+  harness.getSetting.mockReset().mockImplementation(async (key: string, fallback?: unknown) => (
+    key === 'historyEnabled' ? true : fallback
+  ))
+  harness.applyTextTransforms.mockReset().mockImplementation(async (text: string) => text)
+  harness.addRuntimeEvent.mockReset()
+  harness.recordUsage.mockReset().mockResolvedValue(undefined)
+  harness.getUserStats.mockReset().mockResolvedValue(PROFILE)
+  harness.emit.mockReset().mockResolvedValue(undefined)
+})
+
+describe('ResultDelivery', () => {
+  it('does nothing when the run is already stale', async () => {
+    const fixture = createDeliveryFixture()
+    fixture.isRunCurrent.mockReturnValue(false)
+
+    await fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
+
+    expect(fixture.isRunCurrent).toHaveBeenCalledWith(51)
+    expect(harness.applyTextTransforms).not.toHaveBeenCalled()
+    expect(harness.addRuntimeEvent).not.toHaveBeenCalled()
+    expect(fixture.write).not.toHaveBeenCalled()
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+    expect(harness.recordUsage).not.toHaveBeenCalled()
+  })
+
+  it('does not show a card, log a final or write History when the run ends during transforms', async () => {
+    const fixture = createDeliveryFixture()
+    let current = true
+    fixture.isRunCurrent.mockImplementation(() => current)
+    harness.applyTextTransforms.mockImplementation(async () => {
+      current = false
+      return ''
+    })
+
+    await fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
+
+    expect(harness.applyTextTransforms).toHaveBeenCalledWith('hello', { rawAsr: true })
+    expect(fixture.showFailureCard).not.toHaveBeenCalled()
+    expect(harness.addRuntimeEvent).not.toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Final result received',
+      expect.anything(),
+    )
+    expect(fixture.write).not.toHaveBeenCalled()
+  })
+
+  it('settles nothing when transforms throw after the run ended', async () => {
+    const fixture = createDeliveryFixture()
+    let current = true
+    fixture.isRunCurrent.mockImplementation(() => current)
+    harness.applyTextTransforms.mockImplementation(async () => {
+      current = false
+      throw new Error('transform failed')
+    })
+
+    await fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
+
+    expect(harness.applyTextTransforms).toHaveBeenCalledTimes(1)
+    expect(harness.addRuntimeEvent).not.toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      'Text post-processing failed',
+      expect.anything(),
+    )
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+  })
+
+  it('discards a written History record when the run ends before insertion', async () => {
+    const fixture = createDeliveryFixture()
+    let current = true
+    fixture.isRunCurrent.mockImplementation(() => current)
+    fixture.write.mockImplementation(async () => {
+      current = false
+      return { status: 'written', recordId: 'rec-1', audioFilePath: 'history/audio.wav' }
+    })
+
+    await fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
+
+    expect(fixture.write).toHaveBeenCalledTimes(1)
+    expect(fixture.discard).toHaveBeenCalledWith({
+      recordId: 'rec-1',
+      audioFilePath: 'history/audio.wav',
+    })
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+  })
+
+  it.each<{
+    name: string
+    readHistorySetting: () => Promise<boolean>
+  }>([
+    { name: 'successful', readHistorySetting: async () => true },
+    {
+      name: 'failed',
+      readHistorySetting: async () => {
+        throw new Error('settings unavailable')
+      },
+    },
+  ])('discards a suppressed late final when the run ends during a $name history read', async ({
+    readHistorySetting,
+  }) => {
+    const fixture = createDeliveryFixture()
+    let current = true
+    fixture.isRunCurrent.mockImplementation(() => current)
+    harness.getSetting.mockImplementation(async (key: string, fallback?: unknown) => {
+      if (key !== 'historyEnabled') return fallback
+      current = false
+      return readHistorySetting()
+    })
+
+    await fixture.delivery.deliver(
+      makeResult(),
+      makeRun(),
+      makeOptions({ late: true, suppressInsertion: true }),
+    )
+
+    expect(harness.getSetting).toHaveBeenCalledWith('historyEnabled')
+    expect(harness.applyTextTransforms).not.toHaveBeenCalled()
+    expect(harness.addRuntimeEvent).not.toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      'History setting unavailable; discarded late result',
+      expect.anything(),
+    )
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+  })
+
+  it('records positive audio and ASR durations in History', async () => {
+    const fixture = createDeliveryFixture()
+    let record: RunHistoryFields | undefined
+    fixture.write.mockImplementation(async (options) => {
+      record = await options.buildRecord()
+      return { status: 'written', recordId: 'rec-1' }
+    })
+
+    await fixture.delivery.deliver(
+      makeResult({ durationSec: 2 }),
+      makeRun({ audioDurationSec: 1.5 }),
+      makeOptions(),
+    )
+
+    expect(fixture.write).toHaveBeenCalledTimes(1)
+    if (!record) throw new Error('expected a History record')
+    expect(record.audioDurationSec).toBe(1.5)
+    expect(record.asrDurationSec).toBe(2)
+  })
+
+  it('omits zero audio and ASR durations from History', async () => {
+    const fixture = createDeliveryFixture()
+    let record: RunHistoryFields | undefined
+    fixture.write.mockImplementation(async (options) => {
+      record = await options.buildRecord()
+      return { status: 'written', recordId: 'rec-1' }
+    })
+
+    await fixture.delivery.deliver(
+      makeResult({ durationSec: 0 }),
+      makeRun({ audioDurationSec: 0 }),
+      makeOptions(),
+    )
+
+    expect(fixture.write).toHaveBeenCalledTimes(1)
+    if (!record) throw new Error('expected a History record')
+    expect(record.audioDurationSec).toBeUndefined()
+    expect(record.asrDurationSec).toBeUndefined()
+  })
+
+  it('does not settle or show a card when insertion becomes stale', async () => {
+    const fixture = createDeliveryFixture()
+    let current = true
+    fixture.isRunCurrent.mockImplementation(() => current)
+    fixture.pasteText.mockImplementation(async () => {
+      current = false
+      return { ok: true, strategy: 'send_input' }
+    })
+
+    // Both notices of an inserted text are due, so a missed stale check would show them.
+    await fixture.delivery.deliver(
+      makeResult({ aiSource: 'custom', aiStatus: 'failed', aiFailureReason: 'timeout' }),
+      makeRun(),
+      makeOptions({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }),
+    )
+
+    expect(harness.recordUsage).toHaveBeenCalledTimes(1)
+    expect(fixture.pasteText).toHaveBeenCalledTimes(1)
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.showFailureCard).not.toHaveBeenCalled()
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.showAiCleanupFailed).not.toHaveBeenCalled()
+  })
+
+  it('does not log or settle when insertion throws after the run ended', async () => {
+    const fixture = createDeliveryFixture()
+    let current = true
+    fixture.isRunCurrent.mockImplementation(() => current)
+    fixture.disableEscapeAction.mockImplementation(async () => {
+      current = false
+      throw new Error('escape unavailable')
+    })
+
+    await fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
+
+    expect(harness.recordUsage).toHaveBeenCalledTimes(1)
+    expect(fixture.disableEscapeAction).toHaveBeenCalledTimes(1)
+    expect(harness.addRuntimeEvent).not.toHaveBeenCalledWith(
+      'error',
+      'recorder',
+      'Text insertion threw; showing fallback card',
+      expect.anything(),
+    )
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { late: false, source: 'processing' },
+    { late: true, source: 'late_after_timeout' },
+  ])('logs Final result received with the $source source', async ({ late, source }) => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(makeResult(), makeRun(), makeOptions({ late }))
+
+    expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Final result received',
+      expect.objectContaining({ source }),
+    )
+  })
+
+  it('logs the fallback reason and late flag when insertion fails', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult(),
+      makeRun({ probeResult: { ...EDITABLE, editable: false } }),
+      makeOptions({ late: true }),
+    )
+
+    expect(fixture.showFallback).toHaveBeenCalledWith('hello', 'not_editable', 51, undefined)
+    expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Showing fallback card',
+      expect.objectContaining({ reason: 'not_editable', late: true }),
+    )
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('stays pending until the insertion finishes, with usage already recorded', async () => {
+    const fixture = createDeliveryFixture()
+    const gate = deferred<void>()
+    fixture.pasteText.mockImplementation(async () => {
+      await gate.promise
+      return { ok: true, strategy: 'send_input' }
+    })
+    let settled = false
+
+    const pending = fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
+    void pending.then(() => { settled = true })
+    await flushUntil(() => fixture.pasteText.mock.calls.length > 0)
+    expect(fixture.pasteText).toHaveBeenCalledTimes(1)
+    expect(harness.recordUsage).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(false)
+    expect(fixture.settleRun).not.toHaveBeenCalled()
+
+    gate.resolve()
+    await pending
+    await Promise.resolve()
+    expect(settled).toBe(true)
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: false })
+  })
+})
