@@ -119,6 +119,30 @@ describe('recorder preconnection retry policy', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(harness.provider.connect).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps one retry loop when several reconnects fail', async () => {
+    harness.provider.connect.mockRejectedValue(new Error('bad url'))
+    const recorder = new RecorderOrchestrator()
+    recorder.reconnectProvider()
+    await vi.advanceTimersByTimeAsync(1000)
+    recorder.reconnectProvider()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.provider.connect).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(harness.provider.connect).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops retrying after cleanup', async () => {
+    harness.provider.connect.mockRejectedValue(new Error('bad url'))
+    const recorder = new RecorderOrchestrator()
+    recorder.reconnectProvider()
+    await vi.advanceTimersByTimeAsync(0)
+    recorder.cleanup()
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(harness.provider.connect).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('recorder connection ownership', () => {
