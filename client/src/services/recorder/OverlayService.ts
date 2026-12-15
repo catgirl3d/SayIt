@@ -619,6 +619,18 @@ export class OverlayService {
     }, 5000)
   }
 
+  /** Shows the failure card of a run before it is known whether its recording can be retried;
+   *  `updateFailureRecovery` completes the card. */
+  showFailureCard(token: number, title: string, detail: string, warning?: string) {
+    this.showFailure({
+      failureTitle: title,
+      failureDetail: detail,
+      failureRecovery: 'unknown',
+      cardToken: token,
+      warning,
+    })
+  }
+
   updateFailureRecovery(recovery: FailureRecovery, token: number) {
     if (
       this.currentState !== 'failure'
@@ -633,9 +645,17 @@ export class OverlayService {
     })
   }
 
-  dismissCard(token: number) {
-    if (token === 0 || this.activeCardToken !== token) return
+  /** Token of the dismissible card on screen; 0 when there is none. */
+  get cardToken(): number {
+    return this.activeCardToken
+  }
+
+  /** Hides the card with this token and returns true. A token of a card that was already replaced
+   *  or hidden is rejected, so a queued dismissal cannot close a newer card. */
+  dismissCard(token: number): boolean {
+    if (token === 0 || this.activeCardToken !== token) return false
     this.hide()
+    return true
   }
 
   clearFallbackHideTimer() {

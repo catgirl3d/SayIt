@@ -23,7 +23,7 @@ vi.mock('@/services/store', () => ({
     harness.settings.set(key, structuredClone(value))
   }),
 }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => harness.invoke(...args) }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: async (...args: unknown[]) => harness.invoke(...args) }))
 vi.mock('@tauri-apps/api/event', () => ({
   emit: vi.fn(),
   listen: vi.fn(async () => () => {}),
@@ -40,7 +40,7 @@ import {
   loadActiveAsrProfile,
   saveAsrProfiles,
 } from '@/services/settings/asrProfileStore'
-import { switchProvider, type WorkMode } from '@/services/transcription'
+import { switchProvider } from '@/services/transcription'
 import { CloudAPIProvider } from '../CloudAPIProvider'
 import { RecorderOrchestrator } from '@/services/recorder/RecorderOrchestrator'
 
@@ -170,19 +170,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    const overlay = {
-      showNoSpeech: vi.fn(),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    }
-    Reflect.set(recorder, 'overlayService', overlay)
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => Parameters<typeof provider.connect>[0]
-    const callbacks = createCallbacks.call(recorder)
+    const callbacks = recorder.testSeam().buildProviderCallbacks()
     const callbackOrder: string[] = []
     const asrResults: Array<{ text: string; asrEngine?: string; asrModel?: string }> = []
     const finalResults: Array<{ asrText: string; asrEngine?: string; asrModel?: string }> = []
@@ -289,26 +277,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    const overlay = {
-      showNoSpeech: vi.fn(),
-      showFallback: vi.fn(),
-      disableEscapeAction: vi.fn(async () => {}),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    }
-    Reflect.set(recorder, 'overlayService', overlay)
-    Reflect.set(recorder, 'pasteService', {
-      getProbeResult: async () => ({ editable: true }),
-      pasteText: async () => ({ ok: true, strategy: 'test', detail: '', attempts: 1 }),
-    })
-    Reflect.set(recorder, 'recordUsageFromFinal', async () => {})
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => Parameters<typeof provider.connect>[0]
-    const callbacks = createCallbacks.call(recorder)
+    const callbacks = recorder.testSeam().buildProviderCallbacks()
     const callbackOrder: string[] = []
     const asrResults: Array<{ text: string; asrEngine?: string; asrModel?: string }> = []
     const finalResults: Array<{ asrText: string; asrEngine?: string; asrModel?: string }> = []
@@ -433,26 +402,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    const overlay = {
-      showNoSpeech: vi.fn(),
-      showFallback: vi.fn(),
-      disableEscapeAction: vi.fn(async () => {}),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    }
-    Reflect.set(recorder, 'overlayService', overlay)
-    Reflect.set(recorder, 'pasteService', {
-      getProbeResult: async () => ({ editable: true }),
-      pasteText: async () => ({ ok: true, strategy: 'test', detail: '', attempts: 1 }),
-    })
-    Reflect.set(recorder, 'recordUsageFromFinal', async () => {})
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => Parameters<typeof provider.connect>[0]
-    const callbacks = createCallbacks.call(recorder)
+    const callbacks = recorder.testSeam().buildProviderCallbacks()
     const originalOnDone = callbacks.onDone
     callbacks.onDone = () => {
       originalOnDone?.()
@@ -519,25 +469,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    Reflect.set(recorder, 'overlayService', {
-      showNoSpeech: vi.fn(),
-      showFallback: vi.fn(),
-      disableEscapeAction: vi.fn(async () => {}),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    })
-    Reflect.set(recorder, 'pasteService', {
-      getProbeResult: async () => ({ editable: true }),
-      pasteText: async () => ({ ok: true, strategy: 'test', detail: '', attempts: 1 }),
-    })
-    Reflect.set(recorder, 'recordUsageFromFinal', async () => {})
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => Parameters<typeof provider.connect>[0]
-    await provider.connect(createCallbacks.call(recorder))
+    await provider.connect(recorder.testSeam().buildProviderCallbacks())
     const seam = recorder.testSeam()
     seam.state = 'processing'
     seam.activeRunId = 8
@@ -580,18 +512,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    Reflect.set(recorder, 'overlayService', {
-      showNoSpeech: vi.fn(),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    })
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => Parameters<typeof provider.connect>[0]
-    await provider.connect(createCallbacks.call(recorder))
+    await provider.connect(recorder.testSeam().buildProviderCallbacks())
     const seam = recorder.testSeam()
     seam.state = 'processing'
     seam.activeRunId = 41
@@ -610,15 +531,6 @@ describe('ASR profile activation and recording ordering', () => {
       isEmpty: true,
       failReasonCode: 'no_transcript',
     })
-    const buildProviderMetadata = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderMetadata') as (
-      this: RecorderOrchestrator,
-      mode: WorkMode,
-      result: { asrEngine: string; asrModel: string },
-    ) => Promise<{ asrProvider?: string }>
-    await expect(buildProviderMetadata.call(recorder, 'cloud_api', {
-      asrEngine: 'openai_compat',
-      asrModel: 'local-whisper',
-    })).resolves.toMatchObject({ asrProvider: 'openai_compat:local-whisper' })
   })
 
   it('persists the OpenRouter insufficient-balance category for eligible ASR failures', async () => {
@@ -630,26 +542,13 @@ describe('ASR profile activation and recording ordering', () => {
     })
 
     const recorder = new RecorderOrchestrator()
-    Reflect.set(recorder, 'overlayService', {
-      showFailure: vi.fn(),
-      updateFailureRecovery: vi.fn(),
-      disableEscapeAction: vi.fn(async () => {}),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    })
     const seam = recorder.testSeam()
     seam.state = 'processing'
     seam.activeRunId = 42
     seam.audioSentSamples = 8000
     seam.recordedChunks = [new ArrayBuffer(16)]
 
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => { onError?: (message: string) => void }
-    const callbacks = createCallbacks.call(recorder)
+    const callbacks = recorder.testSeam().buildProviderCallbacks()
     callbacks.onError?.(
       'sayit_error:provider_insufficient_balance:OpenRouter transcription request returned HTTP status 402',
     )
@@ -674,26 +573,13 @@ describe('ASR profile activation and recording ordering', () => {
     })
 
     const recorder = new RecorderOrchestrator()
-    Reflect.set(recorder, 'overlayService', {
-      showFailure: vi.fn(),
-      updateFailureRecovery: vi.fn(),
-      disableEscapeAction: vi.fn(async () => {}),
-      stopListeningTicker: vi.fn(),
-      resetWarnings: vi.fn(),
-      resetStreamingText: vi.fn(),
-      clearFallbackHideTimer: vi.fn(),
-      hide: vi.fn(),
-    })
     const seam = recorder.testSeam()
     seam.state = 'processing'
     seam.activeRunId = 43
     seam.audioSentSamples = 8000
     seam.recordedChunks = [new ArrayBuffer(16)]
 
-    const createCallbacks = Reflect.get(RecorderOrchestrator.prototype, 'buildProviderCallbacks') as (
-      this: RecorderOrchestrator,
-    ) => { onError?: (message: string) => void }
-    const callbacks = createCallbacks.call(recorder)
+    const callbacks = recorder.testSeam().buildProviderCallbacks()
     callbacks.onError?.('sayit_error:provider_forbidden:Groq ASR error 403 Forbidden [http=403 x-request-id=quota]')
 
     const record = await historySaved.promise
