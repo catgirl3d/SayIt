@@ -9,7 +9,6 @@ import {
   getSetting,
   setActivePresetId,
   type HistoryFailReasonCode,
-  type PromptPreset,
 } from '../store'
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
@@ -27,7 +26,7 @@ import {
 import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
-import type { PromptResolution, UserStats } from '../personalization/types'
+import type { PromptResolution } from '../personalization/types'
 import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
 import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from './types'
 import {
@@ -114,43 +113,6 @@ interface ResetToIdleOptions {
   preserveLateFinalContext?: boolean
 }
 
-/** Test-only typed seam over the recorder internals that the recorder unit
- *  tests seed and inspect. Every delegation in testSeam() is a real member
- *  access, so renaming a private field or method breaks the build inside the
- *  seam instead of letting the tests drift silently. Never use it in
- *  production code. */
-export interface RecorderOrchestratorTestSeam {
-  state: RecorderState
-  activeRunId: number
-  activeRunAiConfig: { aiEnabled: boolean; aiMinDurationSec: number; providerAiExpected?: boolean } | null
-  audioSentSamples: number
-  wallTimeAtStopSec: number
-  recordedChunks: ArrayBuffer[]
-  finalHandledInCurrentRun: boolean
-  processingTimeoutId: ReturnType<typeof setTimeout> | null
-  cachedProbeResult: ProbeResult | null
-  currentActiveAppContext: ActiveAppContext | null
-  currentPromptResolution: PromptResolution | null
-  cachedPresets: PromptPreset[]
-  cachedUserStats: UserStats
-  finalizingLateRunId: number
-  timedOutProcessingContext: TimedOutProcessingContext | null
-  osMicMuted: boolean
-  recordStartPerf: number
-  startRecordingLock: boolean
-  readonly activeFallbackToken: number
-  readonly cachedAiEnabled: boolean
-  readonly cachedMicId: string
-  readonly subtitleModeActive: boolean
-  readonly overlayService: OverlayService
-  freezeRunAiConfig(): void
-  buildProviderCallbacks(): TranscriptionCallbacks
-  startRecording(): Promise<void>
-  stopRecording(): Promise<void>
-  cancelRecording(token: number, options?: { showCanceled?: boolean; reason?: 'user' | 'mic_muted_timeout' }): Promise<void>
-  scheduleMicMutedAutoCancel(runId: number): void
-}
-
 export class RecorderOrchestrator {
   private state: RecorderState = 'idle'
   private onStateChange: ((s: RecorderState) => void) | null = null
@@ -219,65 +181,6 @@ export class RecorderOrchestrator {
 
   getState() {
     return this.state
-  }
-
-  /** Test-only seam used by the recorder unit tests; see RecorderOrchestratorTestSeam. */
-  testSeam(): RecorderOrchestratorTestSeam {
-    return RecorderOrchestrator.buildTestSeam(this)
-  }
-
-  /** Kept separate so the object-literal accessors close over the instance
-   *  parameter instead of an aliased `this`. */
-  private static buildTestSeam(recorder: RecorderOrchestrator): RecorderOrchestratorTestSeam {
-    return {
-      get state() { return recorder.state },
-      set state(value) { recorder.state = value },
-      get activeRunId() { return recorder.activeRunId },
-      set activeRunId(value) { recorder.activeRunId = value },
-      get activeRunAiConfig() { return recorder.run.aiConfig },
-      set activeRunAiConfig(value) { recorder.run.aiConfig = value },
-      get audioSentSamples() { return recorder.recording.sentSamples },
-      set audioSentSamples(value) { recorder.recording.sentSamples = value },
-      get wallTimeAtStopSec() { return recorder.recording.wallTimeAtStopSec },
-      set wallTimeAtStopSec(value) { recorder.recording.wallTimeAtStopSec = value },
-      get recordedChunks() { return recorder.recording.chunks },
-      set recordedChunks(value) { recorder.recording.chunks = value },
-      get finalHandledInCurrentRun() { return recorder.run.completion === 'settled' },
-      set finalHandledInCurrentRun(value) { recorder.run.completion = value ? 'settled' : 'open' },
-      get processingTimeoutId() { return recorder.processingTimeout.timerId },
-      set processingTimeoutId(value) { recorder.processingTimeout.timerId = value },
-      get cachedProbeResult() { return recorder.run.probeResult },
-      set cachedProbeResult(value) { recorder.run.probeResult = value },
-      get currentActiveAppContext() { return recorder.run.appContext },
-      set currentActiveAppContext(value) { recorder.run.appContext = value },
-      get currentPromptResolution() { return recorder.run.promptResolution },
-      set currentPromptResolution(value) { recorder.run.promptResolution = value },
-      get cachedPresets() { return recorder.settings.current.presets },
-      set cachedPresets(value) { recorder.settings.setPromptPresets(value) },
-      get cachedUserStats() { return recorder.settings.current.userStats },
-      set cachedUserStats(value) { recorder.settings.setUserStats(value) },
-      get finalizingLateRunId() { return recorder.processingTimeout.finalizingLateRunId },
-      set finalizingLateRunId(value) { recorder.processingTimeout.finalizingLateRunId = value },
-      get timedOutProcessingContext() { return recorder.processingTimeout.timedOutContext },
-      set timedOutProcessingContext(value) { recorder.processingTimeout.timedOutContext = value },
-      get osMicMuted() { return recorder.volume.systemMuteConfirmed },
-      set osMicMuted(value) { recorder.volume = { ...recorder.volume, systemMuteConfirmed: value } },
-      get recordStartPerf() { return recorder.run.startPerf },
-      set recordStartPerf(value) { recorder.run.startPerf = value },
-      get startRecordingLock() { return recorder.startHandshake.isStarting() },
-      set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
-      get activeFallbackToken() { return recorder.overlayService.cardToken },
-      get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
-      get cachedMicId() { return recorder.settings.current.micId },
-      get subtitleModeActive() { return recorder.subtitleModeActive },
-      get overlayService() { return recorder.overlayService },
-      freezeRunAiConfig: () => { recorder.freezeRunAiConfig() },
-      buildProviderCallbacks: () => recorder.buildProviderCallbacks(),
-      startRecording: () => recorder.startRecording(),
-      stopRecording: () => recorder.stopRecording(),
-      cancelRecording: (token, options) => recorder.cancelRecording(token, options),
-      scheduleMicMutedAutoCancel: (runId) => recorder.scheduleMicMutedAutoCancel(runId),
-    }
   }
 
   setFileTranscriptionAdmissionReady(ready: boolean) {

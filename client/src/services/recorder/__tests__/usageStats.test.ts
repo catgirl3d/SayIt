@@ -49,15 +49,16 @@ vi.mock('../../textPostProcess', () => textPostProcess)
 vi.mock('../../transcription', () => ({ getProvider: vi.fn(() => provider) }))
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { testSeam } from './recorderTestSeam'
 import { getDefault } from '@/services/defaults'
 
 function callbacksFor(recorder: RecorderOrchestrator): TranscriptionCallbacks {
-  return recorder.testSeam().buildProviderCallbacks()
+  return testSeam(recorder).buildProviderCallbacks()
 }
 
 function createOrchestrator() {
   const orchestrator = new RecorderOrchestrator()
-  const seam = orchestrator.testSeam()
+  const seam = testSeam(orchestrator)
   seam.activeRunId = 7
   seam.audioSentSamples = 32_000
   seam.cachedProbeResult = {
@@ -148,7 +149,7 @@ describe('usage recording', () => {
     }))
     expect(store.recordUsage).toHaveBeenCalledTimes(1)
     expect(orchestrator.getState()).toBe('idle')
-    expect(orchestrator.testSeam().activeRunId).toBe(0)
+    expect(testSeam(orchestrator).activeRunId).toBe(0)
     expect(bridge.pasteText).toHaveBeenCalledWith('hello', '0x1', undefined, true)
   })
 

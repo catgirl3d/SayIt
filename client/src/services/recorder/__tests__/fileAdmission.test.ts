@@ -37,7 +37,8 @@ vi.mock('../../audio', () => ({
 }))
 vi.mock('@/services/transcription', () => ({ getProvider: () => state.provider }))
 
-import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
+import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { testSeam, type RecorderTestSeam } from './recorderTestSeam'
 import { t } from '@/i18n'
 
 describe('file transcription recorder admission', () => {
@@ -105,13 +106,13 @@ describe('file transcription recorder admission', () => {
   it.each([
     {
       name: 'finalizingLateRunId',
-      busy: (seam: RecorderOrchestratorTestSeam) => {
+      busy: (seam: RecorderTestSeam) => {
         seam.finalizingLateRunId = 82
       },
     },
     {
       name: 'timedOutProcessingContext',
-      busy: (seam: RecorderOrchestratorTestSeam) => {
+      busy: (seam: RecorderTestSeam) => {
         seam.timedOutProcessingContext = {
           runId: 83,
           timedOutAt: 0,
@@ -128,7 +129,7 @@ describe('file transcription recorder admission', () => {
     },
   ])('rejects file admission while an idle recorder still owns $name', ({ busy }) => {
     const recorder = new RecorderOrchestrator()
-    busy(recorder.testSeam())
+    busy(testSeam(recorder))
 
     expect(() => recorder.reserveFileTranscription()).toThrow(t('filesBusy'))
   })

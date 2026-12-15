@@ -43,6 +43,7 @@ import {
 import { switchProvider } from '@/services/transcription'
 import { CloudAPIProvider } from '../CloudAPIProvider'
 import { RecorderOrchestrator } from '@/services/recorder/RecorderOrchestrator'
+import { testSeam } from '@/services/recorder/__tests__/recorderTestSeam'
 
 beforeEach(() => {
   harness.settings.clear()
@@ -170,7 +171,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    const callbacks = recorder.testSeam().buildProviderCallbacks()
+    const callbacks = testSeam(recorder).buildProviderCallbacks()
     const callbackOrder: string[] = []
     const asrResults: Array<{ text: string; asrEngine?: string; asrModel?: string }> = []
     const finalResults: Array<{ asrText: string; asrEngine?: string; asrModel?: string }> = []
@@ -195,7 +196,7 @@ describe('ASR profile activation and recording ordering', () => {
     await provider.connect(callbacks)
 
     const prepareRun = (runId: number) => {
-      const seam = recorder.testSeam()
+      const seam = testSeam(recorder)
       seam.state = 'processing'
       seam.activeRunId = runId
       seam.audioSentSamples = 8000
@@ -277,7 +278,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    const callbacks = recorder.testSeam().buildProviderCallbacks()
+    const callbacks = testSeam(recorder).buildProviderCallbacks()
     const callbackOrder: string[] = []
     const asrResults: Array<{ text: string; asrEngine?: string; asrModel?: string }> = []
     const finalResults: Array<{ asrText: string; asrEngine?: string; asrModel?: string }> = []
@@ -302,7 +303,7 @@ describe('ASR profile activation and recording ordering', () => {
     await provider.connect(callbacks)
 
     const prepareRun = (runId: number) => {
-      const seam = recorder.testSeam()
+      const seam = testSeam(recorder)
       seam.state = 'processing'
       seam.activeRunId = runId
       seam.audioSentSamples = 8000
@@ -402,7 +403,7 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    const callbacks = recorder.testSeam().buildProviderCallbacks()
+    const callbacks = testSeam(recorder).buildProviderCallbacks()
     const originalOnDone = callbacks.onDone
     callbacks.onDone = () => {
       originalOnDone?.()
@@ -411,7 +412,7 @@ describe('ASR profile activation and recording ordering', () => {
     await provider.connect(callbacks)
 
     const prepareRun = (runId: number) => {
-      const seam = recorder.testSeam()
+      const seam = testSeam(recorder)
       seam.state = 'processing'
       seam.activeRunId = runId
       seam.audioSentSamples = 8000
@@ -469,8 +470,8 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    await provider.connect(recorder.testSeam().buildProviderCallbacks())
-    const seam = recorder.testSeam()
+    await provider.connect(testSeam(recorder).buildProviderCallbacks())
+    const seam = testSeam(recorder)
     seam.state = 'processing'
     seam.activeRunId = 8
     seam.audioSentSamples = 8000
@@ -512,8 +513,8 @@ describe('ASR profile activation and recording ordering', () => {
 
     const provider = await switchProvider('cloud_api')
     const recorder = new RecorderOrchestrator()
-    await provider.connect(recorder.testSeam().buildProviderCallbacks())
-    const seam = recorder.testSeam()
+    await provider.connect(testSeam(recorder).buildProviderCallbacks())
+    const seam = testSeam(recorder)
     seam.state = 'processing'
     seam.activeRunId = 41
     seam.audioSentSamples = 8000
@@ -542,13 +543,13 @@ describe('ASR profile activation and recording ordering', () => {
     })
 
     const recorder = new RecorderOrchestrator()
-    const seam = recorder.testSeam()
+    const seam = testSeam(recorder)
     seam.state = 'processing'
     seam.activeRunId = 42
     seam.audioSentSamples = 8000
     seam.recordedChunks = [new ArrayBuffer(16)]
 
-    const callbacks = recorder.testSeam().buildProviderCallbacks()
+    const callbacks = testSeam(recorder).buildProviderCallbacks()
     callbacks.onError?.(
       'sayit_error:provider_insufficient_balance:OpenRouter transcription request returned HTTP status 402',
     )
@@ -573,13 +574,13 @@ describe('ASR profile activation and recording ordering', () => {
     })
 
     const recorder = new RecorderOrchestrator()
-    const seam = recorder.testSeam()
+    const seam = testSeam(recorder)
     seam.state = 'processing'
     seam.activeRunId = 43
     seam.audioSentSamples = 8000
     seam.recordedChunks = [new ArrayBuffer(16)]
 
-    const callbacks = recorder.testSeam().buildProviderCallbacks()
+    const callbacks = testSeam(recorder).buildProviderCallbacks()
     callbacks.onError?.('sayit_error:provider_forbidden:Groq ASR error 403 Forbidden [http=403 x-request-id=quota]')
 
     const record = await historySaved.promise

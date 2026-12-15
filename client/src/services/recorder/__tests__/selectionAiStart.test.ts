@@ -89,6 +89,7 @@ vi.mock('@/services/transcription/selectionAi', () => ({
 }))
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { testSeam } from './recorderTestSeam'
 import { OverlayService } from '../OverlayService'
 import type { CaptureEndpoint } from '@/services/micRouting'
 import { getDefault } from '@/services/defaults'
@@ -228,7 +229,7 @@ describe('selection-edit service freeze at recording start', () => {
     const starting = recorder.startRecording()
     await vi.waitFor(() => expect(harness.loadSelectionAiConfig).toHaveBeenCalledTimes(1))
 
-    recorder.testSeam().activeRunId = 9001
+    testSeam(recorder).activeRunId = 9001
     pending.resolve(snapshot)
     await starting
 
@@ -294,7 +295,7 @@ describe('recording start pipeline', () => {
       const routed = harness.runtimeEvents.find(([, , message]) => message === 'Prompt routing resolved')
       expect((routed?.[3] as { summary?: string }).summary).toMatch(/\| Text context: selection$/)
 
-      await recorder.testSeam().cancelRecording(recorder.testSeam().activeRunId)
+      await testSeam(recorder).cancelRecording(testSeam(recorder).activeRunId)
       harness.recordingContext.appContext.textContext = {
         source: 'uia',
         textBefore: 'prefix',
@@ -342,7 +343,7 @@ describe('recording start pipeline', () => {
     try {
       await recorder.startRecording()
       await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
-      await recorder.testSeam().cancelRecording(recorder.testSeam().activeRunId)
+      await testSeam(recorder).cancelRecording(testSeam(recorder).activeRunId)
       harness.provider.start.mockClear()
       await recorder.startRecording()
       await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
