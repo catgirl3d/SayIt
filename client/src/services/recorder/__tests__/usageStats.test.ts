@@ -60,28 +60,6 @@ function createOrchestrator() {
   const seam = orchestrator.testSeam()
   seam.activeRunId = 7
   seam.audioSentSamples = 32_000
-  seam.processingTimeoutId = null
-  seam.recordedChunks = []
-  seam.state = 'processing'
-  seam.wallTimeAtStopSec = 2
-  Object.assign(orchestrator, {
-    finishRun: vi.fn(),
-    resetToIdle: vi.fn(),
-    buildHistoryMetadata: vi.fn().mockReturnValue({}),
-    buildProviderMetadata: vi.fn().mockResolvedValue({}),
-    handleTextInsertion: vi.fn().mockResolvedValue(undefined),
-    overlayService: {
-      showNoSpeech: vi.fn(),
-    },
-  })
-  return orchestrator
-}
-
-function createRealFinalOrchestrator() {
-  const orchestrator = new RecorderOrchestrator()
-  const seam = orchestrator.testSeam()
-  seam.activeRunId = 7
-  seam.audioSentSamples = 32_000
   seam.cachedProbeResult = {
     editable: true,
     hwnd: '0x1',
@@ -109,7 +87,13 @@ function createRealFinalOrchestrator() {
 }
 
 const FINAL = { asrText: 'hello', llmText: 'hello', asrMs: 10, llmMs: 0, durationSec: 2 }
-const EXPECTED_EVENT = { charCount: 5, durationSec: 2, appId: 'unknown', workMode: 'server', promptPresetId: undefined }
+const EXPECTED_EVENT = {
+  charCount: 5,
+  durationSec: 3.5,
+  appId: 'Code.exe',
+  workMode: 'server',
+  promptPresetId: 'faithful',
+}
 
 function mockSettings(historyEnabled: boolean) {
   store.getSetting.mockImplementation(async (key: string, fallback: unknown) => (
@@ -143,7 +127,7 @@ describe('usage recording', () => {
   )
 
   it('records the known app, selected prompt preset, and hold duration from a real final callback', async () => {
-    const orchestrator = createRealFinalOrchestrator()
+    const orchestrator = createOrchestrator()
     provider.mode = 'cloud_api'
     mockSettings(false)
 
@@ -174,23 +158,20 @@ describe('usage recording', () => {
 
     callbacksFor(orchestrator).onFinal?.({ ...FINAL, asrText: '', llmText: '' })
 
-    await vi.waitFor(() => expect(orchestrator.testSeam().overlayService.showNoSpeech).toHaveBeenCalled())
+    await vi.waitFor(() => expect(orchestrator.getState()).toBe('idle'))
     expect(store.recordUsage).not.toHaveBeenCalled()
   })
 
   it('keeps delivering text and skips the stats event when recording fails', async () => {
     const orchestrator = createOrchestrator()
-    const handleTextInsertion = Reflect.get(orchestrator, 'handleTextInsertion') as ReturnType<typeof vi.fn>
     mockSettings(false)
     store.recordUsage.mockRejectedValue(new Error('db unavailable'))
 
     callbacksFor(orchestrator).onFinal?.(FINAL)
 
-    await vi.waitFor(() => expect(handleTextInsertion).toHaveBeenCalledWith(
-      'hello',
-      expect.objectContaining({ runId: 7 }),
-    ))
-    await vi.waitFor(() => expect(store.recordUsage).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(orchestrator.getState()).toBe('idle'))
+    expect(bridge.pasteText).toHaveBeenCalledWith('hello', '0x1', undefined, true)
+    expect(store.recordUsage).toHaveBeenCalledTimes(1)
     expect(bridge.emit).not.toHaveBeenCalledWith('stats-updated')
   })
 })
