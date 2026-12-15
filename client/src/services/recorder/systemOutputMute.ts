@@ -6,7 +6,7 @@ const MUTE_DELAY_MS = 250
 
 /** Mutes the computer's sound while a recording runs and restores it afterwards. */
 export class SystemOutputMute {
-  private applied = false
+  private muteRequested = false
   private timer: ReturnType<typeof setTimeout> | null = null
 
   /** Mutes the output once the ready tone has finished. */
@@ -22,18 +22,19 @@ export class SystemOutputMute {
    *  recording must call this, even when the mute has not been applied yet. */
   restore(): void {
     this.clearTimer()
-    if (!this.applied) return
-    this.applied = false
+    if (!this.muteRequested) return
+    this.muteRequested = false
     void bridge.restoreSystemOutput().catch((error) => {
       addRuntimeEvent('warn', 'recorder', 'Failed to restore system audio', { error: String(error) })
     })
   }
 
   private apply(): void {
-    if (this.applied) return
-    this.applied = true
+    if (this.muteRequested) return
+    this.muteRequested = true
     void bridge.muteSystemOutput().catch((error) => {
-      this.applied = false
+      // Do not reset muteRequested: a late failure may arrive during the next recording, which still
+      // needs its restore. After a failed mute the native restore does nothing.
       addRuntimeEvent('warn', 'recorder', 'Failed to mute system audio', { error: String(error) })
     })
   }

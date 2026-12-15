@@ -1011,16 +1011,22 @@ fn main() {
                 }
             }
         })
-        // build + run (not plain run): this shape was originally chosen to hook
-        // RunEvent::Exit for install-on-exit updates. That flow is gone — this fork
-        // installs updates only after the user's explicit download-and-install
-        // action — but the builder structure is kept as-is.
+        // build + run (not plain run): the closure below handles the exit events.
+        // ExitRequested can be canceled, which file transcription does to stop its work
+        // first. The system output is restored on Exit: it comes only when the app really
+        // quits, and it is the only one of the two that a Windows shutdown sends.
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 commands::file_transcription::handle_exit_requested(app_handle, &api, code);
             }
+            tauri::RunEvent::Exit => {
+                if let Err(error) = commands::audio_mute::restore_system_output() {
+                    log::error!("Failed to restore system output on exit: {error}");
+                }
+            }
+            _ => {}
         });
 }
 

@@ -67,7 +67,24 @@ describe('SystemOutputMute', () => {
     expect(harness.calls).toEqual(['mute'])
   })
 
-  it('has nothing to restore after a failed mute', async () => {
+  it('still restores the output when an earlier mute fails late', async () => {
+    let rejectMute!: (error: Error) => void
+    harness.mute.mockReturnValueOnce(new Promise((_, reject) => { rejectMute = reject }))
+    const mute = new SystemOutputMute()
+
+    mute.schedule()
+    await vi.advanceTimersByTimeAsync(250)
+    mute.restore()
+    mute.schedule()
+    await vi.advanceTimersByTimeAsync(250)
+    rejectMute(new Error('no device'))
+    await vi.advanceTimersByTimeAsync(0)
+    mute.restore()
+
+    expect(harness.calls).toEqual(['mute', 'restore', 'mute', 'restore'])
+  })
+
+  it('asks for the restore even after a failed mute', async () => {
     harness.mute.mockRejectedValueOnce(new Error('no device'))
     const mute = new SystemOutputMute()
     mute.schedule()
@@ -76,7 +93,7 @@ describe('SystemOutputMute', () => {
       ['warn', 'recorder', 'Failed to mute system audio', { error: 'Error: no device' }],
     ])
     mute.restore()
-    expect(harness.calls).toEqual(['mute'])
+    expect(harness.calls).toEqual(['mute', 'restore'])
   })
 
   it('logs a failed restore', async () => {
