@@ -143,10 +143,10 @@ export interface RecorderOrchestratorTestSeam {
   cachedUserStats: UserStats
   finalizingLateRunId: number
   timedOutProcessingContext: TimedOutProcessingContext | null
-  activeFallbackToken: number
   osMicMuted: boolean
   recordStartPerf: number
   startRecordingLock: boolean
+  readonly activeFallbackToken: number
   readonly cachedAiEnabled: boolean
   readonly cachedMicId: string
   readonly subtitleModeActive: boolean
@@ -173,8 +173,6 @@ export class RecorderOrchestrator {
   private activeRunId = 0
   private run: RunContext = createRunContext()
   private readonly recording = new RecordingAccumulator()
-  /** Token of the active dismissible card; rejects dismissal events queued for a replaced card. */
-  private activeFallbackToken = 0
   /** Guards against re-entrant startRecording calls during async setup and latches an early PTT release. */
   private readonly startHandshake = new StartHandshake()
   private readonly processingTimeout = new ProcessingTimeout({
@@ -257,14 +255,13 @@ export class RecorderOrchestrator {
       set finalizingLateRunId(value) { recorder.processingTimeout.finalizingLateRunId = value },
       get timedOutProcessingContext() { return recorder.processingTimeout.timedOutContext },
       set timedOutProcessingContext(value) { recorder.processingTimeout.timedOutContext = value },
-      get activeFallbackToken() { return recorder.activeFallbackToken },
-      set activeFallbackToken(value) { recorder.activeFallbackToken = value },
       get osMicMuted() { return recorder.volume.systemMuteConfirmed },
       set osMicMuted(value) { recorder.volume = { ...recorder.volume, systemMuteConfirmed: value } },
       get recordStartPerf() { return recorder.run.startPerf },
       set recordStartPerf(value) { recorder.run.startPerf = value },
       get startRecordingLock() { return recorder.startHandshake.isStarting() },
       set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
+      get activeFallbackToken() { return recorder.overlayService.cardToken },
       get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
       get cachedMicId() { return recorder.settings.current.micId },
       get subtitleModeActive() { return recorder.subtitleModeActive },
@@ -440,7 +437,6 @@ export class RecorderOrchestrator {
     // Reserve shared provider/overlay ownership before any IPC can let a hotkey through.
     this.subtitleModeActive = true
     this.activeSubtitleMode = mode
-    this.activeFallbackToken = 0
     this.overlayService.stopListeningTicker()
     this.overlayService.resetStreamingText()
     this.overlayService.resetWarnings()
@@ -500,29 +496,23 @@ export class RecorderOrchestrator {
         return
       }
       if (mode === 'dismiss_fallback') {
-        if (token === 0 || token !== this.activeFallbackToken) {
-          addRuntimeEvent('info', 'recorder', 'Ignored stale Esc fallback dismissal', {
-            token,
-            activeFallbackToken: this.activeFallbackToken,
-          })
+        if (this.overlayService.dismissCard(token)) {
+          addRuntimeEvent('info', 'recorder', 'Overlay card dismissed with Esc', { token })
           return
         }
-        addRuntimeEvent('info', 'recorder', 'Overlay card dismissed with Esc', { token })
-        this.activeFallbackToken = 0
-        this.overlayService.dismissCard(token)
+        addRuntimeEvent('info', 'recorder', 'Ignored stale Esc fallback dismissal', {
+          token,
+          activeFallbackToken: this.overlayService.cardToken,
+        })
       }
     })
 
     bridge.onOverlayCardDismissed(({ token }) => {
-      if (token === 0 || token !== this.activeFallbackToken) {
-        addRuntimeEvent('info', 'recorder', 'Ignored stale overlay card dismissal', {
-          token,
-          activeFallbackToken: this.activeFallbackToken,
-        })
-        return
-      }
-      this.activeFallbackToken = 0
-      this.overlayService.dismissCard(token)
+      if (this.overlayService.dismissCard(token)) return
+      addRuntimeEvent('info', 'recorder', 'Ignored stale overlay card dismissal', {
+        token,
+        activeFallbackToken: this.overlayService.cardToken,
+      })
     })
 
     bridge.onPTTDown(this.dictationEventHandler((payload?: unknown) => {
@@ -782,17 +772,6 @@ export class RecorderOrchestrator {
       this.overlayService.clearFallbackHideTimer()
       this.overlayService.hide()
     }
-  }
-
-  private presentFailureCard(runId: number, title: string, detail: string, warning?: string) {
-    this.activeFallbackToken = runId
-    this.overlayService.showFailure({
-      failureTitle: title,
-      failureDetail: detail,
-      failureRecovery: 'unknown',
-      cardToken: runId,
-      ...(warning ? { warning } : {}),
-    })
   }
 
   private async persistFailureHistory(options: {
@@ -1180,7 +1159,7 @@ export class RecorderOrchestrator {
     // Retire the old Provider session before saving timeout recovery asynchronously; server mode
     // must rotate its socket so final/done/error events from this generation cannot leak into
     // the next one.
-    this.presentFailureCard(
+    this.overlayService.showFailureCard(
       timedOutCtx.runId,
       t('recorder.processingTimeoutTitle'),
       t('recorder.processingTimeoutDetail'),
@@ -1208,7 +1187,7 @@ export class RecorderOrchestrator {
     const showFailure = audioDurationSec >= 0.5
     if (showFailure) {
       this.run.processingCancelable = false
-      this.presentFailureCard(
+      this.overlayService.showFailureCard(
         runId,
         t('recorder.protocolIncompleteTitle'),
         t('recorder.protocolIncompleteDetail'),
@@ -1264,7 +1243,11 @@ export class RecorderOrchestrator {
     } = this.snapshotRunForHistory()
     const showFailure = audioDur >= 0.5
     if (showFailure) {
-      this.presentFailureCard(runId, t('recorder.recognitionFailedTitle'), friendlyFailure.message)
+      this.overlayService.showFailureCard(
+        runId,
+        t('recorder.recognitionFailedTitle'),
+        friendlyFailure.message,
+      )
     } else {
       void this.overlayService.disableEscapeAction()
     }
@@ -1446,7 +1429,6 @@ export class RecorderOrchestrator {
       stateBeforeReset: this.state,
     })
     // 先发布带本代 token 的 fallback，再结束 run；后续旧 dismiss 只能匹配这张卡片。
-    this.activeFallbackToken = runId
     this.overlayService.showFallback(text, reason, runId, warning)
     this.finishRun(runId)
     // Then: transition to idle but keep overlay visible
@@ -1711,7 +1693,6 @@ export class RecorderOrchestrator {
     const runId = ++this.runSequence
     this.activeRunId = runId
     this.run = createRunContext(providerMode)
-    this.activeFallbackToken = 0
     this.startHandshake.begin()
     this.clearMicMutedAutoCancelTimer()
     this.volume = resetVolumeMute(this.volume)
@@ -2351,7 +2332,7 @@ export class RecorderOrchestrator {
 
     if (showEmptyFailure) {
       this.run.processingCancelable = false
-      this.presentFailureCard(
+      this.overlayService.showFailureCard(
         runId,
         t('recorder.emptyAfterProcessingTitle'),
         t('recorder.emptyAfterProcessingDetail'),
