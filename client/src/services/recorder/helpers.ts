@@ -11,7 +11,7 @@ import {
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
 import type { FriendlyErrorCode } from '@/lib/errorMessages'
-import type { ASRResult, AiFailureReason, FinalResult } from '../transcription/types'
+import type { ASRResult, AiFailureReason, FinalResult, WorkMode } from '../transcription/types'
 import type { HistoryFailReasonCode } from '../store'
 
 /** Generate the id of one history record: a base36 timestamp plus a short random suffix.
@@ -229,5 +229,17 @@ export function providerFailReasonCode(code: FriendlyErrorCode): HistoryFailReas
       return code
     default:
       return 'provider_failed'
+  }
+}
+
+/** Short message shown when the provider of this work mode is not ready. */
+export function providerNotReadyMessage(mode: WorkMode): string {
+  switch (mode) {
+    case 'server':
+      return t('recorder.serverDisconnected')
+    case 'local':
+      return t('recorder.modelNotDownloaded')
+    default:
+      return t('recorder.serviceNotReady')
   }
 }

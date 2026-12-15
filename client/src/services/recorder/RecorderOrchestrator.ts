@@ -34,6 +34,7 @@ import {
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
   providerFailReasonCode,
+  providerNotReadyMessage,
   type MicLevel,
 } from './helpers'
 import {
@@ -55,6 +56,7 @@ import {
   writeTimedOutRun,
 } from './emptyRunHistory'
 import { ResultDelivery } from './resultDelivery'
+import { ProviderConnection } from './providerConnection'
 import {
   LATE_FINAL_GRACE_MS,
   ProcessingTimeout,
@@ -69,7 +71,6 @@ import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { describeMicSource, micSourceChanged } from './micSourceReminder'
 import { classifyActiveMic, rememberWorkingMic } from '../micRouting'
-import { ServerNotConfiguredError, WebSocketConnectError } from '../runtimeConfig'
 import { type TextContextLog } from '../contextAware'
 
 type StateTransition =
@@ -97,12 +98,12 @@ export class RecorderOrchestrator {
   private state: RecorderState = 'idle'
   private onStateChange: ((s: RecorderState) => void) | null = null
   private initialized = false
-  /** Blocks dictation bridge events during subtitles; startRecording, ensureConnection, reconnectProvider, acquireSystemAudio, and toast/preset suppression retain their own checks. */
+  /** Blocks dictation bridge events and reconnects during subtitles; startRecording, reconnectProvider,
+   *  acquireSystemAudio, and toast/preset suppression retain their own checks. */
   private subtitleModeActive = false
   private activeSubtitleMode: WorkMode | null = null
   private fileTranscriptionReservation: { blockedMode: WorkMode } | null = null
   private fileTranscriptionAdmissionReady = false
-  private providerConnection: Promise<void> | null = null
   private runSequence = 0
   private activeRunId = 0
   private run: RunContext = createRunContext()
@@ -146,6 +147,11 @@ export class RecorderOrchestrator {
     },
   )
   private get provider(): TranscriptionProvider { return getProvider() }
+  private readonly connection = new ProviderConnection({
+    currentProvider: getProvider,
+    buildCallbacks: () => this.buildProviderCallbacks(),
+    isProviderLent: () => this.subtitleModeActive,
+  })
   /** 5-minute auto-stop timer for hands-free mode */
   private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
   /** 系统确认麦克风静音后的自动取消计时器，避免悬浮窗无限停留。 */
@@ -255,18 +261,6 @@ export class RecorderOrchestrator {
     })
   }
 
-  /** Short message shown when the provider is not ready, by current work mode. */
-  private notReadyMessage(): string {
-    switch (this.provider.mode) {
-      case 'server':
-        return t('recorder.serverDisconnected')
-      case 'local':
-        return t('recorder.modelNotDownloaded')
-      default:
-        return t('recorder.serviceNotReady')
-    }
-  }
-
   /** 通过快捷键切换当前润色模式，并在空闲时用悬浮窗提示。 */
   private async handlePresetSwitch(presetId: string) {
     try {
@@ -336,7 +330,7 @@ export class RecorderOrchestrator {
     this.overlayService.resetStreamingText()
     this.overlayService.resetWarnings()
     await this.overlayService.hide()
-    if (this.providerConnection) await this.providerConnection
+    await this.connection.settled()
     this.provider.disconnect()
   }
 
@@ -354,7 +348,7 @@ export class RecorderOrchestrator {
       this.subtitleModeActive = false
       this.activeSubtitleMode = null
     }
-    if (reconnectFailed) this.ensureConnection()
+    if (reconnectFailed) this.connection.ensure()
   }
 
   async init() {
@@ -366,7 +360,7 @@ export class RecorderOrchestrator {
     // Static machine info is collected once at startup and not awaited, so it does not delay the
     // connection (clientMeta is nullable; null while collecting is harmless).
     void this.settings.ensureClientRuntimeInfo()
-    this.ensureConnection()
+    this.connection.ensure()
 
     // 快捷键切换润色模式（由 Rust global_shortcut 触发）
     void bridge.listen('switch-preset', (event: unknown) => {
@@ -500,6 +494,7 @@ export class RecorderOrchestrator {
     this.overlayService.dispose()
     stopInsertionTargetTracking()
     void stopCapture().catch(() => { })
+    this.connection.cancelRetry()
     this.provider.disconnect()
   }
 
@@ -541,15 +536,16 @@ export class RecorderOrchestrator {
     await this.settings.refreshHotwordsAndLanguage()
   }
 
-  /** 工作模式或服务地址变更后强制重连 provider。
-   *  先断开旧连接再按新配置连接，确保连接状态与新地址一致（否则改错地址后仍显示"已连接"）。
-   *  录音进行中不强制断开，避免打断当前会话。 */
+  /** Reconnects the provider after the work mode or the server address changed. The old connection is
+   *  dropped first, so the connection state always belongs to the new settings; otherwise a wrong new
+   *  address would still show as connected. A recording in progress keeps its connection, so the
+   *  current session is not interrupted. */
   reconnectProvider() {
     if (this.subtitleModeActive) return
     if (this.state === 'idle') {
       this.provider.disconnect()
     }
-    this.ensureConnection()
+    this.connection.ensure()
   }
 
   /** 仅刷新 overlay 显示设置（主题/长度/时长），不触碰录音相关缓存。
@@ -700,7 +696,7 @@ export class RecorderOrchestrator {
     this.restoreSystemMuteIfNeeded()
     this.recording.discardAudio()
     this.finishRun(canceledRunId)
-    this.provider.cancel()
+    this.connection.retireSession()
 
     addRuntimeEvent('info', 'recorder', 'Recording canceled', {
       runId: canceledRunId,
@@ -714,12 +710,12 @@ export class RecorderOrchestrator {
     } catch (error) {
       addRuntimeEvent('warn', 'recorder', 'Failed to stop capture while canceling', { error: String(error) })
     } finally {
-      // state 在停止采集期间保持 processing，阻止新录音复用同一个 capture；确认旧
-      // capture 已结束后再回 idle。keepOverlay 保留短暂的“已取消”反馈。
+      // The state stays processing while the capture stops, so a new recording cannot reuse the
+      // same capture; it returns to idle only once the old capture has ended. keepOverlay keeps
+      // the short "Canceled" feedback on screen.
       if (this.getState() === 'processing' && this.activeRunId === 0) {
         this.resetToIdle({ keepOverlay: showCanceled })
       }
-      if (this.provider.mode === 'server') this.ensureConnection()
     }
   }
 
@@ -744,23 +740,21 @@ export class RecorderOrchestrator {
     this.processingTimeout.clearTimer()
     this.processingTimeout.dropTimedOutRun()
     this.run.processingCancelable = false
-    this.provider.cancel()
+    this.connection.retireSession()
     this.recording.discardAudio()
     this.finishRun(canceledRunId)
     if (historyArtifact) {
       void this.history.discard(historyArtifact)
     }
 
-    // token 与当前 run 在同一同步检查内通过后才允许提示“已取消”；旧队列动作不会影响新代次。
+    // "Canceled" is shown only after the token and the current run were checked in the same
+    // synchronous step, so a queued old action cannot affect a newer run.
     addRuntimeEvent('info', 'recorder', 'Processing canceled by user', {
       runId: canceledRunId,
       mode: this.provider.mode,
     })
     this.overlayService.showCanceled()
     this.resetToIdle({ keepOverlay: true })
-
-    // ServerProvider.cancel 会主动断开旧 socket，隔离可能迟到的服务端结果。
-    if (this.provider.mode === 'server') this.ensureConnection()
   }
 
   // ── Provider callbacks ──
@@ -871,8 +865,7 @@ export class RecorderOrchestrator {
     // The final is already snapshotted on the frontend, so retire the old provider
     // session now. Server in particular must drop the old socket, so a done/error that
     // arrives after the next start cannot clear the new session.
-    this.provider.cancel()
-    if (this.provider.mode === 'server') this.ensureConnection()
+    this.connection.retireSession()
     void this.processingTimeout.finalizeLate(
       lateContext.runId,
       () => this.delivery.deliver(result, lateContext, {
@@ -926,8 +919,7 @@ export class RecorderOrchestrator {
       t('recorder.processingTimeoutTitle'),
       t('recorder.processingTimeoutDetail'),
     )
-    this.provider.cancel()
-    if (this.provider.mode === 'server') this.ensureConnection()
+    this.connection.retireSession()
     void writeTimedOutRun(this.history, timedOutCtx, 'grace_expired').then((hasSavedAudio) => {
       this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', timedOutCtx.runId)
       this.finishRun(timedOutCtx.runId)
@@ -1027,29 +1019,6 @@ export class RecorderOrchestrator {
     })
   }
 
-  // ── Connection management ──
-
-  private ensureConnection() {
-    if (this.subtitleModeActive || this.provider.isReady()) return
-    const connection = this.provider.connect(this.buildProviderCallbacks()).catch((err) => {
-      if (err instanceof ServerNotConfiguredError) {
-        addRuntimeEvent('warn', 'websocket', 'No server address is configured; not reconnecting')
-        return
-      }
-      // The socket was created, so websocket.ts already schedules its own backoff reconnect, or the close was intentional.
-      // A second 5 s loop here would double the attempts and the log lines. Failures before a socket exists
-      // (settings reads, a bad URL) still retry below.
-      if (err instanceof WebSocketConnectError) {
-        addRuntimeEvent('warn', 'websocket', 'Preconnection failed; websocket auto-reconnect will retry', { error: String(err) })
-        return
-      }
-      addRuntimeEvent('warn', 'websocket', 'Preconnection failed; retrying in 5s', { error: String(err) })
-      setTimeout(() => this.ensureConnection(), 5000)
-    })
-    this.providerConnection = connection
-    void connection.finally(() => { if (this.providerConnection === connection) this.providerConnection = null })
-  }
-
   // ── Recording lifecycle ──
 
   /**
@@ -1075,7 +1044,7 @@ export class RecorderOrchestrator {
       this.restoreSystemMuteIfNeeded()
       if (runId !== 0) {
         this.finishRun(runId)
-        this.provider.cancel()
+        this.connection.retireSession()
       }
       this.overlayService.showError(t('recorder.startFailed'))
       this.resetToIdle({ keepOverlay: true })
@@ -1114,8 +1083,8 @@ export class RecorderOrchestrator {
     if (!provider.isReady()) {
       this.handsFreeMode = false
       addRuntimeEvent('warn', 'recorder', 'Provider not ready; ignored start-recording request', { mode: providerMode })
-      this.overlayService.showError(this.notReadyMessage())
-      this.ensureConnection()
+      this.overlayService.showError(providerNotReadyMessage(providerMode))
+      this.connection.ensure()
       return false
     }
     return true
@@ -1239,7 +1208,7 @@ export class RecorderOrchestrator {
     } catch (stopError) {
       addRuntimeEvent('warn', 'audio', 'Could not stop capture after a failed recording start', { error: String(stopError) })
     }
-    provider.cancel()
+    this.connection.retireSession(provider)
     // Show the error in the overlay so the user knows what happened.
     const errMsg = String(error)
     if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: matches the underlying Chinese error text
@@ -1444,10 +1413,9 @@ export class RecorderOrchestrator {
       this.run.startPerf = performance.now()
       if (!this.transition('recording')) {
         this.startHandshake.release()
-        provider.cancel()
+        this.connection.retireSession(provider)
         this.finishRun(runId)
         this.resetToIdle()
-        if (providerMode === 'server') this.ensureConnection()
         return
       }
       const stopRequested = this.startHandshake.release()
@@ -1610,10 +1578,9 @@ export class RecorderOrchestrator {
     }
     if (audioDur < 0.5) {
       addRuntimeEvent('info', 'recorder', 'Recording shorter than 0.5s; canceled provider and discarded audio')
-      this.provider.cancel()
+      this.connection.retireSession()
       this.finishRun(runId)
       this.resetToIdle()
-      if (this.provider.mode === 'server') this.ensureConnection()
       return
     }
 

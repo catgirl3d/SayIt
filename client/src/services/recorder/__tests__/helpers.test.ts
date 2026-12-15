@@ -11,6 +11,7 @@ import {
   emptyResultAsrProvider,
   finalFailReason,
   providerFailReasonCode,
+  providerNotReadyMessage,
   MIC_NO_SIGNAL_PEAK_THRESHOLD,
   MIC_LOW_RMS_THRESHOLD,
   OS_MIC_MUTE_CONFIRM_SAMPLES,
@@ -292,5 +293,15 @@ describe('providerFailReasonCode', () => {
     'connect_failed',
   ])('maps %s to the generic provider_failed reason', (code) => {
     expect(providerFailReasonCode(code)).toBe('provider_failed')
+  })
+})
+
+describe('providerNotReadyMessage', () => {
+  it.each([
+    { mode: 'server', messageKey: 'recorder.serverDisconnected' },
+    { mode: 'local', messageKey: 'recorder.modelNotDownloaded' },
+    { mode: 'cloud_api', messageKey: 'recorder.serviceNotReady' },
+  ] as const)('explains why the $mode provider is not ready', ({ mode, messageKey }) => {
+    expect(providerNotReadyMessage(mode)).toBe(t(messageKey))
   })
 })

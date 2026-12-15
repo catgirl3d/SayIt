@@ -52,6 +52,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - In server mode, a dictation whose recognition fails on the server now says that recognition failed on the server instead of "Connection failed.", and History keeps that reason. A self-hosted server whose speech recognition is not available now says so.
 - The microphone test in Audio settings now opens the microphone with the same input settings as dictation. With a fixed boost level it no longer adds the browser's automatic gain and echo cancellation, so it can report a quieter signal than before — the one SayIt actually records.
 - Changing the microphone boost while the test in Audio settings is running now takes effect right away, and the test's level bars show how loud the signal is instead of stretching every signal to a similar height.
+- In server mode, a recording that fails to start, for example because the microphone cannot be opened, no longer leaves SayIt disconnected from the server. The next press of the hotkey records again instead of reporting that the server is disconnected.
 
 #### AI Providers
 - In the AI service editor, a local Ollama service with no model name can now be tested before saving, and saving it no longer warns about a missing model. Connection results and "Test all" show "Default model" instead of an empty name.
