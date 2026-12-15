@@ -2590,6 +2590,7 @@ export class RecorderOrchestrator {
       pickVoiceDurationSec({ holdSec: wallSec, audioSec: audioDur, asrSec: result.durationSec }),
       context.promptResolution,
       context.appContext,
+      context.workMode,
     )
 
     this.run.textInsertionInFlight = true
@@ -2623,6 +2624,7 @@ export class RecorderOrchestrator {
     durationSec: number,
     promptResolution: PromptResolution | null,
     appContext: ActiveAppContext | null,
+    runMode: WorkMode,
   ) {
     if (!finalText.trim() || !this.isRunCurrent(runId)) return
 
@@ -2632,7 +2634,7 @@ export class RecorderOrchestrator {
         charCount: finalText.length,
         durationSec,
         appId,
-        workMode: this.provider.mode,
+        workMode: runMode,
         promptPresetId: promptResolution?.preset.id,
       })
     } catch (error) {

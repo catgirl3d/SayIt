@@ -2882,6 +2882,23 @@ describe('History writes', () => {
         aiModel: control?.aiModel,
       })
     })
+
+    it('records usage under the run\'s own work mode after a mode switch', async () => {
+      const recorder = new RecorderOrchestrator()
+      const callbacks = await enterTimeoutGrace(recorder, 812)
+      try {
+        await switchProvider('local')
+        callbacks.onFinal?.(makeFinal())
+        await settleHistoryWrites()
+      } finally {
+        await switchProvider('cloud_api')
+      }
+
+      expect(harness.recordUsage).toHaveBeenCalledTimes(1)
+      expect(harness.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+        workMode: 'cloud_api',
+      }))
+    })
   })
 
   describe('failed recording guard', () => {
