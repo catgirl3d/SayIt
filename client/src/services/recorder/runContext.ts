@@ -16,8 +16,6 @@ export interface RunContext {
    *  final has not, and onDone finishes that run silently. */
   completion: RunCompletion
   asrWarning: AsrWarningCode | null
-  /** Text insertion is in flight; a new recording must wait for it to finish. */
-  textInsertionInFlight: boolean
   /** Audio callbacks are ignored until provider.start succeeds. */
   acceptingAudio: boolean
   capture: { label: string; isVirtual: boolean | null } | null
@@ -38,7 +36,6 @@ export function createRunContext(mode: WorkMode | null = null): RunContext {
     processingCancelable: false,
     completion: 'open',
     asrWarning: null,
-    textInsertionInFlight: false,
     acceptingAudio: false,
     capture: null,
     finalReceivedAt: 0,

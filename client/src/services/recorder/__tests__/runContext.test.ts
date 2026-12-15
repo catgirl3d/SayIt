@@ -8,7 +8,6 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   processingCancelable: false,
   completion: 'open',
   asrWarning: null,
-  textInsertionInFlight: false,
   acceptingAudio: false,
   capture: null,
   finalReceivedAt: 0,

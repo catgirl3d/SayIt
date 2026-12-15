@@ -809,13 +809,11 @@ describe('recorder failure cards', () => {
     seam.currentActiveAppContext = appContext
     seam.currentPromptResolution = promptResolution
     seam.cachedProbeResult = probeResult
-    seam.textInsertionInFlight = true
     seam.recordStartPerf = 123
 
     expect(seam.currentActiveAppContext).toBe(appContext)
     expect(seam.currentPromptResolution).toBe(promptResolution)
     expect(seam.cachedProbeResult).toBe(probeResult)
-    expect(seam.textInsertionInFlight).toBe(true)
     expect(seam.recordStartPerf).toBe(123)
 
     callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
@@ -825,7 +823,6 @@ describe('recorder failure cards', () => {
     expect(seam.currentActiveAppContext).toBeNull()
     expect(seam.currentPromptResolution).toBeNull()
     expect(seam.cachedProbeResult).toBeNull()
-    expect(seam.textInsertionInFlight).toBe(false)
     expect(seam.recordStartPerf).toBe(0)
     expect(seam.finalHandledInCurrentRun).toBe(false)
   })
@@ -2170,7 +2167,6 @@ describe('exclusive system-audio ownership', () => {
     { name: 'startRecordingLock', busy: (seam: RecorderOrchestratorTestSeam) => { seam.startRecordingLock = true } },
     { name: 'activeRunId', busy: (seam: RecorderOrchestratorTestSeam) => { seam.activeRunId = 81 } },
     { name: 'finalizingLateRunId', busy: (seam: RecorderOrchestratorTestSeam) => { seam.finalizingLateRunId = 82 } },
-    { name: 'textInsertionInFlight', busy: (seam: RecorderOrchestratorTestSeam) => { seam.textInsertionInFlight = true } },
     {
       name: 'timedOutProcessingContext',
       busy: (seam: RecorderOrchestratorTestSeam) => {
@@ -4978,7 +4974,6 @@ describe('provider callback guards and outcomes', () => {
       callbacksFor(recorder).onFinal?.(makeFinal())
       expect(recorder.testSeam().processingTimeoutId).toBeNull()
       await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
-      expect(recorder.testSeam().textInsertionInFlight).toBe(false)
       await vi.advanceTimersByTimeAsync(31_000)
 
       expect(recorder.getState()).toBe('processing')

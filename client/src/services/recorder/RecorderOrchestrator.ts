@@ -147,7 +147,6 @@ export interface RecorderOrchestratorTestSeam {
   osMicMuted: boolean
   recordStartPerf: number
   startRecordingLock: boolean
-  textInsertionInFlight: boolean
   readonly cachedAiEnabled: boolean
   readonly cachedMicId: string
   readonly subtitleModeActive: boolean
@@ -266,8 +265,6 @@ export class RecorderOrchestrator {
       set recordStartPerf(value) { recorder.run.startPerf = value },
       get startRecordingLock() { return recorder.startHandshake.isStarting() },
       set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
-      get textInsertionInFlight() { return recorder.run.textInsertionInFlight },
-      set textInsertionInFlight(value) { recorder.run.textInsertionInFlight = value },
       get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
       get cachedMicId() { return recorder.settings.current.micId },
       get subtitleModeActive() { return recorder.subtitleModeActive },
@@ -435,8 +432,7 @@ export class RecorderOrchestrator {
   async acquireSystemAudio(): Promise<void> {
     const mode = this.provider.mode
     if (this.subtitleModeActive || this.state !== 'idle' || this.startHandshake.isStarting()
-      || this.run.textInsertionInFlight || this.processingTimeout.isBusy()
-      || this.activeRunId !== 0) {
+      || this.processingTimeout.isBusy() || this.activeRunId !== 0) {
       throw new Error(t('systemAudio.busy'))
     }
     if (mode === 'local' && !this.fileTranscriptionAdmissionReady) throw new Error(t('filesUnavailable'))
@@ -759,7 +755,6 @@ export class RecorderOrchestrator {
       fromState: this.state,
       keepOverlay: Boolean(options?.keepOverlay),
       handsFreeMode: this.handsFreeMode,
-      textInsertionInFlight: this.run.textInsertionInFlight,
     })
     this.processingTimeout.clearTimer()
     this.clearMicMutedAutoCancelTimer()
@@ -1142,7 +1137,7 @@ export class RecorderOrchestrator {
 
   /**
    * The processing deadline of the run passed: holds a snapshot of the run for a late final and
-   * returns to idle. A run that is no longer processing, or is inserting its text, is left alone.
+   * returns to idle. A run that is no longer processing is left alone.
    */
   private handleProcessingTimeout(
     runId: number,
@@ -1150,14 +1145,6 @@ export class RecorderOrchestrator {
   ) {
     const { audioDur, wallTimeSec, processingTimeoutMs } = stopped
     if (this.state !== 'processing' || !this.isRunCurrent(runId)) return
-    if (this.run.textInsertionInFlight) {
-      addRuntimeEvent(
-        'warn',
-        'recorder',
-        'Processing timed out while text insertion is active; extending wait',
-      )
-      return
-    }
     const timedOutCtx: TimedOutProcessingContext = {
       runId,
       timedOutAt: Date.now(),
@@ -1209,7 +1196,6 @@ export class RecorderOrchestrator {
   private handleProviderDone() {
     if (this.state !== 'processing') return
     if (this.run.completion === 'settled') return
-    if (this.run.textInsertionInFlight) return
     const runId = this.activeRunId
     this.processingTimeout.clearTimer()
     if (this.run.completion === 'asr_text') {
@@ -1541,13 +1527,11 @@ export class RecorderOrchestrator {
       this.subtitleModeActive
       || this.state !== 'idle'
       || this.startHandshake.isStarting()
-      || this.run.textInsertionInFlight
       || this.processingTimeout.finalizingLateRunId !== 0
     ) {
       addRuntimeEvent('info', 'recorder', 'Ignored start-recording request', {
         state: this.state,
         locked: this.startHandshake.isStarting(),
-        textInsertionInFlight: this.run.textInsertionInFlight,
         finalizingLateRunId: this.processingTimeout.finalizingLateRunId,
       })
       return false
@@ -2593,7 +2577,6 @@ export class RecorderOrchestrator {
       context.workMode,
     )
 
-    this.run.textInsertionInFlight = true
     try {
       await this.handleTextInsertion(textToPaste, {
         allowWhenIdle,
@@ -2609,8 +2592,6 @@ export class RecorderOrchestrator {
         runId,
       })
       this.showFallbackAndReset(textToPaste, 'paste_exception', runId, warning)
-    } finally {
-      this.run.textInsertionInFlight = false
     }
   }
 
