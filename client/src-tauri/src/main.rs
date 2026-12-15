@@ -14,6 +14,7 @@ mod net_policy;
 mod path_guard;
 mod providers;
 mod storage;
+mod tray_theme;
 mod window;
 
 use context::ContextDetector;
@@ -706,36 +707,35 @@ fn main() {
                 tls_policy.fail_startup("main WebView window is unavailable".to_owned());
             }
 
-            // 系统托盘图标
+            // System tray icon
             {
-                // 自定义菜单窗口在启动时预创建并隐藏；右键时只定位、显示，没有首开延迟。
+                // The custom menu window is pre-created and hidden at startup; on
+                // right click it is only positioned and shown, so there is no
+                // first-open delay.
                 commands::tray::create_tray_menu_window(app.handle())?;
 
-                // 每张托盘图都由 256px 原图直接生成，避免 256 → 32 → 系统实际尺寸的
-                // 二次缩放。按窗口所在屏幕的缩放比例选最接近 Windows 托盘槽位的尺寸；
-                // Logo 的轮廓和完整 SayIt 字样都不变，只对小图做了轻微锐化。
+                // Each tray image is generated directly from the full-size logo to avoid a second
+                // resize (256px -> 32px -> the actual system size). Pick the size closest to the
+                // Windows tray slot from the scale factor of the window's monitor. Sources:
+                // client/src/assets/999.png (dark taskbar) and client/src/assets/999_dark.png
+                // (light taskbar).
                 let tray_scale = app
                     .get_webview_window("main")
                     .and_then(|window| window.scale_factor().ok())
                     .unwrap_or(1.0);
-                let (tray_icon_bytes, tray_icon_size): (&[u8], u32) = if tray_scale >= 1.75 {
-                    (include_bytes!("../icons/tray-32.png"), 32)
-                } else if tray_scale >= 1.375 {
-                    (include_bytes!("../icons/tray-24.png"), 24)
-                } else if tray_scale >= 1.125 {
-                    (include_bytes!("../icons/tray-20.png"), 20)
-                } else {
-                    (include_bytes!("../icons/tray-16.png"), 16)
-                };
+                let taskbar_theme = tray_theme::read_current_theme();
+                let (tray_icon_bytes, tray_icon_size) =
+                    tray_theme::icon_for(taskbar_theme, tray_scale);
                 log::info!(
-                    "[tray] icon size={}px for scale factor {:.2}",
+                    "[tray] icon size={}px for scale factor {:.2} theme={}",
                     tray_icon_size,
-                    tray_scale
+                    tray_scale,
+                    taskbar_theme.as_str()
                 );
                 let icon = tauri::image::Image::from_bytes(tray_icon_bytes)
                     .expect("failed to load tray icon");
 
-                let _tray = TrayIconBuilder::new()
+                let _tray = TrayIconBuilder::with_id(tray_theme::TRAY_ICON_ID)
                     .icon(icon)
                     .tooltip("SayIt")
                     .on_tray_icon_event(|tray, event| {
@@ -763,6 +763,8 @@ fn main() {
                         }
                     })
                     .build(app)?;
+
+                tray_theme::spawn(app.handle().clone(), taskbar_theme, tray_scale);
             }
 
             // Start WinEvent hook for foreground window monitoring
