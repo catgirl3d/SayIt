@@ -342,6 +342,111 @@ describe('live speech accumulator', () => {
       endedAt: 4_629,
     })
   })
+
+  it('starts a new socket with fresh result ids, shifted audio times, and cleared watermarks and finalize state', () => {
+    const accumulator = new LiveSpeechAccumulator({ language: 'en', targetMs: 6_000 })
+    const send = createStream(accumulator, 1_000)
+    sendFrames(send, 100)
+    const oldCommit = accumulator.acceptResult(liveResult({
+      resultId: 5,
+      audioStartMs: 0,
+      audioEndMs: 6_000,
+      text: 'Old phrase.',
+      isFinal: true,
+      speechFinal: true,
+    }), 100)
+    expect(oldCommit.kind).toBe('commit')
+    if (oldCommit.kind !== 'commit') throw new Error('Expected an old phrase commit')
+    const ready = accumulator.prepareCommit(oldCommit.boundaryAudioMs, oldCommit.targetStartMs)
+    if (ready.kind !== 'ready') throw new Error('Expected a mapped commit')
+    accumulator.completeCommit(ready)
+    accumulator.registerFinalize('gap')
+
+    for (let index = 0; index < 100; index++) accumulator.markFrameDropped()
+    accumulator.beginLiveSocket()
+
+    expect(accumulator.audioMs).toBe(6_400)
+    expect(accumulator.shouldFinalizeOnGap()).toBe(false)
+    expect(accumulator.acceptResult(liveResult({
+      resultId: 1,
+      audioStartMs: 0,
+      audioEndMs: 100,
+      text: 'New phrase',
+      isFinal: true,
+      fromFinalize: true,
+    }), 200)).toMatchObject({ kind: 'updated', liveOriginal: 'New phrase' })
+    expect(accumulator.acceptResult(liveResult({
+      resultId: 2,
+      audioStartMs: 100,
+      audioEndMs: 200,
+      speechFinal: true,
+    }), 210)).toMatchObject({
+      kind: 'commit',
+      boundaryAudioMs: 6_600,
+      closeReason: 'silence',
+      matchedFinalizeRequest: null,
+    })
+  })
+
+  it('rejects a negative relative result time before applying the socket offset', () => {
+    const accumulator = new LiveSpeechAccumulator({ language: 'en', targetMs: 6_000 })
+    const send = createStream(accumulator)
+    sendFrames(send, 10)
+    accumulator.beginLiveSocket()
+
+    expect(accumulator.acceptResult(liveResult({
+      resultId: 1,
+      audioStartMs: -100,
+      audioEndMs: 100,
+      text: 'Invalid range',
+    }), 100)).toMatchObject({ kind: 'error', error: { kind: 'resultRange' } })
+  })
+
+  it('advances the audio frontier for a dropped frame without sending it', () => {
+    const accumulator = new LiveSpeechAccumulator({ language: 'en', targetMs: 64 })
+    const send = createStream(accumulator)
+    sendFrames(send, 1)
+    const inspected = accumulator.inspectFrame(frame(2, 1_032_000))
+    if (inspected.kind !== 'accepted') throw new Error('Expected an accepted dropped frame')
+    accumulator.recordFrame(inspected)
+    accumulator.markFrameDropped()
+
+    expect(accumulator.audioMs).toBe(64)
+    expect(accumulator.markFrameSent(tone()).targetCrossed).toBe(true)
+    accumulator.beginLiveSocket()
+    expect(accumulator.acceptResult(liveResult({
+      resultId: 1,
+      audioStartMs: 0,
+      audioEndMs: 32,
+      speechFinal: true,
+    }), 100)).toMatchObject({ kind: 'commit', boundaryAudioMs: 128 })
+  })
+
+  it('discards interim text on a gap while keeping confirmed text for its commit', () => {
+    const accumulator = new LiveSpeechAccumulator({ language: 'en', targetMs: 6_000 })
+    recordFrame(accumulator, frame(1, 1_000_000))
+    accumulator.acceptResult(liveResult({ resultId: 1, audioStartMs: 0, audioEndMs: 32, text: 'partial' }), 100)
+
+    accumulator.discardInterim()
+    expect(accumulator.liveOriginal).toBe('')
+    accumulator.acceptResult(liveResult({
+      resultId: 2,
+      audioStartMs: 0,
+      audioEndMs: 32,
+      text: 'confirmed',
+      isFinal: true,
+    }), 110)
+    accumulator.acceptResult(liveResult({
+      resultId: 3,
+      audioStartMs: 32,
+      audioEndMs: 64,
+      text: 'tail',
+    }), 120)
+    accumulator.discardInterim()
+
+    expect(accumulator.liveOriginal).toBe('confirmed')
+    expect(accumulator.confirmedBoundaryMs).toBe(32)
+  })
 })
 
 describe('caption split at a length cut', () => {
