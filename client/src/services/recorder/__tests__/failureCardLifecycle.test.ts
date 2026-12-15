@@ -2988,6 +2988,35 @@ describe('History writes', () => {
     })
   })
 
+  it('logs the no-speech warning under the run\'s own work mode after a mode switch', async () => {
+    const addHistory = deferred<void>()
+    installHistoryStorage({ addHistory: addHistory.promise })
+    await switchProvider('cloud_api')
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 335)
+    const warnings = () => harness.runtimeEvents.mock.calls.filter(
+      ([, , message]) => message === 'Showing no-speech warning',
+    )
+    try {
+      callbacksFor(recorder).onASR?.({ text: '', asrMs: EMPTY_ASR_MS, durationSec: 1 })
+      await settleHistoryWrites()
+      expect(warnings()).toHaveLength(0)
+      expect((await switchProvider('local')).mode).toBe('local')
+      addHistory.resolve()
+      await settleHistoryWrites()
+
+      expect(warnings()).toHaveLength(1)
+      expect(harness.runtimeEvents).toHaveBeenCalledWith(
+        'warn',
+        'recorder',
+        'Showing no-speech warning',
+        expect.objectContaining({ mode: 'cloud_api' }),
+      )
+    } finally {
+      await switchProvider('cloud_api')
+    }
+  })
+
   describe.each(HISTORY_PATHS.filter((path) => path.revocable))('$name canceled with Esc', (path) => {
     it('leaves no record and no audio file when Esc arrives while the audio is being saved', async () => {
       const saveAudio = deferred<void>()
