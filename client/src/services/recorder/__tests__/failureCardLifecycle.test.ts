@@ -5389,6 +5389,15 @@ describe('system output mute during a recording', () => {
     expect(muteCommands()).toHaveLength(2)
   })
 
+  it('restores the output when the recorder is cleaned up during a recording', async () => {
+    const { recorder } = await startMutedRecording()
+    await vi.advanceTimersByTimeAsync(250)
+
+    recorder.cleanup()
+
+    expect(muteCommands()).toEqual(['mute_system_output', 'restore_system_output'])
+  })
+
   it('has nothing to restore after a failed mute', async () => {
     const defaultInvoke = harness.invoke.getMockImplementation()
     harness.invoke.mockImplementation(async (command: string, args?: unknown) => {

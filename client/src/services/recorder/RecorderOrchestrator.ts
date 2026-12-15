@@ -57,6 +57,7 @@ import {
 } from './emptyRunHistory'
 import { ResultDelivery } from './resultDelivery'
 import { ProviderConnection } from './providerConnection'
+import { SystemOutputMute } from './systemOutputMute'
 import {
   LATE_FINAL_GRACE_MS,
   ProcessingTimeout,
@@ -125,10 +126,7 @@ export class RecorderOrchestrator {
   /** Last successfully opened input route in this app process. Kept in memory on purpose. */
   private lastMicSourceIdentity: string | null = null
   readonly settings = new RecorderSettings()
-  /** 标记本次录音是否已施加系统静音，用于配对恢复。 */
-  private systemMuteApplied = false
-  /** 延迟静音定时器（等提示音播完再静音）。 */
-  private systemMuteTimerId: ReturnType<typeof setTimeout> | null = null
+  private readonly outputMute = new SystemOutputMute()
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
@@ -220,45 +218,6 @@ export class RecorderOrchestrator {
   private settleRun(runId: number, options?: ResetToIdleOptions) {
     this.finishRun(runId)
     if (this.state === 'processing') this.resetToIdle(options)
-  }
-
-  /** If "mute system audio while recording" is enabled, mute system output after the ready tone
-   *  finishes. The delay is slightly longer than the tone (~150 ms) so the tone itself is not muted. */
-  private scheduleSystemMuteIfEnabled() {
-    if (!this.settings.current.muteSystemAudio) return
-    this.clearSystemMuteTimer()
-    this.systemMuteTimerId = setTimeout(() => {
-      this.systemMuteTimerId = null
-      // 若此时已不在录音（短按等），不再静音，避免残留
-      if (this.state !== 'recording') return
-      this.applySystemMute()
-    }, 250)
-  }
-
-  private applySystemMute() {
-    if (this.systemMuteApplied) return
-    this.systemMuteApplied = true
-    void bridge.muteSystemOutput().catch((e) => {
-      this.systemMuteApplied = false
-      addRuntimeEvent('warn', 'recorder', 'Failed to mute system audio', { error: String(e) })
-    })
-  }
-
-  private clearSystemMuteTimer() {
-    if (this.systemMuteTimerId) {
-      clearTimeout(this.systemMuteTimerId)
-      this.systemMuteTimerId = null
-    }
-  }
-
-  /** 恢复系统输出到静音前的状态，并清除挂起的静音定时器。 */
-  private restoreSystemMuteIfNeeded() {
-    this.clearSystemMuteTimer()
-    if (!this.systemMuteApplied) return
-    this.systemMuteApplied = false
-    void bridge.restoreSystemOutput().catch((e) => {
-      addRuntimeEvent('warn', 'recorder', 'Failed to restore system audio', { error: String(e) })
-    })
   }
 
   /** 通过快捷键切换当前润色模式，并在空闲时用悬浮窗提示。 */
@@ -494,6 +453,7 @@ export class RecorderOrchestrator {
     this.overlayService.dispose()
     stopInsertionTargetTracking()
     void stopCapture().catch(() => { })
+    this.outputMute.restore()
     this.connection.cancelRetry()
     this.provider.disconnect()
   }
@@ -647,8 +607,8 @@ export class RecorderOrchestrator {
     this.overlayService.stopListeningTicker()
     this.overlayService.resetWarnings()
     this.overlayService.resetStreamingText()
-    // 安全网：若仍处于我们施加的系统静音中，确保恢复
-    this.restoreSystemMuteIfNeeded()
+    // Safety net: restore the system output if our mute is still applied.
+    this.outputMute.restore()
     this.startHandshake.reset()
     this.run = createRunContext()
     this.handsFreeMode = false
@@ -693,7 +653,7 @@ export class RecorderOrchestrator {
     this.run.completion = 'settled'
     this.run.processingCancelable = false
     this.overlayService.stopListeningTicker()
-    this.restoreSystemMuteIfNeeded()
+    this.outputMute.restore()
     this.recording.discardAudio()
     this.finishRun(canceledRunId)
     this.connection.retireSession()
@@ -979,7 +939,7 @@ export class RecorderOrchestrator {
     if (this.state === 'recording') {
       this.overlayService.stopListeningTicker()
       captureStop = stopCapture()
-      this.restoreSystemMuteIfNeeded()
+      this.outputMute.restore()
       this.transition('processing')
     }
 
@@ -1041,7 +1001,7 @@ export class RecorderOrchestrator {
         runId,
       })
       this.startHandshake.reset()
-      this.restoreSystemMuteIfNeeded()
+      this.outputMute.restore()
       if (runId !== 0) {
         this.finishRun(runId)
         this.connection.retireSession()
@@ -1189,7 +1149,7 @@ export class RecorderOrchestrator {
     // Invalidate the pending route before stopping capture, even if teardown takes time.
     this.finishRun(runId)
     // A failed start must not leave system output muted.
-    this.restoreSystemMuteIfNeeded()
+    this.outputMute.restore()
     addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
     // Wait for an in-flight open or close, not the whole route lookup. The invalidated run
     // cannot open another stream while cleanup waits.
@@ -1428,7 +1388,7 @@ export class RecorderOrchestrator {
       this.announceCaptureSource(runId, captureResult, selectedMicId)
       // The ready tone has already been triggered; mute system output a little later so the
       // tone itself is not muted.
-      this.scheduleSystemMuteIfEnabled()
+      if (this.settings.current.muteSystemAudio) this.outputMute.schedule()
       this.armHandsFreeTimer()
 
       // Check if PTT up arrived while we were initializing
@@ -1549,8 +1509,8 @@ export class RecorderOrchestrator {
     // stopCapture 等待期间用户可能按 Esc 使 run 失效；此时绝不能继续 provider.stop。
     if (this.state !== 'recording' || !this.isRunCurrent(runId)) return
 
-    // 采集已停止，恢复系统输出到静音前的状态
-    this.restoreSystemMuteIfNeeded()
+    // The capture has stopped; return the system output to its state before the mute.
+    this.outputMute.restore()
 
     const audioDur = this.recording.audioDurationSec()
     const pttHoldMs = elapsedSecFromPerf(this.run.startPerf) * 1000
