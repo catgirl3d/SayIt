@@ -305,4 +305,36 @@ describe('provider session of a start that does not reach recording', () => {
       recorder.cleanup()
     }
   })
+
+  it.each([
+    {
+      name: 'the microphone cannot be opened',
+      fail: () => { harness.startCapture.mockRejectedValueOnce(new Error('microphone unavailable')) },
+    },
+    {
+      name: 'the server rejects the start command',
+      fail: () => { harness.provider.start.mockReturnValueOnce(false) },
+    },
+    {
+      name: 'the recording setup throws',
+      fail: () => {
+        harness.settings.set('aiEnabled', true)
+        harness.loadSelectionAiConfig.mockRejectedValueOnce(new Error('settings unavailable'))
+      },
+    },
+  ])('records on the next press in server mode after $name', async ({ fail }) => {
+    useServerSocket()
+    fail()
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      expect(harness.provider.cancel).toHaveBeenCalledTimes(1)
+      expect(recorder.getState()).toBe('idle')
+
+      await recorder.startRecording()
+      expect(recorder.getState()).toBe('recording')
+    } finally {
+      recorder.cleanup()
+    }
+  })
 })

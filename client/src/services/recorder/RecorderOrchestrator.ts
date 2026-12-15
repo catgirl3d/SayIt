@@ -1076,6 +1076,7 @@ export class RecorderOrchestrator {
       if (runId !== 0) {
         this.finishRun(runId)
         this.provider.cancel()
+        if (this.provider.mode === 'server') this.ensureConnection()
       }
       this.overlayService.showError(t('recorder.startFailed'))
       this.resetToIdle({ keepOverlay: true })
@@ -1240,6 +1241,7 @@ export class RecorderOrchestrator {
       addRuntimeEvent('warn', 'audio', 'Could not stop capture after a failed recording start', { error: String(stopError) })
     }
     provider.cancel()
+    if (this.provider.mode === 'server') this.ensureConnection()
     // Show the error in the overlay so the user knows what happened.
     const errMsg = String(error)
     if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: matches the underlying Chinese error text
