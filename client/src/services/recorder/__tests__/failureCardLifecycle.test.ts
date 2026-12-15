@@ -2915,6 +2915,79 @@ describe('History writes', () => {
     })
   })
 
+  it.each([
+    {
+      name: 'a provider error',
+      runId: 330,
+      fail: (callbacks: TranscriptionCallbacks) => callbacks.onError?.(PROVIDER_FAILURE_MESSAGE),
+    },
+    {
+      name: 'a session that ended without a result',
+      runId: 331,
+      fail: (callbacks: TranscriptionCallbacks) => callbacks.onDone?.(),
+    },
+  ])('shows a card and writes a record after $name at exactly 0.5 s', async ({ runId, fail }) => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, runId, 0.5)
+
+    fail(callbacksFor(recorder))
+    await settleHistoryWrites()
+
+    expect(overlayPayloads('present_overlay')).toContainEqual(
+      expect.objectContaining({ state: 'failure', cardToken: runId }),
+    )
+    expect(writtenRecords()).toHaveLength(1)
+    expect(writtenRecords()[0]).toMatchObject({ audioDurationSec: 0.5 })
+  })
+
+  it('records a session that ended without a result under its own reason and without a code', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 332)
+
+    callbacksFor(recorder).onDone?.()
+    await settleHistoryWrites()
+
+    expect(writtenRecords()).toHaveLength(1)
+    const [record] = writtenRecords()
+    expect(record?.failReason).toBe(en['recorder.protocolIncompleteDetail'])
+    expect(record?.failReasonCode).toBeUndefined()
+  })
+
+  it('offers no History retry for a session without a result when its audio is not kept', async () => {
+    harness.settings.set('audioRetentionEnabled', false)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 333)
+
+    callbacksFor(recorder).onDone?.()
+    await settleHistoryWrites()
+
+    expect(writtenRecords()).toHaveLength(1)
+    expect(latestPayload('update_overlay_state')).toMatchObject({
+      state: 'failure',
+      failureRecovery: 'none',
+      cardToken: 333,
+    })
+  })
+
+  it('logs the recording measurements with the no-speech warning', async () => {
+    await switchProvider('cloud_api')
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 334, 1.26)
+    testSeam(recorder).recordedChunks = [new ArrayBuffer(4), new ArrayBuffer(4)]
+
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: EMPTY_ASR_MS, durationSec: 1 })
+    await settleHistoryWrites()
+
+    expect(harness.runtimeEvents).toHaveBeenCalledWith('warn', 'recorder', 'Showing no-speech warning', {
+      reason: 'asr_empty',
+      mode: 'cloud_api',
+      audioSec: 1.3,
+      asrMs: EMPTY_ASR_MS,
+      audioChunks: 2,
+      runId: 334,
+    })
+  })
+
   describe.each(HISTORY_PATHS.filter((path) => path.revocable))('$name canceled with Esc', (path) => {
     it('leaves no record and no audio file when Esc arrives while the audio is being saved', async () => {
       const saveAudio = deferred<void>()
