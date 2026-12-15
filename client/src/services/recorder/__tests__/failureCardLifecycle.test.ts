@@ -2271,7 +2271,6 @@ describe('exclusive system-audio ownership', () => {
   it.each([
     { event: 'ptt-down', name: 'down' },
     { event: 'ptt-up', name: 'up' },
-    { event: 'ptt-toggle', name: 'toggle' },
     { event: 'toggle-hands-free', name: 'hands_free' },
   ])('$event is delivered normally and ignored during subtitle ownership', async ({ event, name }) => {
     const recorder = new RecorderOrchestrator()

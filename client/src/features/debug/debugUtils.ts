@@ -13,7 +13,7 @@ import {
   type LLMMessage,
 } from './types'
 
-const PTT_KINDS = new Set(['down', 'up', 'toggle', 'hands_free'])
+const PTT_KINDS = new Set(['down', 'up', 'hands_free'])
 
 export const USEFUL_LOG_TYPES = new Set(['start', 'ready', 'stop', 'asr', 'final', 'error', 'done'])
 
@@ -103,14 +103,12 @@ export function buildPTTHoldPairs(eventsAsc: PTTTimelineEvent[]): PTTHoldPair[] 
 export function getPTTBadgeTone(kind: PTTEventKind) {
   if (kind === 'down') return 'border-emerald-200 bg-emerald-50 text-emerald-700'
   if (kind === 'up') return 'border-sky-200 bg-sky-50 text-sky-700'
-  if (kind === 'toggle') return 'border-violet-200 bg-violet-50 text-violet-700'
   return 'border-amber-200 bg-amber-50 text-amber-700'
 }
 
 export function getPTTLabel(kind: PTTEventKind) {
   if (kind === 'down') return 'DOWN'
   if (kind === 'up') return 'UP'
-  if (kind === 'toggle') return 'TOGGLE'
   return 'HANDS-FREE'
 }
 

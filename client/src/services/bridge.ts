@@ -512,13 +512,6 @@ export function onPTTUp(cb: (data?: unknown) => void) {
   }
 }
 
-export function onPTTToggle(cb: (data?: unknown) => void) {
-  const unlisten = listen<unknown>('ptt-toggle', (event) => cb(event.payload))
-  return () => {
-    unlisten.then((fn) => fn())
-  }
-}
-
 export function onPTTTimeoutWarning(cb: (data?: unknown) => void) {
   const unlisten = listen<unknown>('ptt-timeout-warning', (event) => cb(event.payload))
   return () => {

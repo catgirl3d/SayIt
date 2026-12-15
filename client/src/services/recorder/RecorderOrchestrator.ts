@@ -372,19 +372,6 @@ export class RecorderOrchestrator {
       })
     }))
 
-    bridge.onPTTToggle(this.dictationEventHandler((payload?: unknown) => {
-      this.logPTTEvent('toggle', payload)
-      if (this.pttSuppressed || this.handsFreeMode) {
-        addRuntimeEvent('info', 'ptt', 'event:toggle ignored', {
-          ...this.getPTTEventContext(payload),
-          ignoreReason: this.pttSuppressed ? 'ptt_suppressed' : 'hands_free_mode',
-        })
-        return
-      }
-      addRuntimeEvent('info', 'ptt', 'event:toggle accepted', this.getPTTEventContext(payload))
-      this.pttToggle(false)
-    }))
-
     bridge.onToggleHandsFree(this.dictationEventHandler((payload?: unknown) => {
       this.logPTTEvent('hands_free', payload)
       if (this.pttSuppressed) {
@@ -395,7 +382,7 @@ export class RecorderOrchestrator {
         return
       }
       addRuntimeEvent('info', 'ptt', 'event:hands_free accepted', this.getPTTEventContext(payload))
-      this.pttToggle(true)
+      this.toggleHandsFree()
     }))
 
     // 9-minute warning from Rust keyboard hook (PTT hold mode)
@@ -1547,13 +1534,12 @@ export class RecorderOrchestrator {
     )
   }
 
-  // ── Toggle / hands-free ──
+  // ── Hands-free ──
 
-  private pttToggle(isHandsFree = false) {
+  private toggleHandsFree() {
     const now = Date.now()
     if (now - this.lastToggleTime < 500) {
       addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {
-        isHandsFree,
         ignoreReason: 'cooldown',
         recorderState: this.state,
       })
@@ -1562,13 +1548,10 @@ export class RecorderOrchestrator {
     this.lastToggleTime = now
 
     if (this.state === 'idle') {
-      if (isHandsFree) {
-        this.handsFreeMode = true
-        this.pttSuppressed = true
-        setTimeout(() => { this.pttSuppressed = false }, 500)
-      }
+      this.handsFreeMode = true
+      this.pttSuppressed = true
+      setTimeout(() => { this.pttSuppressed = false }, 500)
       addRuntimeEvent('info', 'ptt', 'toggle -> startRecording', {
-        isHandsFree,
         recorderState: this.state,
       })
       void this.startRecording()
@@ -1579,19 +1562,15 @@ export class RecorderOrchestrator {
     }
 
     if (this.state === 'recording') {
-      if (isHandsFree || !this.handsFreeMode) {
-        this.handsFreeMode = false
-        addRuntimeEvent('info', 'ptt', 'toggle -> stopRecording', {
-          isHandsFree,
-          recorderState: this.state,
-        })
-        void this.stopRecording()
-      }
+      this.handsFreeMode = false
+      addRuntimeEvent('info', 'ptt', 'toggle -> stopRecording', {
+        recorderState: this.state,
+      })
+      void this.stopRecording()
       return
     }
 
     addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {
-      isHandsFree,
       ignoreReason: 'state_not_toggleable',
       recorderState: this.state,
       handsFreeMode: this.handsFreeMode,
@@ -1620,7 +1599,7 @@ export class RecorderOrchestrator {
     }
   }
 
-  private logPTTEvent(event: 'down' | 'up' | 'toggle' | 'hands_free', payload?: unknown) {
+  private logPTTEvent(event: 'down' | 'up' | 'hands_free', payload?: unknown) {
     addRuntimeEvent('info', 'ptt', `event:${event}`, this.getPTTEventContext(payload))
   }
 
