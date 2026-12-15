@@ -106,7 +106,7 @@ import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { testSeam, type RecorderTestSeam } from './recorderTestSeam'
 import { OverlayService } from '../OverlayService'
-import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from '../types'
+import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, type PTTEventPayload } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
@@ -3623,6 +3623,253 @@ describe('start handshake', () => {
     stopGate.resolve()
     await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
     recorder.cleanup()
+  })
+})
+
+describe('dictation hotkeys', () => {
+  type HotkeyEvent = 'ptt-down' | 'ptt-up' | 'toggle-hands-free'
+
+  async function createHotkeyRecorder() {
+    vi.stubGlobal('document', {
+      activeElement: null,
+      documentElement: { lang: '' },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+    vi.stubGlobal('HTMLElement', class { })
+    const recorder = await createInitializedRecorder()
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'start').mockReturnValue(true)
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    harness.runtimeEvents.mockClear()
+    return { recorder, provider }
+  }
+
+  async function press(event: HotkeyEvent, payload?: PTTEventPayload) {
+    harness.listeners.get(event)?.({ payload })
+    // No timer may move here: the tests below count milliseconds between the presses.
+    await vi.advanceTimersByTimeAsync(0)
+    await flushMicrotasks()
+  }
+
+  function ignoreReasons() {
+    return harness.runtimeEvents.mock.calls
+      .filter(([, source, message]) => source === 'ptt' && /ignored/i.test(String(message)))
+      .map(([, , , detail]) => (detail as { ignoreReason: string }).ignoreReason)
+  }
+
+  it('logs the recorder state with a key event that has no details', async () => {
+    await createHotkeyRecorder()
+    await press('ptt-up')
+    expect(harness.runtimeEvents).toHaveBeenCalledWith('info', 'ptt', 'event:up', {
+      source: 'unknown',
+      modifiers: {},
+      recorderState: 'idle',
+      handsFreeMode: false,
+      pttSuppressed: false,
+    })
+  })
+
+  it.each([
+    { event: 'ptt-down' },
+    { event: 'toggle-hands-free' },
+  ] as const)('starts nothing on $event while the keys are suppressed', async ({ event }) => {
+    const { recorder } = await createHotkeyRecorder()
+    recorder.setPttSuppressed(true)
+    await press(event)
+    expect(recorder.getState()).toBe('idle')
+    expect(ignoreReasons()).toEqual(['ptt_suppressed'])
+
+    recorder.setPttSuppressed(false)
+    await press(event)
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('keeps recording when the hold key is released while the keys are suppressed', async () => {
+    const { recorder } = await createHotkeyRecorder()
+    await press('ptt-down')
+    recorder.setPttSuppressed(true)
+    await press('ptt-up')
+    expect(recorder.getState()).toBe('recording')
+
+    recorder.setPttSuppressed(false)
+    await press('ptt-up')
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('ignores the hold key during a hands-free recording and obeys it after a cancel', async () => {
+    const { recorder } = await createHotkeyRecorder()
+    await press('toggle-hands-free')
+    await vi.advanceTimersByTimeAsync(500)
+    await press('ptt-down')
+    await press('ptt-up')
+    expect(recorder.getState()).toBe('recording')
+    expect(ignoreReasons()).toEqual(['hands_free_mode', 'hands_free_mode'])
+
+    await cancelRealRecording(recorder, testSeam(recorder).activeRunId)
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'info', 'recorder', 'Reset to idle', expect.objectContaining({ handsFreeMode: true }),
+    )
+    await press('ptt-down')
+    expect(recorder.getState()).toBe('recording')
+    await press('ptt-up')
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('ignores the keys that have nothing to do in the current state', async () => {
+    const { recorder } = await createHotkeyRecorder()
+    await press('ptt-up')
+    expect(ignoreReasons()).toEqual(['state_not_recording'])
+
+    await enterProcessing(recorder, 950)
+    harness.runtimeEvents.mockClear()
+    await press('ptt-down')
+    await press('toggle-hands-free')
+    expect(ignoreReasons()).toEqual(['state_not_idle', 'state_not_toggleable'])
+    expect(recorder.getState()).toBe('processing')
+  })
+
+  it('stops a hands-free recording with the next press and ignores presses within 500 ms', async () => {
+    const { recorder } = await createHotkeyRecorder()
+    await press('toggle-hands-free')
+    await vi.advanceTimersByTimeAsync(499)
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('recording')
+    await vi.advanceTimersByTimeAsync(1)
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('idle')
+
+    await vi.advanceTimersByTimeAsync(499)
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('idle')
+    expect(ignoreReasons()).toEqual(['ptt_suppressed', 'cooldown'])
+    await vi.advanceTimersByTimeAsync(1)
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('stops a recording of the hold key with a hands-free press', async () => {
+    const { recorder } = await createHotkeyRecorder()
+    await press('ptt-down')
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('ignores the hold key for 500 ms after a refused hands-free start', async () => {
+    const { recorder, provider } = await createHotkeyRecorder()
+    vi.mocked(provider.isReady).mockReturnValueOnce(false)
+    await press('toggle-hands-free')
+    await vi.advanceTimersByTimeAsync(499)
+    await press('ptt-down')
+    expect(recorder.getState()).toBe('idle')
+    expect(ignoreReasons()).toEqual(['ptt_suppressed'])
+
+    await vi.advanceTimersByTimeAsync(1)
+    await press('ptt-down')
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('goes on hands-free when the hands-free key is pressed while the hold key is starting', async () => {
+    const { recorder, provider } = await createHotkeyRecorder()
+    const connected = deferred()
+    vi.mocked(provider.connect).mockReturnValueOnce(connected.promise)
+    await press('ptt-down')
+    await press('toggle-hands-free')
+    await press('ptt-up')
+    connected.resolve()
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(recorder.getState()).toBe('recording')
+    await press('toggle-hands-free')
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  describe('recording limit', () => {
+    const WARNING_AT_MS = (MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000
+
+    function limitLogs() {
+      return harness.runtimeEvents.mock.calls
+        .map(([, , message]) => String(message))
+        .filter((message) => /five.minute/i.test(message))
+    }
+
+    it('leaves the limit of the hold key to the keyboard hook', async () => {
+      const { recorder } = await createHotkeyRecorder()
+      const warning = vi.spyOn(testSeam(recorder).overlayService, 'showTimeoutWarning')
+      harness.listeners.get('ptt-timeout-warning')?.({ payload: undefined })
+      expect(warning).not.toHaveBeenCalled()
+
+      await press('ptt-down')
+      await vi.advanceTimersByTimeAsync(MAX_RECORDING_SEC * 1000)
+      expect(recorder.getState()).toBe('recording')
+      expect(warning).not.toHaveBeenCalled()
+
+      harness.listeners.get('ptt-timeout-warning')?.({ payload: undefined })
+      expect(warning).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      { name: 'before its warning', canceledAt: WARNING_AT_MS - 1_000 },
+      { name: 'after its warning', canceledAt: WARNING_AT_MS + 1_000 },
+    ])('gives a new hands-free recording the full limit after one canceled $name', async ({ canceledAt }) => {
+      const { recorder } = await createHotkeyRecorder()
+      await press('toggle-hands-free')
+      await vi.advanceTimersByTimeAsync(canceledAt)
+      await cancelRealRecording(recorder, testSeam(recorder).activeRunId)
+      harness.runtimeEvents.mockClear()
+
+      await press('toggle-hands-free')
+      await vi.advanceTimersByTimeAsync(WARNING_AT_MS - 1)
+      expect(limitLogs()).toEqual([])
+      expect(recorder.getState()).toBe('recording')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(limitLogs()).toHaveLength(1)
+    })
+
+    it.each([
+      { name: 'the warning after a stop', at: WARNING_AT_MS, end: 'stop', logs: 0 },
+      { name: 'the warning after a cancel', at: WARNING_AT_MS, end: 'cancel', logs: 0 },
+      { name: 'the second stop after a stop', at: MAX_RECORDING_SEC * 1000, end: 'stop', logs: 1 },
+      { name: 'the stop after a cancel', at: MAX_RECORDING_SEC * 1000, end: 'cancel', logs: 1 },
+    ] as const)('skips $name while the capture is still stopping', async ({ at, end, logs }) => {
+      const { recorder } = await createHotkeyRecorder()
+      const captureStopped = deferred()
+      await press('toggle-hands-free')
+      await vi.advanceTimersByTimeAsync(at - 10)
+      harness.stopCapture.mockReturnValueOnce(captureStopped.promise)
+      if (end === 'stop') await press('toggle-hands-free')
+      else void cancelRealRecording(recorder, testSeam(recorder).activeRunId)
+
+      await vi.advanceTimersByTimeAsync(10)
+      expect(limitLogs()).toHaveLength(logs)
+
+      captureStopped.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  })
+
+  it.each([
+    { name: 'Alt', payload: { altKey: true }, releasedMsAgo: 150, waits: true },
+    { name: 'Ctrl', payload: { ctrlKey: true }, releasedMsAgo: 150, waits: true },
+    { name: 'Shift', payload: { shiftKey: true }, releasedMsAgo: 150, waits: true },
+    { name: 'F4', payload: { pttSetting: 'F4' }, releasedMsAgo: 150, waits: false },
+    { name: 'Alt', payload: { altKey: true }, releasedMsAgo: 200, waits: false },
+  ])('inserts text $releasedMsAgo ms after the release of $name, waits: $waits', async (
+    { payload, releasedMsAgo, waits },
+  ) => {
+    const { recorder } = await createHotkeyRecorder()
+    await enterProcessing(recorder, 952)
+    await press('ptt-up', payload)
+    await vi.advanceTimersByTimeAsync(releasedMsAgo)
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await settleHistoryWrites()
+    const pasted = () => harness.invoke.mock.calls.filter(([command]) => command === 'paste_text').length
+    expect(pasted()).toBe(waits ? 0 : 1)
+
+    await vi.advanceTimersByTimeAsync(50)
+    await settleHistoryWrites()
+    expect(pasted()).toBe(1)
   })
 })
 
