@@ -8,8 +8,6 @@ import {
   getPromptPresets,
   getSetting,
   setActivePresetId,
-  type HistoryFailReasonCode,
-  type PromptPreset,
 } from '../store'
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
@@ -27,7 +25,7 @@ import {
 import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
-import type { PromptResolution, UserStats } from '../personalization/types'
+import type { PromptResolution } from '../personalization/types'
 import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
 import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from './types'
 import {
@@ -35,7 +33,7 @@ import {
   isModifierPTTSetting as _isModifierPTTSetting,
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
-  emptyResultAsrProvider,
+  providerFailReasonCode,
   type MicLevel,
 } from './helpers'
 import {
@@ -50,7 +48,12 @@ import {
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
 import { RunHistoryWriter } from './runHistoryWriter'
-import { buildRunHistoryMetadata, type RunHistoryMetadata } from './runHistoryMetadata'
+import {
+  MIN_FAILED_RUN_AUDIO_SEC,
+  writeFailedRun,
+  writeNoSpeechRun,
+  writeTimedOutRun,
+} from './emptyRunHistory'
 import { ResultDelivery } from './resultDelivery'
 import {
   LATE_FINAL_GRACE_MS,
@@ -85,70 +88,9 @@ const VALID_TRANSITIONS: StateTransition[] = [
 const MODIFIER_PTT_RELEASE_GUARD_MS = 200
 const MIC_MUTED_AUTO_CANCEL_MS = 3000
 
-function classifyHistoryProviderFailure(message: string): HistoryFailReasonCode {
-  const code = describeProviderError(message).code
-  switch (code) {
-    case 'provider_timeout':
-    case 'provider_unreachable':
-    case 'provider_bad_key':
-    case 'provider_insufficient_balance':
-    case 'provider_invalid_audio':
-    case 'provider_bad_request':
-    case 'provider_forbidden':
-    case 'provider_rate_limit':
-    case 'provider_no_model':
-    case 'server_quota_exceeded':
-    case 'server_busy':
-    case 'server_asr_unavailable':
-    case 'server_timeout':
-    case 'server_recognition_failed':
-    case 'local_asr_failed':
-      return code
-    default:
-      return 'provider_failed'
-  }
-}
-
 interface ResetToIdleOptions {
   keepOverlay?: boolean
   preserveLateFinalContext?: boolean
-}
-
-/** Test-only typed seam over the recorder internals that the recorder unit
- *  tests seed and inspect. Every delegation in testSeam() is a real member
- *  access, so renaming a private field or method breaks the build inside the
- *  seam instead of letting the tests drift silently. Never use it in
- *  production code. */
-export interface RecorderOrchestratorTestSeam {
-  state: RecorderState
-  activeRunId: number
-  activeRunAiConfig: { aiEnabled: boolean; aiMinDurationSec: number; providerAiExpected?: boolean } | null
-  audioSentSamples: number
-  wallTimeAtStopSec: number
-  recordedChunks: ArrayBuffer[]
-  finalHandledInCurrentRun: boolean
-  processingTimeoutId: ReturnType<typeof setTimeout> | null
-  cachedProbeResult: ProbeResult | null
-  currentActiveAppContext: ActiveAppContext | null
-  currentPromptResolution: PromptResolution | null
-  cachedPresets: PromptPreset[]
-  cachedUserStats: UserStats
-  finalizingLateRunId: number
-  timedOutProcessingContext: TimedOutProcessingContext | null
-  osMicMuted: boolean
-  recordStartPerf: number
-  startRecordingLock: boolean
-  readonly activeFallbackToken: number
-  readonly cachedAiEnabled: boolean
-  readonly cachedMicId: string
-  readonly subtitleModeActive: boolean
-  readonly overlayService: OverlayService
-  freezeRunAiConfig(): void
-  buildProviderCallbacks(): TranscriptionCallbacks
-  startRecording(): Promise<void>
-  stopRecording(): Promise<void>
-  cancelRecording(token: number, options?: { showCanceled?: boolean; reason?: 'user' | 'mic_muted_timeout' }): Promise<void>
-  scheduleMicMutedAutoCancel(runId: number): void
 }
 
 export class RecorderOrchestrator {
@@ -219,65 +161,6 @@ export class RecorderOrchestrator {
 
   getState() {
     return this.state
-  }
-
-  /** Test-only seam used by the recorder unit tests; see RecorderOrchestratorTestSeam. */
-  testSeam(): RecorderOrchestratorTestSeam {
-    return RecorderOrchestrator.buildTestSeam(this)
-  }
-
-  /** Kept separate so the object-literal accessors close over the instance
-   *  parameter instead of an aliased `this`. */
-  private static buildTestSeam(recorder: RecorderOrchestrator): RecorderOrchestratorTestSeam {
-    return {
-      get state() { return recorder.state },
-      set state(value) { recorder.state = value },
-      get activeRunId() { return recorder.activeRunId },
-      set activeRunId(value) { recorder.activeRunId = value },
-      get activeRunAiConfig() { return recorder.run.aiConfig },
-      set activeRunAiConfig(value) { recorder.run.aiConfig = value },
-      get audioSentSamples() { return recorder.recording.sentSamples },
-      set audioSentSamples(value) { recorder.recording.sentSamples = value },
-      get wallTimeAtStopSec() { return recorder.recording.wallTimeAtStopSec },
-      set wallTimeAtStopSec(value) { recorder.recording.wallTimeAtStopSec = value },
-      get recordedChunks() { return recorder.recording.chunks },
-      set recordedChunks(value) { recorder.recording.chunks = value },
-      get finalHandledInCurrentRun() { return recorder.run.completion === 'settled' },
-      set finalHandledInCurrentRun(value) { recorder.run.completion = value ? 'settled' : 'open' },
-      get processingTimeoutId() { return recorder.processingTimeout.timerId },
-      set processingTimeoutId(value) { recorder.processingTimeout.timerId = value },
-      get cachedProbeResult() { return recorder.run.probeResult },
-      set cachedProbeResult(value) { recorder.run.probeResult = value },
-      get currentActiveAppContext() { return recorder.run.appContext },
-      set currentActiveAppContext(value) { recorder.run.appContext = value },
-      get currentPromptResolution() { return recorder.run.promptResolution },
-      set currentPromptResolution(value) { recorder.run.promptResolution = value },
-      get cachedPresets() { return recorder.settings.current.presets },
-      set cachedPresets(value) { recorder.settings.setPromptPresets(value) },
-      get cachedUserStats() { return recorder.settings.current.userStats },
-      set cachedUserStats(value) { recorder.settings.setUserStats(value) },
-      get finalizingLateRunId() { return recorder.processingTimeout.finalizingLateRunId },
-      set finalizingLateRunId(value) { recorder.processingTimeout.finalizingLateRunId = value },
-      get timedOutProcessingContext() { return recorder.processingTimeout.timedOutContext },
-      set timedOutProcessingContext(value) { recorder.processingTimeout.timedOutContext = value },
-      get osMicMuted() { return recorder.volume.systemMuteConfirmed },
-      set osMicMuted(value) { recorder.volume = { ...recorder.volume, systemMuteConfirmed: value } },
-      get recordStartPerf() { return recorder.run.startPerf },
-      set recordStartPerf(value) { recorder.run.startPerf = value },
-      get startRecordingLock() { return recorder.startHandshake.isStarting() },
-      set startRecordingLock(value) { if (value) recorder.startHandshake.begin(); else recorder.startHandshake.reset() },
-      get activeFallbackToken() { return recorder.overlayService.cardToken },
-      get cachedAiEnabled() { return recorder.settings.current.aiEnabled },
-      get cachedMicId() { return recorder.settings.current.micId },
-      get subtitleModeActive() { return recorder.subtitleModeActive },
-      get overlayService() { return recorder.overlayService },
-      freezeRunAiConfig: () => { recorder.freezeRunAiConfig() },
-      buildProviderCallbacks: () => recorder.buildProviderCallbacks(),
-      startRecording: () => recorder.startRecording(),
-      stopRecording: () => recorder.stopRecording(),
-      cancelRecording: (token, options) => recorder.cancelRecording(token, options),
-      scheduleMicMutedAutoCancel: (runId) => recorder.scheduleMicMutedAutoCancel(runId),
-    }
   }
 
   setFileTranscriptionAdmissionReady(ready: boolean) {
@@ -786,88 +669,6 @@ export class RecorderOrchestrator {
     }
   }
 
-  private async persistFailureHistory(options: {
-    runId: number
-    audioDurationSec: number
-    wallTimeSec: number
-    audioChunks: ArrayBuffer[]
-    historyMeta: RunHistoryMetadata
-    failReason: string
-    failReasonCode?: HistoryFailReasonCode
-  }): Promise<boolean> {
-    if (options.audioDurationSec < 0.5 || options.audioChunks.length === 0) return false
-
-    const outcome = await this.history.write({
-      runId: options.runId,
-      mode: 'safetyNet',
-      audioChunks: options.audioChunks,
-      audioSaveFailureLog: 'Failed to save audio for recognition failure',
-      writeFailureLog: 'Failed to write recognition failure to history',
-      buildRecord: () => ({
-        asrText: '',
-        llmText: '',
-        asrMs: 0,
-        llmMs: 0,
-        durationSec: options.wallTimeSec,
-        audioDurationSec: options.audioDurationSec,
-        charCount: 0,
-        isEmpty: true,
-        failReason: options.failReason,
-        failReasonCode: options.failReasonCode,
-        ...options.historyMeta,
-      }),
-    })
-    return outcome.status === 'written' && Boolean(outcome.audioFilePath)
-  }
-
-  /**
-   * Saves the recording of a run whose processing timed out to History, flagged as an empty
-   * result, so the user can re-recognize it from there. It works only from the context snapshot,
-   * so it stays valid after the run is finished and a newer run has started. Returns whether a
-   * record with its audio file was written.
-   */
-  private async persistTimedOutRunHistory(
-    ctx: TimedOutProcessingContext,
-    trigger: 'grace_expired' | 'new_recording',
-  ): Promise<boolean> {
-    // Built before the write, so metadata that cannot be built leaves no audio file behind. A
-    // failure here is logged like any failed write, so the promise never rejects and the
-    // callers still finish the run.
-    let historyMeta: RunHistoryMetadata
-    try {
-      historyMeta = buildRunHistoryMetadata(ctx.promptResolution, ctx.appContext, ctx.workMode)
-    } catch (error) {
-      addRuntimeEvent('warn', 'recorder', 'Failed to write timeout recovery history entry', { error: String(error) })
-      return false
-    }
-    const outcome = await this.history.write({
-      runId: ctx.runId,
-      mode: 'safetyNet',
-      audioChunks: ctx.audioChunks,
-      audioSaveFailureLog: 'Failed to save audio for timeout recovery',
-      writeFailureLog: 'Failed to write timeout recovery history entry',
-      buildRecord: () => ({
-        asrText: '',
-        llmText: '',
-        asrMs: 0,
-        llmMs: 0,
-        durationSec: ctx.wallTimeSec,
-        audioDurationSec: ctx.audioDurationSec > 0 ? ctx.audioDurationSec : undefined,
-        charCount: 0,
-        isEmpty: true,
-        failReason: t('recorder.processingTimeoutTitle'),
-        failReasonCode: 'processing_timeout',
-        ...historyMeta,
-      }),
-    })
-    if (outcome.status !== 'written') return false
-    addRuntimeEvent('info', 'recorder', 'Timed-out recording saved to history for retry', {
-      audioSec: ctx.audioDurationSec,
-      trigger,
-    })
-    return Boolean(outcome.audioFilePath)
-  }
-
   private async cancelRecording(
     token: number,
     options: { showCanceled?: boolean; reason?: 'user' | 'mic_muted_timeout' } = {},
@@ -1005,49 +806,17 @@ export class RecorderOrchestrator {
     // An empty ASR result is terminal for this run and suppresses protocol failure handling.
     this.processingTimeout.clearTimer()
 
-    const {
-      audioDurationSec: audioDur,
-      wallTimeSec: wallSec,
-      audioChunks,
-      historyMeta,
-    } = this.snapshotRunForHistory()
-    const asrProvider = emptyResultAsrProvider(result)
+    const snapshot = this.snapshotRun()
     void (async () => {
-      await this.history.write({
-        runId,
-        mode: 'revocable',
-        audioChunks,
-        audioSaveFailureLog: 'Failed to save audio for empty result',
-        writeFailureLog: 'Failed to write empty result to history',
-        buildRecord: () => ({
-          asrText: '',
-          llmText: '',
-          asrMs: result.asrMs || 0,
-          llmMs: 0,
-          durationSec: wallSec,
-          audioDurationSec: audioDur > 0 ? audioDur : undefined,
-          asrDurationSec: result.durationSec > 0 ? result.durationSec : undefined,
-          charCount: 0,
-          isEmpty: true,
-          // The call itself succeeded; it just produced no text. This reason must stay
-          // distinguishable from the error reasons of the failure path: the former most
-          // likely means the user really did not speak, the latter means the call failed.
-          failReason: t('recorder.noTranscript'),
-          failReasonCode: 'no_transcript',
-          aiSource: result.aiSource,
-          aiStatus: result.aiStatus,
-          ...(asrProvider !== undefined && { asrProvider }),
-          ...historyMeta,
-        }),
-      })
+      await writeNoSpeechRun(this.history, snapshot, result)
 
       if (!this.isRunCurrent(runId)) return
       this.overlayService.showNoSpeech({
         reason: 'asr_empty',
-        mode: this.provider.mode,
-        audioSec: Number(audioDur.toFixed(1)),
+        mode: snapshot.workMode,
+        audioSec: Number(snapshot.audioDurationSec.toFixed(1)),
         asrMs: result.asrMs || 0,
-        audioChunks: audioChunks.length,
+        audioChunks: snapshot.audioChunks.length,
         runId,
         ...(this.run.asrWarning && { asrWarning: this.run.asrWarning }),
       }, this.run.asrWarning === DEEPGRAM_KEYTERM_LIMIT
@@ -1159,7 +928,7 @@ export class RecorderOrchestrator {
     )
     this.provider.cancel()
     if (this.provider.mode === 'server') this.ensureConnection()
-    void this.persistTimedOutRunHistory(timedOutCtx, 'grace_expired').then((hasSavedAudio) => {
+    void writeTimedOutRun(this.history, timedOutCtx, 'grace_expired').then((hasSavedAudio) => {
       this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', timedOutCtx.runId)
       this.finishRun(timedOutCtx.runId)
     })
@@ -1176,8 +945,8 @@ export class RecorderOrchestrator {
       return
     }
     this.run.completion = 'settled'
-    const { audioDurationSec, wallTimeSec, audioChunks, historyMeta } = this.snapshotRunForHistory()
-    const showFailure = audioDurationSec >= 0.5
+    const snapshot = this.snapshotRun()
+    const showFailure = snapshot.audioDurationSec >= MIN_FAILED_RUN_AUDIO_SEC
     if (showFailure) {
       this.run.processingCancelable = false
       this.overlayService.showFailureCard(
@@ -1189,12 +958,7 @@ export class RecorderOrchestrator {
     this.finishRun(runId)
     this.resetToIdle({ keepOverlay: showFailure })
     if (showFailure) {
-      void this.persistFailureHistory({
-        runId,
-        audioDurationSec,
-        wallTimeSec,
-        audioChunks,
-        historyMeta,
+      void writeFailedRun(this.history, snapshot, {
         failReason: t('recorder.protocolIncompleteDetail'),
       }).then((hasSavedAudio) => {
         this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
@@ -1228,13 +992,8 @@ export class RecorderOrchestrator {
     }
 
     // Snapshot this run before capture cleanup and archival proceed independently.
-    const {
-      audioDurationSec: audioDur,
-      wallTimeSec: wallSec,
-      audioChunks,
-      historyMeta,
-    } = this.snapshotRunForHistory()
-    const showFailure = audioDur >= 0.5
+    const snapshot = this.snapshotRun()
+    const showFailure = snapshot.audioDurationSec >= MIN_FAILED_RUN_AUDIO_SEC
     if (showFailure) {
       this.overlayService.showFailureCard(
         runId,
@@ -1260,14 +1019,9 @@ export class RecorderOrchestrator {
       resetAfterCapture()
     }
 
-    void this.persistFailureHistory({
-      runId,
-      audioDurationSec: audioDur,
-      wallTimeSec: wallSec,
-      audioChunks,
-      historyMeta,
+    void writeFailedRun(this.history, snapshot, {
       failReason: friendlyFailure.detail,
-      failReasonCode: classifyHistoryProviderFailure(msg),
+      failReasonCode: providerFailReasonCode(friendlyFailure.code),
     }).then((hasSavedAudio) => {
       if (showFailure) this.overlayService.updateFailureRecovery(hasSavedAudio ? 'history' : 'none', runId)
     })
@@ -1521,7 +1275,7 @@ export class RecorderOrchestrator {
     // run reset below cannot affect it.
     const timedOutContext = this.processingTimeout.takeTimedOutRun()
     if (timedOutContext) {
-      void this.persistTimedOutRunHistory(timedOutContext, 'new_recording')
+      void writeTimedOutRun(this.history, timedOutContext, 'new_recording')
       provider.cancel()
       this.finishRun(timedOutContext.runId)
     }
@@ -2033,7 +1787,8 @@ export class RecorderOrchestrator {
     return _summarizeAppContext(context)
   }
 
-  /** The stopped run as its result will need it, now or after a timeout. */
+  /** The stopped run as its result will need it, now or after a timeout. Read synchronously, so a
+   *  later await cannot mix in another run. */
   private snapshotRun(): RunSnapshot {
     const { promptResolution, appContext, probeResult } = this.run
     return {
@@ -2043,16 +1798,6 @@ export class RecorderOrchestrator {
       promptResolution: promptResolution ? { ...promptResolution } : null,
       appContext: appContext ? { ...appContext } : null,
       probeResult: probeResult ? { ...probeResult } : null,
-    }
-  }
-
-  /** Recording measurements and History metadata of the current run, read synchronously so a
-   *  later await cannot mix in another run. */
-  private snapshotRunForHistory() {
-    const { promptResolution, appContext } = this.run
-    return {
-      ...this.recording.snapshot(),
-      historyMeta: buildRunHistoryMetadata(promptResolution, appContext, this.provider.mode),
     }
   }
 

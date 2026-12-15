@@ -10,6 +10,7 @@ import {
   resolveAiCleanupFailure,
   emptyResultAsrProvider,
   finalFailReason,
+  providerFailReasonCode,
   MIC_NO_SIGNAL_PEAK_THRESHOLD,
   MIC_LOW_RMS_THRESHOLD,
   OS_MIC_MUTE_CONFIRM_SAMPLES,
@@ -19,6 +20,7 @@ import {
   formatCustomAsrHistoryProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
+import type { FriendlyErrorCode } from '@/lib/errorMessages'
 import { t } from '@/i18n'
 
 afterEach(() => {
@@ -260,5 +262,35 @@ describe('finalFailReason', () => {
       failReason: failReasonKey ? t(failReasonKey) : undefined,
       failReasonCode,
     })
+  })
+})
+
+describe('providerFailReasonCode', () => {
+  it.each<FriendlyErrorCode>([
+    'provider_timeout',
+    'provider_unreachable',
+    'provider_bad_key',
+    'provider_insufficient_balance',
+    'provider_invalid_audio',
+    'provider_bad_request',
+    'provider_forbidden',
+    'provider_rate_limit',
+    'provider_no_model',
+    'server_quota_exceeded',
+    'server_busy',
+    'server_asr_unavailable',
+    'server_timeout',
+    'server_recognition_failed',
+    'local_asr_failed',
+  ])('keeps %s as its own History reason', (code) => {
+    expect(providerFailReasonCode(code)).toBe(code)
+  })
+
+  it.each<FriendlyErrorCode>([
+    'truncated_completion',
+    'server_internal',
+    'connect_failed',
+  ])('maps %s to the generic provider_failed reason', (code) => {
+    expect(providerFailReasonCode(code)).toBe('provider_failed')
   })
 })

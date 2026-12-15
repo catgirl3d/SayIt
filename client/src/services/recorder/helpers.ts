@@ -10,6 +10,7 @@ import {
   formatCustomAsrHistoryProvider,
   resolveQwenOmniModel,
 } from '@/lib/asrModels'
+import type { FriendlyErrorCode } from '@/lib/errorMessages'
 import type { ASRResult, AiFailureReason, FinalResult } from '../transcription/types'
 import type { HistoryFailReasonCode } from '../store'
 
@@ -204,4 +205,29 @@ export function finalFailReason(hasText: boolean, asrText: string): {
   return asrText?.trim()
     ? { failReason: t('recorder.emptyAfterProcessing'), failReasonCode: 'empty_after_processing' }
     : { failReason: t('recorder.noTranscript'), failReasonCode: 'no_transcript' }
+}
+
+/** The History fail reason of a provider error. A code that History has no reason for becomes the
+ *  generic one. */
+export function providerFailReasonCode(code: FriendlyErrorCode): HistoryFailReasonCode {
+  switch (code) {
+    case 'provider_timeout':
+    case 'provider_unreachable':
+    case 'provider_bad_key':
+    case 'provider_insufficient_balance':
+    case 'provider_invalid_audio':
+    case 'provider_bad_request':
+    case 'provider_forbidden':
+    case 'provider_rate_limit':
+    case 'provider_no_model':
+    case 'server_quota_exceeded':
+    case 'server_busy':
+    case 'server_asr_unavailable':
+    case 'server_timeout':
+    case 'server_recognition_failed':
+    case 'local_asr_failed':
+      return code
+    default:
+      return 'provider_failed'
+  }
 }
