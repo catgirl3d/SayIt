@@ -57,6 +57,8 @@ import {
 } from './emptyRunHistory'
 import { ResultDelivery } from './resultDelivery'
 import { ProviderConnection } from './providerConnection'
+import { RecorderAdmission } from './recorderAdmission'
+import { SystemOutputMute } from './systemOutputMute'
 import {
   LATE_FINAL_GRACE_MS,
   ProcessingTimeout,
@@ -98,12 +100,6 @@ export class RecorderOrchestrator {
   private state: RecorderState = 'idle'
   private onStateChange: ((s: RecorderState) => void) | null = null
   private initialized = false
-  /** Blocks dictation bridge events and reconnects during subtitles; startRecording, reconnectProvider,
-   *  acquireSystemAudio, and toast/preset suppression retain their own checks. */
-  private subtitleModeActive = false
-  private activeSubtitleMode: WorkMode | null = null
-  private fileTranscriptionReservation: { blockedMode: WorkMode } | null = null
-  private fileTranscriptionAdmissionReady = false
   private runSequence = 0
   private activeRunId = 0
   private run: RunContext = createRunContext()
@@ -125,10 +121,7 @@ export class RecorderOrchestrator {
   /** Last successfully opened input route in this app process. Kept in memory on purpose. */
   private lastMicSourceIdentity: string | null = null
   readonly settings = new RecorderSettings()
-  /** 标记本次录音是否已施加系统静音，用于配对恢复。 */
-  private systemMuteApplied = false
-  /** 延迟静音定时器（等提示音播完再静音）。 */
-  private systemMuteTimerId: ReturnType<typeof setTimeout> | null = null
+  private readonly outputMute = new SystemOutputMute()
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
@@ -147,10 +140,16 @@ export class RecorderOrchestrator {
     },
   )
   private get provider(): TranscriptionProvider { return getProvider() }
+  readonly admission = new RecorderAdmission({
+    currentMode: () => this.provider.mode,
+    runMode: () => this.run.mode,
+    isDictationBusy: () => this.state !== 'idle' || this.startHandshake.isStarting()
+      || this.processingTimeout.isBusy() || this.activeRunId !== 0,
+  })
   private readonly connection = new ProviderConnection({
     currentProvider: getProvider,
     buildCallbacks: () => this.buildProviderCallbacks(),
-    isProviderLent: () => this.subtitleModeActive,
+    isProviderLent: () => this.admission.subtitlesActive,
   })
   /** 5-minute auto-stop timer for hands-free mode */
   private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
@@ -167,34 +166,6 @@ export class RecorderOrchestrator {
 
   getState() {
     return this.state
-  }
-
-  setFileTranscriptionAdmissionReady(ready: boolean) {
-    this.fileTranscriptionAdmissionReady = ready
-  }
-
-  reserveFileTranscription() {
-    if (this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
-    const mode = this.provider.mode
-    const localDictationActive = this.run.mode === 'local'
-      || (this.run.mode === null && mode === 'local' && (
-        this.state !== 'idle'
-        || this.startHandshake.isStarting()
-        || this.activeRunId !== 0
-        || this.processingTimeout.isBusy()
-      ))
-    if (localDictationActive || this.activeSubtitleMode === 'local') throw new Error(t('filesBusy'))
-    this.fileTranscriptionReservation = { blockedMode: mode }
-  }
-
-  releaseFileTranscription() {
-    this.fileTranscriptionReservation = null
-  }
-
-  assertLocalSystemAudioAdmission() {
-    if (!this.fileTranscriptionAdmissionReady) throw new Error(t('filesUnavailable'))
-    if (this.subtitleModeActive && this.provider.mode === 'local') this.activeSubtitleMode = 'local'
-    if (this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
   }
 
   private isRunCurrent(runId: number) {
@@ -222,45 +193,6 @@ export class RecorderOrchestrator {
     if (this.state === 'processing') this.resetToIdle(options)
   }
 
-  /** If "mute system audio while recording" is enabled, mute system output after the ready tone
-   *  finishes. The delay is slightly longer than the tone (~150 ms) so the tone itself is not muted. */
-  private scheduleSystemMuteIfEnabled() {
-    if (!this.settings.current.muteSystemAudio) return
-    this.clearSystemMuteTimer()
-    this.systemMuteTimerId = setTimeout(() => {
-      this.systemMuteTimerId = null
-      // 若此时已不在录音（短按等），不再静音，避免残留
-      if (this.state !== 'recording') return
-      this.applySystemMute()
-    }, 250)
-  }
-
-  private applySystemMute() {
-    if (this.systemMuteApplied) return
-    this.systemMuteApplied = true
-    void bridge.muteSystemOutput().catch((e) => {
-      this.systemMuteApplied = false
-      addRuntimeEvent('warn', 'recorder', 'Failed to mute system audio', { error: String(e) })
-    })
-  }
-
-  private clearSystemMuteTimer() {
-    if (this.systemMuteTimerId) {
-      clearTimeout(this.systemMuteTimerId)
-      this.systemMuteTimerId = null
-    }
-  }
-
-  /** 恢复系统输出到静音前的状态，并清除挂起的静音定时器。 */
-  private restoreSystemMuteIfNeeded() {
-    this.clearSystemMuteTimer()
-    if (!this.systemMuteApplied) return
-    this.systemMuteApplied = false
-    void bridge.restoreSystemOutput().catch((e) => {
-      addRuntimeEvent('warn', 'recorder', 'Failed to restore system audio', { error: String(e) })
-    })
-  }
-
   /** 通过快捷键切换当前润色模式，并在空闲时用悬浮窗提示。 */
   private async handlePresetSwitch(presetId: string) {
     try {
@@ -279,7 +211,7 @@ export class RecorderOrchestrator {
       // (none of these waits on IPC).
       this.settings.setActivePresetId(presetId)
       setActivePresetKnown(presetId, target.name)
-      if (this.state === 'idle' && !this.subtitleModeActive) {
+      if (this.state === 'idle' && !this.admission.subtitlesActive) {
         this.overlayService.showPresetSwitched(target.name)
       }
       addRuntimeEvent('info', 'recorder', 'Cleanup preset switched by shortcut', { presetId, name: target.name })
@@ -298,7 +230,7 @@ export class RecorderOrchestrator {
   /** Dictation bridge events are ignored while the subtitle session owns the provider and overlay. */
   private dictationEventHandler<T>(handler: (payload: T) => void): (payload: T) => void {
     return (payload) => {
-      if (this.subtitleModeActive) return
+      if (this.admission.subtitlesActive) return
       handler(payload)
     }
   }
@@ -316,26 +248,15 @@ export class RecorderOrchestrator {
   }
 
   async acquireSystemAudio(): Promise<void> {
-    const mode = this.provider.mode
-    if (this.subtitleModeActive || this.state !== 'idle' || this.startHandshake.isStarting()
-      || this.processingTimeout.isBusy() || this.activeRunId !== 0) {
-      throw new Error(t('systemAudio.busy'))
-    }
-    if (mode === 'local' && !this.fileTranscriptionAdmissionReady) throw new Error(t('filesUnavailable'))
-    if (mode === 'local' && this.fileTranscriptionReservation) throw new Error(t('filesBusy'))
-    // Reserve shared provider/overlay ownership before any IPC can let a hotkey through.
-    this.subtitleModeActive = true
-    this.activeSubtitleMode = mode
-    this.overlayService.stopListeningTicker()
-    this.overlayService.resetStreamingText()
-    this.overlayService.resetWarnings()
+    // Claim the provider and the overlay before any IPC can let a hotkey through.
+    this.admission.claimForSubtitles()
     await this.overlayService.hide()
     await this.connection.settled()
     this.provider.disconnect()
   }
 
   async releaseSystemAudio(): Promise<void> {
-    if (!this.subtitleModeActive) return
+    if (!this.admission.subtitlesActive) return
     let reconnectFailed = false
     try {
       await this.refreshRuntimeSettings()
@@ -345,8 +266,7 @@ export class RecorderOrchestrator {
       reconnectFailed = true
     } finally {
       // Keep ownership through refresh and reconnect; neither can affect a newer subtitle session.
-      this.subtitleModeActive = false
-      this.activeSubtitleMode = null
+      this.admission.releaseFromSubtitles()
     }
     if (reconnectFailed) this.connection.ensure()
   }
@@ -494,12 +414,13 @@ export class RecorderOrchestrator {
     this.overlayService.dispose()
     stopInsertionTargetTracking()
     void stopCapture().catch(() => { })
+    this.outputMute.restore()
     this.connection.cancelRetry()
     this.provider.disconnect()
   }
 
   showAiEnabledToast(enabled: boolean) {
-    if (this.state === 'idle' && !this.subtitleModeActive) this.overlayService.showAiCleanupToggled(enabled)
+    if (this.state === 'idle' && !this.admission.subtitlesActive) this.overlayService.showAiCleanupToggled(enabled)
   }
 
   /** Decide at recording start whether the live-caption bubble is active (reads the
@@ -541,7 +462,7 @@ export class RecorderOrchestrator {
    *  address would still show as connected. A recording in progress keeps its connection, so the
    *  current session is not interrupted. */
   reconnectProvider() {
-    if (this.subtitleModeActive) return
+    if (this.admission.subtitlesActive) return
     if (this.state === 'idle') {
       this.provider.disconnect()
     }
@@ -647,8 +568,8 @@ export class RecorderOrchestrator {
     this.overlayService.stopListeningTicker()
     this.overlayService.resetWarnings()
     this.overlayService.resetStreamingText()
-    // 安全网：若仍处于我们施加的系统静音中，确保恢复
-    this.restoreSystemMuteIfNeeded()
+    // Safety net: restore the system output if our mute is still applied.
+    this.outputMute.restore()
     this.startHandshake.reset()
     this.run = createRunContext()
     this.handsFreeMode = false
@@ -693,7 +614,7 @@ export class RecorderOrchestrator {
     this.run.completion = 'settled'
     this.run.processingCancelable = false
     this.overlayService.stopListeningTicker()
-    this.restoreSystemMuteIfNeeded()
+    this.outputMute.restore()
     this.recording.discardAudio()
     this.finishRun(canceledRunId)
     this.connection.retireSession()
@@ -979,7 +900,7 @@ export class RecorderOrchestrator {
     if (this.state === 'recording') {
       this.overlayService.stopListeningTicker()
       captureStop = stopCapture()
-      this.restoreSystemMuteIfNeeded()
+      this.outputMute.restore()
       this.transition('processing')
     }
 
@@ -1041,7 +962,7 @@ export class RecorderOrchestrator {
         runId,
       })
       this.startHandshake.reset()
-      this.restoreSystemMuteIfNeeded()
+      this.outputMute.restore()
       if (runId !== 0) {
         this.finishRun(runId)
         this.connection.retireSession()
@@ -1052,20 +973,13 @@ export class RecorderOrchestrator {
   }
 
   private admitStart(provider: TranscriptionProvider, providerMode: WorkMode): boolean {
-    if (providerMode === 'local' && !this.fileTranscriptionAdmissionReady) {
-      addRuntimeEvent('info', 'recorder', 'Ignored local start while file transcription admission is restoring')
-      this.overlayService.showError(t('filesUnavailable'))
-      return false
-    }
-    if (providerMode === 'local' && this.fileTranscriptionReservation) {
-      addRuntimeEvent('info', 'recorder', 'Ignored local start while file transcription owns local admission', {
-        blockedMode: this.fileTranscriptionReservation.blockedMode,
-      })
-      this.overlayService.showError(t('filesBusy'))
+    const localRefusal = this.admission.refuseLocalDictation(providerMode)
+    if (localRefusal) {
+      this.overlayService.showError(localRefusal)
       return false
     }
     if (
-      this.subtitleModeActive
+      this.admission.subtitlesActive
       || this.state !== 'idle'
       || this.startHandshake.isStarting()
       || this.processingTimeout.finalizingLateRunId !== 0
@@ -1189,7 +1103,7 @@ export class RecorderOrchestrator {
     // Invalidate the pending route before stopping capture, even if teardown takes time.
     this.finishRun(runId)
     // A failed start must not leave system output muted.
-    this.restoreSystemMuteIfNeeded()
+    this.outputMute.restore()
     addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
     // Wait for an in-flight open or close, not the whole route lookup. The invalidated run
     // cannot open another stream while cleanup waits.
@@ -1428,7 +1342,7 @@ export class RecorderOrchestrator {
       this.announceCaptureSource(runId, captureResult, selectedMicId)
       // The ready tone has already been triggered; mute system output a little later so the
       // tone itself is not muted.
-      this.scheduleSystemMuteIfEnabled()
+      if (this.settings.current.muteSystemAudio) this.outputMute.schedule()
       this.armHandsFreeTimer()
 
       // Check if PTT up arrived while we were initializing
@@ -1549,8 +1463,8 @@ export class RecorderOrchestrator {
     // stopCapture 等待期间用户可能按 Esc 使 run 失效；此时绝不能继续 provider.stop。
     if (this.state !== 'recording' || !this.isRunCurrent(runId)) return
 
-    // 采集已停止，恢复系统输出到静音前的状态
-    this.restoreSystemMuteIfNeeded()
+    // The capture has stopped; return the system output to its state before the mute.
+    this.outputMute.restore()
 
     const audioDur = this.recording.audioDurationSec()
     const pttHoldMs = elapsedSecFromPerf(this.run.startPerf) * 1000
@@ -1637,7 +1551,6 @@ export class RecorderOrchestrator {
   // ── Toggle / hands-free ──
 
   private pttToggle(isHandsFree = false) {
-    if (this.subtitleModeActive) return
     const now = Date.now()
     if (now - this.lastToggleTime < 500) {
       addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {

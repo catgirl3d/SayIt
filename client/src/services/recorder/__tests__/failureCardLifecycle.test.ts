@@ -2113,16 +2113,26 @@ describe('overlay AI processing gate', () => {
 
   it('keeps a local run blocking file admission after the provider switches to cloud until the run is canceled', async () => {
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
     const { runId } = await startRealRecording(recorder, 'local')
     expect(recorder.getState()).toBe('recording')
 
     await switchProvider('cloud_api')
-    expect(() => recorder.reserveFileTranscription()).toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow()
 
     await cancelRealRecording(recorder, runId)
     expect(recorder.getState()).toBe('idle')
-    expect(() => recorder.reserveFileTranscription()).not.toThrow()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
+  })
+
+  it('lets a file use the local engine while a cloud run goes on after a switch to local', async () => {
+    const recorder = new RecorderOrchestrator()
+    await startRealRecording(recorder, 'cloud_api')
+    expect(recorder.getState()).toBe('recording')
+
+    await switchProvider('local')
+
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it('freezes the provider AI expectation after server start', async () => {
@@ -2213,6 +2223,49 @@ describe('exclusive system-audio ownership', () => {
     expect(harness.invoke.mock.calls.some(([command]) => command === 'hide_overlay')).toBe(false)
     expect(testSeam(recorder).activeFallbackToken).toBe(0)
     recorder.cleanup()
+  })
+
+  it('switches the preset without a hint while subtitles own the overlay', async () => {
+    const recorder = await createInitializedRecorder()
+    testSeam(recorder).cachedPresets = [{ id: 'new', name: 'New', systemPrompt: '', builtin: false }]
+    await acquireSubtitles(recorder)
+    harness.invoke.mockClear()
+
+    harness.listeners.get('switch-preset')?.({ payload: { presetId: 'new' } })
+    await flushMicrotasks()
+
+    expect(recorder.settings.current.activePresetId).toBe('new')
+    expect(overlayPayloads('present_overlay')).toEqual([])
+  })
+
+  it('keeps the local engine busy while a canceled recording is still stopping its capture', async () => {
+    const recorder = new RecorderOrchestrator()
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
+    const { runId } = await startRealRecording(recorder, 'local')
+    const captureStopped = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(captureStopped.promise)
+    const canceling = cancelRealRecording(recorder, runId)
+
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
+    await expect(acquireSubtitles(recorder)).rejects.toThrow(t('systemAudio.busy'))
+
+    captureStopped.resolve()
+    await canceling
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
+  })
+
+  it('owns the overlay before the native hide starts', async () => {
+    const recorder = new RecorderOrchestrator()
+    const hidden = deferred<number>()
+    harness.invoke.mockImplementation((command: string) => (
+      command === 'hide_overlay' ? hidden.promise : Promise.resolve(1)
+    ))
+
+    const acquiring = recorder.acquireSystemAudio()
+    expect(testSeam(recorder).subtitleModeActive).toBe(true)
+
+    hidden.resolve(1)
+    await acquiring
   })
 
   it.each([
@@ -5281,6 +5334,82 @@ describe('provider callback guards and outcomes', () => {
       await flushMicrotasks()
       recorder.cleanup()
     }
+  })
+})
+
+describe('system output mute during a recording', () => {
+  async function startMutedRecording(enabled = true) {
+    configureRealPromptFixture()
+    harness.settings.set('muteSystemAudioWhileRecording', enabled)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    const { runId } = await startRealRecording(recorder)
+    expect(recorder.getState()).toBe('recording')
+    return { recorder, runId }
+  }
+
+  function muteCommands() {
+    return harness.invoke.mock.calls.map(([command]) => command)
+      .filter((command) => command === 'mute_system_output' || command === 'restore_system_output')
+  }
+
+  it('mutes 250 ms into the recording, after the ready tone', async () => {
+    await startMutedRecording()
+    await vi.advanceTimersByTimeAsync(249)
+    expect(muteCommands()).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(muteCommands()).toEqual(['mute_system_output'])
+  })
+
+  it('leaves the output alone when the setting is off', async () => {
+    await startMutedRecording(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(muteCommands()).toEqual([])
+  })
+
+  it('never mutes when the recording is canceled before the delay has passed', async () => {
+    const { recorder, runId } = await startMutedRecording()
+    await cancelRealRecording(recorder, runId)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(muteCommands()).toEqual([])
+  })
+
+  it('restores the output at the cancel, before the capture has stopped', async () => {
+    const { recorder, runId } = await startMutedRecording()
+    await vi.advanceTimersByTimeAsync(250)
+    const captureStopped = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(captureStopped.promise)
+
+    const canceling = cancelRealRecording(recorder, runId)
+    expect(muteCommands()).toEqual(['mute_system_output', 'restore_system_output'])
+
+    captureStopped.resolve()
+    await canceling
+    expect(muteCommands()).toHaveLength(2)
+  })
+
+  it('restores the output when the recorder is cleaned up during a recording', async () => {
+    const { recorder } = await startMutedRecording()
+    await vi.advanceTimersByTimeAsync(250)
+
+    recorder.cleanup()
+
+    expect(muteCommands()).toEqual(['mute_system_output', 'restore_system_output'])
+  })
+
+  it('has nothing to restore after a failed mute', async () => {
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'mute_system_output') throw new Error('no output device')
+      return defaultInvoke?.(command, args)
+    })
+    const { recorder, runId } = await startMutedRecording()
+    await vi.advanceTimersByTimeAsync(250)
+
+    await cancelRealRecording(recorder, runId)
+
+    expect(muteCommands()).toEqual(['mute_system_output'])
   })
 })
 

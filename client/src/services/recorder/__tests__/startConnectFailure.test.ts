@@ -89,7 +89,7 @@ function waitForStartFailure() {
 
 async function createRecorder() {
   const recorder = new RecorderOrchestrator()
-  recorder.setFileTranscriptionAdmissionReady(true)
+  recorder.admission.setFileTranscriptionAdmissionReady(true)
   await recorder.refreshRuntimeSettings()
   return recorder
 }

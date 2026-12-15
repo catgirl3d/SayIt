@@ -210,7 +210,7 @@ describe('recorder connection ownership', () => {
   ] as const)('explains a refused press while the $mode provider is not ready', async ({ mode, message }) => {
     harness.provider.mode = mode
     const recorder = new RecorderOrchestrator()
-    recorder.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
 
     await recorder.startRecording()
 
