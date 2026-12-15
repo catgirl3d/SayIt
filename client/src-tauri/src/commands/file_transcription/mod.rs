@@ -383,6 +383,9 @@ pub fn restart_after_file_work(app: AppHandle) -> Result<(), String> {
     if has_work {
         spawn_transition_after_file_work(app, true, None)
     } else {
-        app.restart()
+        // Not app.restart(): on the main thread it skips the exit events, and the system output
+        // muted for a recording is restored in one of them.
+        app.request_restart();
+        Ok(())
     }
 }

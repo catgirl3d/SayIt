@@ -128,7 +128,7 @@ export async function runImport(
   return null
 }
 
-/** 重启应用（Tauri 内置 app.restart()）。 */
+/** Restart the app through Tauri's exit request so exit handlers can run. */
 export function restartApp(): Promise<void> {
   return invoke('restart_app')
 }
