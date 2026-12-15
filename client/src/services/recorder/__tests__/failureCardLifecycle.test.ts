@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ActiveAppContext } from '@/types/appContext'
-import type { PromptResolution, UserStats } from '@/services/personalization/types'
+import type { AppPromptRule, PromptResolution, UserStats } from '@/services/personalization/types'
 import type { PromptPreset } from '@/services/store'
 import type { ProbeResult } from '../PasteService'
 import { OVERLAY_EXIT_HIDE_DELAY_MS } from '../OverlayService'
@@ -33,6 +33,7 @@ const harness = vi.hoisted(() => ({
     probe: { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' },
   } as RecordingContextFixture,
   promptPresets: [] as PromptPreset[],
+  appPromptRules: [] as AppPromptRule[],
   startCapture: vi.fn(),
   saveRecordingAudio: vi.fn(),
   stopCapture: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock('@/services/store', async () => {
   })
   return {
     addHistory: (...args: unknown[]) => harness.addHistory(...args),
+    BUILTIN_PRESETS: [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }],
     deleteHistory: (...args: unknown[]) => harness.deleteHistory(...args),
     getActivePresetId: vi.fn(async () => 'intent'),
     getPromptPresets: vi.fn(async () => harness.promptPresets),
@@ -80,7 +82,7 @@ vi.mock('@/services/audioFileService', () => ({
   saveRecordingAudio: (...args: unknown[]) => harness.saveRecordingAudio(...args),
 }))
 vi.mock('@/services/personalization/store', () => ({
-  getAppPromptRules: vi.fn(async () => []),
+  getAppPromptRules: vi.fn(async () => harness.appPromptRules),
   getUserStats: (...args: unknown[]) => harness.getUserStats(...args),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => harness.invoke(...args) }))
@@ -103,9 +105,10 @@ import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
-import { MAX_RECORDING_SEC } from '../types'
+import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
+import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
 
 function deferred<T = void>() {
@@ -185,6 +188,8 @@ const CLEARED_PROFILE: UserStats = {
   appUsageCount: {},
 }
 
+const initializedRecorders: RecorderOrchestrator[] = []
+
 function configureRealPromptFixture() {
   harness.settings.set('historyEnabled', false)
   harness.settings.set('aiEnabled', true)
@@ -261,6 +266,17 @@ async function startRealRecording(
   return { provider, start, runAiExpected, runId: seam.activeRunId }
 }
 
+/** A recorder whose bridge listeners (including Esc and card dismissal) are registered. */
+async function createInitializedRecorder() {
+  const provider = await switchProvider('cloud_api')
+  vi.spyOn(provider, 'isReady').mockReturnValue(true)
+  vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+  const recorder = new RecorderOrchestrator()
+  await recorder.init()
+  initializedRecorders.push(recorder)
+  return recorder
+}
+
 async function cancelRealRecording(recorder: RecorderOrchestrator, runId: number) {
   await recorder.testSeam().cancelRecording(runId)
 }
@@ -279,6 +295,7 @@ beforeEach(async () => {
     probe: { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' },
   }
   harness.promptPresets = []
+  harness.appPromptRules = []
   harness.settings.set('historyEnabled', true)
   harness.settings.set('audioRetentionEnabled', true)
   harness.listeners.clear()
@@ -306,6 +323,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  for (const recorder of initializedRecorders.splice(0)) recorder.cleanup()
   setLocale('en')
   vi.restoreAllMocks()
   vi.clearAllTimers()
@@ -605,8 +623,9 @@ describe('recorder failure cards', () => {
     const finalRecorder = new RecorderOrchestrator()
     prepareRun(finalRecorder, 91)
     callbacksFor(finalRecorder).onFinal?.(makeFinal({ asrText: '', llmText: '' }))
-    await flushMicrotasks()
-    expect(overlayPayloads('present_overlay').map((payload) => payload.state)).toContain('toast')
+    await vi.waitFor(() => expect(
+      overlayPayloads('present_overlay').map((payload) => payload.state),
+    ).toContain('toast'))
     expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
   })
 
@@ -750,6 +769,67 @@ describe('recorder failure cards', () => {
     recorder.cleanup()
   })
 
+  it('ignores a provider done while a canceled recording is stopping capture', async () => {
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 62, 1, 'recording')
+    const callbacks = callbacksFor(recorder)
+
+    const canceling = recorder.testSeam().cancelRecording(62)
+    await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
+    expect(recorder.getState()).toBe('processing')
+
+    const payloadsBeforeDone = overlayPayloads('present_overlay').length
+    callbacks.onDone?.()
+    await flushMicrotasks()
+
+    expect(recorder.getState()).toBe('processing')
+    expect(overlayPayloads('present_overlay').slice(payloadsBeforeDone)
+      .some((payload) => payload.state === 'failure')).toBe(false)
+
+    stopGate.resolve()
+    await canceling
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('clears the previous run context when a failure returns the recorder to idle', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 63)
+    const seam = recorder.testSeam()
+    const appContext = { processName: 'Editor.exe' }
+    const promptResolution = {
+      appId: 'editor',
+      appName: 'Editor',
+      preset: { id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true },
+      summary: 'Base preset id: intent',
+      systemPrompt: 'Base',
+    }
+    const probeResult = { editable: true, hwnd: '0x1', process: 'Editor.exe', detail: 'editable' }
+    seam.currentActiveAppContext = appContext
+    seam.currentPromptResolution = promptResolution
+    seam.cachedProbeResult = probeResult
+    seam.textInsertionInFlight = true
+    seam.recordStartPerf = 123
+
+    expect(seam.currentActiveAppContext).toBe(appContext)
+    expect(seam.currentPromptResolution).toBe(promptResolution)
+    expect(seam.cachedProbeResult).toBe(probeResult)
+    expect(seam.textInsertionInFlight).toBe(true)
+    expect(seam.recordStartPerf).toBe(123)
+
+    callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
+    await flushMicrotasks()
+
+    expect(recorder.getState()).toBe('idle')
+    expect(seam.currentActiveAppContext).toBeNull()
+    expect(seam.currentPromptResolution).toBeNull()
+    expect(seam.cachedProbeResult).toBeNull()
+    expect(seam.textInsertionInFlight).toBe(false)
+    expect(seam.recordStartPerf).toBe(0)
+    expect(seam.finalHandledInCurrentRun).toBe(false)
+  })
+
   it('keeps short recordings and mic-muted auto-cancel out of the failure-card path', async () => {
     const shortRecorder = new RecorderOrchestrator()
     prepareRun(shortRecorder, 120, 0.4, 'recording')
@@ -784,6 +864,47 @@ describe('recorder failure cards', () => {
     expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+  })
+
+  it('blocks a new recording while a late final is still being finalized', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 150)
+    const historyGate = deferred<void>()
+    harness.addHistory.mockImplementation(() => historyGate.promise)
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(150))
+
+    recorder.testSeam().cachedPresets = [{ id: 'intent', name: 'Intent', systemPrompt: '', builtin: true }]
+    const blocked = await startRealRecording(recorder)
+    expect(blocked.start).not.toHaveBeenCalled()
+    expect(blocked.runId).toBe(150)
+    expect(recorder.getState()).toBe('idle')
+
+    historyGate.resolve()
+    await settleHistoryWrites()
+    await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+
+    const next = await startRealRecording(recorder)
+    expect(next.runId).not.toBe(150)
+    expect(recorder.getState()).toBe('recording')
+    await cancelRealRecording(recorder, next.runId)
+  })
+
+  it('does not carry a keyterm warning that arrived during the previous grace into a new run', async () => {
+    const recorder = new RecorderOrchestrator()
+    const graceCallbacks = await enterTimeoutGrace(recorder, 151)
+    graceCallbacks.onWarning?.(DEEPGRAM_KEYTERM_LIMIT)
+
+    recorder.testSeam().cachedPresets = [{ id: 'intent', name: 'Intent', systemPrompt: '', builtin: true }]
+    const next = await startRealRecording(recorder)
+    expect(recorder.getState()).toBe('recording')
+    prepareRun(recorder, next.runId, 1, 'processing')
+    harness.invoke.mockClear()
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'toast')).toBe(true))
+    expect(JSON.stringify(harness.invoke.mock.calls)).not.toContain(t('asr.deepgramKeytermLimitToast'))
   })
 
   it('renders a warning inside the failure card without replacing its recovery controls', () => {
@@ -1062,7 +1183,7 @@ describe('recorder failure cards', () => {
   it('applies explicit late-insertion cache changes in both directions without rereading the setting', async () => {
     const recorder = new RecorderOrchestrator()
 
-    recorder.setSuppressLateFinalInsertionCache(true)
+    recorder.settings.setSuppressLateFinalInsertion(true)
     const suppressedCallbacks = await enterTimeoutGrace(recorder, 192, false)
     expect(recorder.testSeam().timedOutProcessingContext).toMatchObject({
       runId: 192,
@@ -1083,7 +1204,7 @@ describe('recorder failure cards', () => {
     expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(0)
     expect(harness.addHistory).toHaveBeenCalledTimes(1)
 
-    recorder.setSuppressLateFinalInsertionCache(false)
+    recorder.settings.setSuppressLateFinalInsertion(false)
     const insertionCallbacks = await enterTimeoutGrace(recorder, 193, false)
     harness.addHistory.mockClear()
     const insertionHistory = deferred<Record<string, unknown>>()
@@ -1579,6 +1700,256 @@ describe('recorder failure cards', () => {
   })
 })
 
+describe('overlay card token lifetime', () => {
+  it('keeps a live failure card dismissible and updatable after returning to idle', async () => {
+    const archive = deferred<void>()
+    const historyStarted = deferred<Record<string, unknown>>()
+    harness.addHistory.mockImplementation((record: Record<string, unknown>) => {
+      historyStarted.resolve(record)
+      return archive.promise
+    })
+    const recorder = await createInitializedRecorder()
+    prepareRun(recorder, 60)
+    callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
+    await historyStarted.promise
+
+    const seam = recorder.testSeam()
+    expect(recorder.getState()).toBe('idle')
+    expect(seam.activeFallbackToken).toBe(60)
+
+    archive.resolve()
+    await vi.waitFor(() => expect(latestPayload('update_overlay_state')).toMatchObject({
+      state: 'failure',
+      failureRecovery: 'history',
+      cardToken: 60,
+    }))
+
+    harness.invoke.mockClear()
+    await dismissOverlayCard(60)
+    expect(seam.activeFallbackToken).toBe(0)
+    expect(harness.invoke).toHaveBeenCalledWith('hide_overlay')
+  })
+
+  it('invalidates the previous card token when a new recording starts', async () => {
+    const recorder = await createInitializedRecorder()
+    prepareRun(recorder, 61)
+    callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
+    await flushMicrotasks()
+    const seam = recorder.testSeam()
+    expect(seam.activeFallbackToken).toBe(61)
+
+    seam.cachedPresets = [{ id: 'intent', name: 'Intent', systemPrompt: '', builtin: true }]
+    const next = await startRealRecording(recorder)
+    expect(next.runId).not.toBe(61)
+    expect(seam.activeFallbackToken).toBe(0)
+
+    harness.runtimeEvents.mockClear()
+    await dismissOverlayCard(61)
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Ignored stale overlay card dismissal',
+      { token: 61, activeFallbackToken: 0 },
+    )
+    await cancelRealRecording(recorder, next.runId)
+  })
+})
+
+describe('recorder settings cache', () => {
+  it('applies trimmed and deduplicated hotwords to the next recording without a full refresh', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    recorder.settings.setHotwords(['  alpha ', 'alpha', '', 'beta'])
+    const { start } = await startRealRecording(recorder)
+
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ hotwords: ['alpha', 'beta'] })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('keeps the previous microphone, AI, presets, and app rules when a refresh fails', async () => {
+    configureRealPromptFixture()
+    harness.settings.set('selectedMic', 'old-mic')
+    harness.settings.set('aiEnabled', true)
+    harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Old base', builtin: true }]
+    harness.appPromptRules = [{
+      id: 'old-rule',
+      appId: 'Code.exe',
+      name: 'Old rule',
+      enabled: true,
+      presetId: 'intent',
+      promptAppend: '',
+      matcher: { processNames: ['Code.exe'] },
+    }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    const previousRules = recorder.settings.current.appPromptRules
+
+    harness.settings.set('selectedMic', 'new-mic')
+    harness.settings.set('aiEnabled', false)
+    harness.settings.set('suppressLateFinalInsertion', true)
+    harness.promptPresets = [
+      { id: 'intent', name: 'Intent', systemPrompt: 'New base', builtin: true },
+      { id: 'new', name: 'New', systemPrompt: 'New preset', builtin: true },
+    ]
+    harness.appPromptRules = [{
+      id: 'new-rule',
+      appId: 'Code.exe',
+      name: 'New rule',
+      enabled: true,
+      presetId: 'new',
+      promptAppend: '',
+      matcher: { processNames: ['Code.exe'] },
+    }]
+    harness.unrelatedSettingsReadError = true
+    harness.getUserStats.mockResolvedValue(PROFILE_AFTER_USAGE)
+
+    await expect(recorder.refreshRuntimeSettings()).rejects.toThrow('microphone setting unavailable')
+    harness.unrelatedSettingsReadError = false
+
+    const seam = recorder.testSeam()
+    expect(seam.cachedMicId).toBe('old-mic')
+    expect(seam.cachedAiEnabled).toBe(true)
+    expect(seam.cachedPresets).toEqual([{ id: 'intent', name: 'Intent', systemPrompt: 'Old base', builtin: true }])
+    expect(seam.cachedUserStats).toBe(PROFILE_AFTER_USAGE)
+    expect(recorder.settings.current.appPromptRules).toBe(previousRules)
+
+    const { start } = await startRealRecording(recorder)
+    const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
+    expect(options.systemPrompt).toContain('Old base')
+    expect(options.systemPrompt).not.toContain('New preset')
+    await cancelRealRecording(recorder, seam.activeRunId)
+  })
+
+  it('falls back to no hotwords and auto language when their reads fail', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    recorder.settings.setHotwords(['stale'])
+    recorder.settings.setSpeechLanguage('ru')
+
+    harness.settingGates.set('builtinSetWords', Promise.reject(new Error('hotwords unavailable')))
+    harness.settingGates.set('speechInput.language', Promise.reject(new Error('language unavailable')))
+    await expect(recorder.refreshRuntimeSettings()).resolves.toBeUndefined()
+
+    const { start } = await startRealRecording(recorder)
+    const options = start.mock.calls[0]?.[0] as { hotwords?: string[]; language?: string }
+    expect(options.hotwords).toBeUndefined()
+    expect(options.language).toBe('auto')
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('passes client runtime info to the next recording after init', async () => {
+    configureRealPromptFixture()
+    const clientMeta = {
+      userId: 'user-1',
+      userName: 'Alina',
+      deviceId: 'device-1',
+      hostname: 'desktop',
+      clientVersion: '1.0.0',
+      platform: 'windows',
+      osVersion: '11',
+      localIp: '127.0.0.1',
+      systemLocale: 'en-US',
+      cpuCores: 8,
+      memoryMb: 16384,
+    }
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => (
+      command === 'get_client_runtime_info' ? clientMeta : defaultInvoke?.(command, args)
+    ))
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith('get_client_runtime_info'))
+    await flushMicrotasks()
+
+    const { start } = await startRealRecording(recorder)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ clientMeta })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('starts with null client metadata when its collection fails', async () => {
+    configureRealPromptFixture()
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_client_runtime_info') throw new Error('runtime info unavailable')
+      return defaultInvoke?.(command, args)
+    })
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith('get_client_runtime_info'))
+    await flushMicrotasks()
+
+    const { start } = await startRealRecording(recorder)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ clientMeta: null })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('rereads presets for a shortcut switch when the target is not cached', async () => {
+    configureRealPromptFixture()
+    harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    harness.promptPresets = [
+      { id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true },
+      { id: 'new', name: 'New', systemPrompt: 'New preset', builtin: true },
+    ]
+
+    harness.listeners.get('switch-preset')?.({ payload: { presetId: 'new' } })
+    await vi.waitFor(() => expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Cleanup preset switched by shortcut',
+      expect.objectContaining({ presetId: 'new', name: 'New' }),
+    ))
+
+    const { start } = await startRealRecording(recorder)
+    await vi.waitFor(() => {
+      const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
+      expect(options.systemPrompt).toContain('New preset')
+    })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it('keeps the active preset and warns when a shortcut target does not exist', async () => {
+    configureRealPromptFixture()
+    harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+
+    harness.listeners.get('switch-preset')?.({ payload: { presetId: 'missing' } })
+    await vi.waitFor(() => expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      'Failed to switch cleanup preset: preset not found',
+      { presetId: 'missing' },
+    ))
+
+    const { start } = await startRealRecording(recorder)
+    const options = start.mock.calls[0]?.[0] as { systemPrompt?: string }
+    expect(options.systemPrompt).toContain('Base')
+    expect(recorder.settings.current.activePresetId).toBe('intent')
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+
+  it.each([
+    { name: 'clamps a value above the maximum', raw: 999_999, expected: MAX_RECORDING_SEC },
+    { name: 'turns non-numeric input into zero', raw: 'not-a-number', expected: 0 },
+    { name: 'clamps a negative value to zero', raw: -5, expected: 0 },
+  ])('$name for aiMinDurationSec', async ({ raw, expected }) => {
+    configureRealPromptFixture()
+    harness.settings.set('aiEnabled', true)
+    harness.settings.set('aiMinDurationSec', raw)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+
+    const { start } = await startRealRecording(recorder)
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ aiMinDurationSec: expected })
+    await cancelRealRecording(recorder, recorder.testSeam().activeRunId)
+  })
+})
+
 describe('overlay AI processing gate', () => {
   async function prepareStopPath(recorder: RecorderOrchestrator, runId: number, durationSec: number) {
     const provider = await switchProvider('cloud_api')
@@ -1623,6 +1994,7 @@ describe('overlay AI processing gate', () => {
 
     expect(stop).toHaveBeenCalledTimes(1)
     expect(stop.mock.calls[0]?.[0]?.disableAi).toBe(stopDisableAi ? true : undefined)
+    expect(stop.mock.calls[0]?.[0]?.disableAiCause).toBe(stopDisableAi ? 'below_min_duration' : undefined)
     const payload = latestPayload('update_overlay_state')
     expect(payload?.state).toBe('thinking')
     if (aiProcessed) {
@@ -1739,6 +2111,20 @@ describe('overlay AI processing gate', () => {
     } else {
       expect(payload).not.toHaveProperty('thinkingAi')
     }
+  })
+
+  it('keeps a local run blocking file admission after the provider switches to cloud until the run is canceled', async () => {
+    const recorder = new RecorderOrchestrator()
+    recorder.setFileTranscriptionAdmissionReady(true)
+    const { runId } = await startRealRecording(recorder, 'local')
+    expect(recorder.getState()).toBe('recording')
+
+    await switchProvider('cloud_api')
+    expect(() => recorder.reserveFileTranscription()).toThrow()
+
+    await cancelRealRecording(recorder, runId)
+    expect(recorder.getState()).toBe('idle')
+    expect(() => recorder.reserveFileTranscription()).not.toThrow()
   })
 
   it('freezes the provider AI expectation after server start', async () => {
@@ -2199,23 +2585,6 @@ function pressEscapeWhileRecording(token: number) {
 }
 
 describe('History writes', () => {
-  const initializedRecorders: RecorderOrchestrator[] = []
-
-  afterEach(() => {
-    for (const recorder of initializedRecorders.splice(0)) recorder.cleanup()
-  })
-
-  /** A recorder whose bridge listeners (including Esc) are registered, as in the running app. */
-  async function createInitializedRecorder() {
-    const provider = await switchProvider('cloud_api')
-    vi.spyOn(provider, 'isReady').mockReturnValue(true)
-    vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
-    const recorder = new RecorderOrchestrator()
-    await recorder.init()
-    initializedRecorders.push(recorder)
-    return recorder
-  }
-
   describe.each(HISTORY_PATHS)('$name', (path) => {
     it('writes one record with the path fields and announces it', async () => {
       await runHistoryPath(path)
@@ -2374,6 +2743,7 @@ describe('History writes', () => {
       await enterTimeoutGrace(recorder, 320)
 
       const next = await startNewRecording(recorder)
+      expect(recorder.testSeam().timedOutProcessingContext).toBeNull()
       await settleHistoryWrites()
 
       expect(next.runId).not.toBe(320)
@@ -2411,8 +2781,13 @@ describe('History writes', () => {
 
       const next = await startNewRecording(recorder)
       await settleHistoryWrites()
+      const seam = recorder.testSeam()
+      const nextRunAiConfig = seam.activeRunAiConfig
+      const nextStartPerf = seam.recordStartPerf
 
       expect(recorder.getState()).toBe('recording')
+      expect(nextRunAiConfig).not.toBeNull()
+      expect(nextStartPerf).toBeGreaterThan(0)
       expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
       expect(storage.records.size).toBe(0)
 
@@ -2422,7 +2797,51 @@ describe('History writes', () => {
       expect(storage.records.size).toBe(1)
       expect(recorder.getState()).toBe('recording')
       expect(recorder.testSeam().activeRunId).toBe(next.runId)
+      expect(recorder.testSeam().activeRunAiConfig).toBe(nextRunAiConfig)
+      expect(recorder.testSeam().recordStartPerf).toBe(nextStartPerf)
     })
+
+    it('cancels the old provider session before the new recording starts', async () => {
+      const recorder = new RecorderOrchestrator()
+      await enterTimeoutGrace(recorder, 323)
+      const provider = await switchProvider('cloud_api')
+      const cancel = vi.spyOn(provider, 'cancel')
+
+      const next = await startNewRecording(recorder)
+      await settleHistoryWrites()
+
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(next.start.mock.invocationCallOrder[0])
+    })
+  })
+
+  it('keeps the new run config when the old grace write finishes after a new start', async () => {
+    const saveAudio = deferred<void>()
+    const storage = installHistoryStorage({ saveAudio: saveAudio.promise })
+    const recorder = new RecorderOrchestrator()
+    await enterTimeoutGrace(recorder, 322)
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    recorder.testSeam().cachedPresets = [{ id: 'intent', name: 'Intent', systemPrompt: '', builtin: true }]
+    const next = await startRealRecording(recorder)
+    await settleHistoryWrites()
+    const seam = recorder.testSeam()
+    const nextRunAiConfig = seam.activeRunAiConfig
+    const nextStartPerf = seam.recordStartPerf
+    expect(recorder.getState()).toBe('recording')
+    expect(nextRunAiConfig).not.toBeNull()
+    expect(nextStartPerf).toBeGreaterThan(0)
+    expect(storage.records.size).toBe(0)
+
+    saveAudio.resolve()
+    await settleHistoryWrites()
+
+    expect(storage.records.size).toBe(1)
+    expect(recorder.getState()).toBe('recording')
+    expect(recorder.testSeam().activeRunId).toBe(next.runId)
+    expect(recorder.testSeam().activeRunAiConfig).toBe(nextRunAiConfig)
+    expect(recorder.testSeam().recordStartPerf).toBe(nextStartPerf)
+    await cancelRealRecording(recorder, next.runId)
   })
 
   describe('final result work mode', () => {
@@ -2599,6 +3018,1332 @@ describe('History writes', () => {
       expect(overlayPayloads('update_overlay_state').some((payload) => payload.state === 'failure')).toBe(false)
     })
   })
+
+  it('keeps a finished run\'s failure record when the next run is canceled with Esc', async () => {
+    const addHistory = deferred<void>()
+    const storage = installHistoryStorage({ addHistory: addHistory.promise })
+    const recorder = await createInitializedRecorder()
+
+    const first = await startRealRecording(recorder)
+    prepareRun(recorder, first.runId, 1, 'recording')
+    callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const firstRecordId = (harness.addHistory.mock.calls[0]?.[0] as { id: string }).id
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+
+    const second = await startRealRecording(recorder)
+    await enterProcessing(recorder, second.runId)
+    pressEscapeDuringProcessing(second.runId)
+    expect(recorder.getState()).toBe('idle')
+
+    addHistory.resolve()
+    await settleHistoryWrites()
+
+    expect(storage.records.get(firstRecordId)).toBeDefined()
+    expect(harness.deleteHistory).not.toHaveBeenCalledWith(firstRecordId)
+    expect(deletedAudioFiles()).not.toContain(SAVED_AUDIO_PATH)
+    expect(historyUpdatedEmits()).toBe(1)
+  })
+})
+
+describe('microphone volume warnings', () => {
+  function mockMicReports(
+    report: (deviceLabel: string | null) => { matched: boolean; muted: boolean } | Promise<{ matched: boolean; muted: boolean }>,
+    extra?: (command: string, args: unknown) => unknown,
+  ) {
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_mic_mute_state') {
+        const label = (args as { deviceLabel?: string | null } | undefined)?.deviceLabel ?? null
+        return report(label)
+      }
+      if (extra) {
+        const handled = extra(command, args)
+        if (handled !== undefined) return handled
+      }
+      if (command === 'paste_text') return { ok: true, strategy: 'sendinput' }
+      if (command === 'get_recording_context') return harness.recordingContext
+      if (command === 'get_probe_result') {
+        return { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' }
+      }
+      return 1
+    })
+  }
+
+  function mockMicMuteState(state: { matched: boolean; muted: boolean }) {
+    mockMicReports(() => state)
+  }
+
+  async function startMutedRecorder() {
+    configureRealPromptFixture()
+    mockMicMuteState({ matched: true, muted: true })
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+    return { recorder, onFrame }
+  }
+
+  function silentFrame(samples = 1600) {
+    return new Int16Array(samples)
+  }
+
+  function voicedFrame(samples = 1600) {
+    return new Int16Array(samples).fill(1000)
+  }
+
+  it('confirms the system mute clue from all-zero audio and auto-cancels the recording', async () => {
+    const { recorder, onFrame } = await startMutedRecorder()
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted') && payload.warningTone === 'error'
+    ))).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().osMicMuted).toBe(false)
+  })
+
+  it('drops the system mute clue as soon as any non-zero audio arrives', async () => {
+    const { recorder, onFrame } = await startMutedRecorder()
+
+    onFrame(silentFrame())
+    const quietButReal = silentFrame()
+    quietButReal[0] = 1
+    onFrame(quietButReal)
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  const VIRTUAL_MIC = 'CABLE Output (VB-Audio Virtual Cable)'
+  const REAL_MIC = 'Microphone Array (Intel Smart Sound Technology)'
+
+  it('drops the clue when the actual device reports it is not muted', async () => {
+    configureRealPromptFixture()
+    mockMicReports((label) => label === null
+      ? { matched: true, muted: true }
+      : { matched: true, muted: false })
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('clears a confirmed mute when the actual device later reports not muted', async () => {
+    configureRealPromptFixture()
+    const actualCheck = deferred<{ matched: boolean; muted: boolean }>()
+    mockMicReports((label) => label === null
+      ? { matched: true, muted: true }
+      : actualCheck.promise)
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const seam = recorder.testSeam()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(true)
+    const timersWithMuteAlert = vi.getTimerCount()
+
+    actualCheck.resolve({ matched: true, muted: false })
+    await flushMicrotasks()
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === '' && payload.warningTone === 'warn'
+    ))).toBe(true)
+    expect(vi.getTimerCount()).toBe(timersWithMuteAlert - 1)
+    expect(seam.osMicMuted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('drops the default-device mute clue when a virtual input is replaced', async () => {
+    configureRealPromptFixture()
+    const endpoints = [
+      { name: VIRTUAL_MIC, enumerator: 'ROOT', isVirtual: true, isDefault: true, isDefaultCommunications: false },
+      { name: REAL_MIC, enumerator: 'USB', isVirtual: false, isDefault: false, isDefaultCommunications: false },
+    ]
+    mockMicReports(
+      (label) => label === null
+        ? { matched: true, muted: true }
+        : { matched: false, muted: false },
+      (command) => command === 'list_capture_endpoints' ? endpoints : undefined,
+    )
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        enumerateDevices: async () => [
+          { deviceId: 'default', groupId: 'virtual', kind: 'audioinput', label: `Default - ${VIRTUAL_MIC}` },
+          { deviceId: 'virtual', groupId: 'virtual', kind: 'audioinput', label: VIRTUAL_MIC },
+          { deviceId: 'real', groupId: 'real', kind: 'audioinput', label: REAL_MIC },
+        ],
+      },
+    })
+    harness.startCapture.mockResolvedValue({ deviceId: 'real', groupId: 'real', label: REAL_MIC })
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    await flushMicrotasks()
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('ignores a muted system report once speech was already heard', async () => {
+    configureRealPromptFixture()
+    const actualCheck = deferred<{ matched: boolean; muted: boolean }>()
+    mockMicReports((label) => label === null
+      ? { matched: true, muted: false }
+      : actualCheck.promise)
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+
+    for (let index = 0; index < 5; index++) onFrame(voicedFrame())
+    actualCheck.resolve({ matched: true, muted: true })
+    await flushMicrotasks()
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === t('overlay.warnMicMuted')
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it('clears a confirmed mute and its auto-cancel timer when voice returns', async () => {
+    const { recorder, onFrame } = await startMutedRecorder()
+
+    for (let index = 0; index < 3; index++) onFrame(silentFrame())
+    const timersWithAutoCancel = vi.getTimerCount()
+    for (let index = 0; index < 5; index++) onFrame(voicedFrame())
+
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.warning === '' && payload.warningTone === 'warn'
+    ))).toBe(true)
+    expect(vi.getTimerCount()).toBe(timersWithAutoCancel - 1)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('recording')
+  })
+})
+
+describe('start handshake', () => {
+  async function createHandshakeRecorder() {
+    vi.stubGlobal('document', {
+      activeElement: null,
+      documentElement: { lang: '' },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+    vi.stubGlobal('HTMLElement', class { })
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'isReady').mockReturnValue(true)
+    const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    const start = vi.spyOn(provider, 'start').mockReturnValue(true)
+    const stop = vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    return { recorder, provider, connect, start, stop, cancel }
+  }
+
+  function dispatchPTT(event: 'ptt-down' | 'ptt-up') {
+    const listener = harness.listeners.get(event)
+    expect(listener).toBeTypeOf('function')
+    listener?.({ payload: undefined })
+  }
+
+  it('keeps a hands-free recording running when an ordinary PTT release arrives', async () => {
+    const { recorder, stop } = await createHandshakeRecorder()
+    const handsFree = harness.listeners.get('toggle-hands-free')
+    expect(handsFree).toBeTypeOf('function')
+
+    handsFree?.({ payload: undefined })
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    await vi.advanceTimersByTimeAsync(500)
+
+    dispatchPTT('ptt-up')
+    await flushMicrotasks()
+
+    expect(stop).not.toHaveBeenCalled()
+    expect(recorder.getState()).toBe('recording')
+    recorder.cleanup()
+  })
+
+  it('drops hands-free mode when the provider is not ready, so the next PTT recording stops on release', async () => {
+    const { recorder, provider } = await createHandshakeRecorder()
+    vi.mocked(provider.isReady).mockReturnValue(false)
+    const handsFree = harness.listeners.get('toggle-hands-free')
+    expect(handsFree).toBeTypeOf('function')
+
+    handsFree?.({ payload: undefined })
+    await flushMicrotasks()
+    expect(recorder.getState()).toBe('idle')
+
+    vi.mocked(provider.isReady).mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(500)
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    dispatchPTT('ptt-up')
+
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    recorder.cleanup()
+  })
+
+  it('warns and auto-stops a hands-free recording at the recording limit', async () => {
+    const { recorder } = await createHandshakeRecorder()
+    const warning = vi.spyOn(recorder.testSeam().overlayService, 'showTimeoutWarning')
+    const handsFree = harness.listeners.get('toggle-hands-free')
+    expect(handsFree).toBeTypeOf('function')
+
+    handsFree?.({ payload: undefined })
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    await vi.advanceTimersByTimeAsync((MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
+    expect(warning).toHaveBeenCalledTimes(1)
+    expect(recorder.getState()).toBe('recording')
+
+    await vi.advanceTimersByTimeAsync(RECORDING_COUNTDOWN_SEC * 1000)
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    recorder.cleanup()
+  })
+
+  it('stops exactly once when PTT is released during initialization', async () => {
+    const { recorder, connect, start, stop, cancel } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    harness.runtimeEvents.mockClear()
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1))
+    dispatchPTT('ptt-up')
+    dispatchPTT('ptt-up')
+    connectGate.resolve()
+
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    await flushMicrotasks()
+
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    expect(harness.runtimeEvents.mock.calls.filter(([, , message]) => (
+      message === 'PTT released during initialization; stopping immediately'
+    ))).toHaveLength(1)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stop).not.toHaveBeenCalled()
+    expect(recorder.testSeam().startRecordingLock).toBe(false)
+    recorder.cleanup()
+  })
+
+  it('does not carry a deferred stop into the next recording', async () => {
+    const { recorder, connect, start } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    harness.runtimeEvents.mockClear()
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(harness.startCapture).toHaveBeenCalledTimes(1))
+    dispatchPTT('ptt-up')
+    connectGate.reject(new Error('connect failed'))
+    await vi.waitFor(() => expect(harness.runtimeEvents.mock.calls.some(([, , message]) => (
+      message === 'Failed to start recording'
+    ))).toBe(true))
+    await flushMicrotasks()
+
+    expect(harness.runtimeEvents.mock.calls.some(([, , message]) => (
+      message === 'PTT released during initialization; stopping immediately'
+    ))).toBe(false)
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().startRecordingLock).toBe(false)
+
+    connect.mockResolvedValue(undefined)
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(recorder.getState()).toBe('recording')
+    recorder.cleanup()
+  })
+
+  it('holds the start lock through capture cleanup after a failed start', async () => {
+    const { recorder, connect, stop } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(harness.startCapture).toHaveBeenCalledTimes(1))
+    connectGate.reject(new Error('connect failed'))
+    await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
+    expect(recorder.testSeam().startRecordingLock).toBe(true)
+
+    dispatchPTT('ptt-down')
+    expect(harness.startCapture).toHaveBeenCalledTimes(1)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+    dispatchPTT('ptt-up')
+    expect(stop).not.toHaveBeenCalled()
+
+    stopGate.resolve()
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(recorder.testSeam().startRecordingLock).toBe(false)
+
+    connect.mockResolvedValue(undefined)
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(recorder.getState()).toBe('recording'))
+    expect(harness.startCapture).toHaveBeenCalledTimes(2)
+    recorder.cleanup()
+  })
+
+  it('reports the system as busy while a failed start is still cleaning up', async () => {
+    const { recorder, connect } = await createHandshakeRecorder()
+    const connectGate = deferred<void>()
+    connect.mockReturnValue(connectGate.promise)
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    dispatchPTT('ptt-down')
+    await vi.waitFor(() => expect(harness.startCapture).toHaveBeenCalledTimes(1))
+    connectGate.reject(new Error('connect failed'))
+    await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
+
+    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('systemAudio.busy'))
+
+    stopGate.resolve()
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    recorder.cleanup()
+  })
+})
+
+describe('run completion', () => {
+  it('ignores a duplicate final result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 301, 1, 'processing')
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onFinal?.(makeFinal())
+    callbacks.onFinal?.(makeFinal())
+
+    await waitForCompletedFinal(recorder)
+    expect(harness.addHistory).toHaveBeenCalledTimes(1)
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+  })
+
+  it('ignores late ASR and done callbacks while the final is being written', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 302, 1, 'processing')
+    const historyGate = deferred<void>()
+    harness.addHistory.mockReturnValueOnce(historyGate.promise)
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    callbacks.onDone?.()
+    await flushMicrotasks()
+
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(false)
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'failure' && payload.failureTitle === t('recorder.protocolIncompleteTitle')
+    ))).toBe(false)
+    expect(recorder.getState()).toBe('processing')
+
+    historyGate.resolve()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'recognized words' }),
+    ))
+    await flushMicrotasks()
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+  })
+
+  it('ignores a warning that arrives after an empty ASR result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 303, 1, 'processing')
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    callbacks.onWarning?.(DEEPGRAM_KEYTERM_LIMIT)
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(true))
+    expect(JSON.stringify(harness.invoke.mock.calls)).not.toContain(t('asr.deepgramKeytermLimitToast'))
+  })
+
+  it('accepts a warning after non-empty ASR while the final is still pending', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 307, 1, 'processing')
+    recorder.testSeam().cachedProbeResult = {
+      editable: true,
+      hwnd: '0x1',
+      process: 'Editor',
+      detail: 'editable',
+    }
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onASR?.({ text: 'partial transcript', asrMs: 4, durationSec: 1 })
+    callbacks.onWarning?.(DEEPGRAM_KEYTERM_LIMIT)
+    callbacks.onFinal?.(makeFinal())
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: t('asr.deepgramKeytermLimitToast'),
+      toastTone: 'warn',
+    }))
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+  })
+
+  it('closes the run for late callbacks when Esc cancels the recording', async () => {
+    const recorder = new RecorderOrchestrator()
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'isReady').mockReturnValue(true)
+    vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    await recorder.init()
+    prepareRun(recorder, 304, 1, 'recording')
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    pressEscapeWhileRecording(304)
+    callbacksFor(recorder).onDone?.()
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+
+    stopGate.resolve()
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastCanceled'))
+    ))).toBe(true)
+  })
+
+  it('ignores an error after the final has settled the run', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 305, 1, 'processing')
+    const historyGate = deferred<void>()
+    harness.addHistory.mockReturnValueOnce(historyGate.promise)
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    callbacks.onError?.('boom')
+
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'backend',
+      'Ignored error callback after the run settled',
+      expect.objectContaining({ msg: 'boom', runId: 305 }),
+    )
+
+    historyGate.resolve()
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'recognized words' }),
+    ))
+    await flushMicrotasks()
+    expect(harness.addHistory).toHaveBeenCalledTimes(1)
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(1)
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+  })
+
+  it('ignores an error after an empty ASR result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 308, 1, 'processing')
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    callbacks.onError?.('boom')
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(true))
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({ failReasonCode: 'no_transcript' })
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'backend',
+      'Ignored error callback after the run settled',
+      expect.objectContaining({ msg: 'boom', runId: 308 }),
+    )
+  })
+
+  it('records a single failure when a second error arrives while capture is stopping', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 309, 1, 'recording')
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+    const callbacks = callbacksFor(recorder)
+
+    callbacks.onError?.('401 unauthorized invalid key')
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+    callbacks.onError?.('boom')
+    stopGate.resolve()
+
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const failurePayloads = overlayPayloads('present_overlay').filter((payload) => payload.state === 'failure')
+    expect(failurePayloads).toHaveLength(1)
+    expect(failurePayloads[0]).toMatchObject({
+      failureTitle: t('recorder.recognitionFailedTitle'),
+      failureDetail: t('err.provider.badKey'),
+    })
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({ failReasonCode: 'provider_bad_key' })
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'warn',
+      'backend',
+      'Ignored error callback after the run settled',
+      expect.objectContaining({ msg: 'boom' }),
+    )
+  })
+
+  it('starts a new run with an open completion state', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 306, 1, 'processing')
+    const firstCallbacks = callbacksFor(recorder)
+    firstCallbacks.onASR?.({ text: 'first transcript', asrMs: 4, durationSec: 1 })
+    firstCallbacks.onDone?.()
+    expect(recorder.getState()).toBe('idle')
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+
+    recorder.testSeam().finalHandledInCurrentRun = true
+    configureRealPromptFixture()
+    const recording = await startRealRecording(recorder)
+    expect(recorder.testSeam().finalHandledInCurrentRun).toBe(false)
+    prepareRun(recorder, recording.runId, 1, 'processing')
+    callbacksFor(recorder).onDone?.()
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'failure',
+      failureTitle: t('recorder.protocolIncompleteTitle'),
+      cardToken: recording.runId,
+    })
+  })
+})
+
+describe('final result processing', () => {
+  it('keeps AI formatting when post-processing the final text', async () => {
+    harness.settings.set('textPostProcess', { stripTrailingPunctuation: true })
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 701, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ llmText: 'Polished words.' }))
+
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'Polished words.' }),
+    ))
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('stores the transformed final text in History', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'replace-words', from: 'recognized words', to: 'replaced words', enabled: true },
+    ])
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 702, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()[0]).toMatchObject({ llmText: 'replaced words' })
+  })
+
+  it('writes an all-whitespace final as an empty no-transcript record', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 703, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrText: '   ', llmText: '   ' }))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+
+    expect(writtenRecords()[0]).toMatchObject({
+      charCount: 0,
+      isEmpty: true,
+      failReason: t('recorder.noTranscript'),
+      failReasonCode: 'no_transcript',
+    })
+  })
+
+  it('shows the dictionary warning on the empty-after-processing card and record', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'erase-words', from: 'recognized words', to: '', enabled: true },
+    ])
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 704, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()[0]).toMatchObject({
+      failReason: t('recorder.emptyAfterProcessing'),
+      failReasonCode: 'empty_after_processing',
+      isEmpty: true,
+    })
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'failure',
+      failureTitle: t('recorder.emptyAfterProcessingTitle'),
+      failureDetail: t('recorder.emptyAfterProcessingDetail'),
+      warning: t('asr.deepgramKeytermLimitWarning'),
+    })
+  })
+
+  it('updates the empty-after-processing card to no recovery when audio was not retained', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'erase-words', from: 'recognized words', to: '', enabled: true },
+    ])
+    harness.settings.set('audioRetentionEnabled', false)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 705, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()).toHaveLength(1)
+    expect(writtenRecords()[0]?.audioFilePath).toBeUndefined()
+    await vi.waitFor(() => expect(latestPayload('update_overlay_state')).toMatchObject({
+      state: 'failure',
+      cardToken: 705,
+      failureRecovery: 'none',
+    }))
+  })
+
+  it('ignores an Esc queued before the empty-after-processing card while its record is written', async () => {
+    harness.settings.set('textReplacements', [
+      { id: 'erase-words', from: 'recognized words', to: '', enabled: true },
+    ])
+    const addHistory = deferred<void>()
+    const storage = installHistoryStorage({ addHistory: addHistory.promise })
+    const recorder = await createInitializedRecorder()
+    await enterProcessing(recorder, 706)
+
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'failure' && payload.cardToken === 706
+    ))).toBe(true)
+
+    pressEscapeDuringProcessing(706)
+    expect(recorder.getState()).toBe('processing')
+
+    addHistory.resolve()
+    await settleHistoryWrites()
+
+    expect(harness.deleteHistory).not.toHaveBeenCalled()
+    expect(storage.records.size).toBe(1)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.state === 'failure'
+      && payload.cardToken === 706
+      && payload.failureRecovery === 'history'
+    ))).toBe(true)
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('shows the fallback card with the dictionary warning when text transforms throw', async () => {
+    vi.spyOn(textPostProcess, 'applyTextTransforms').mockRejectedValue(new Error('transform failed'))
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 707, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'fallback'
+    ))).toBe(true))
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'fallback',
+      fallbackText: 'recognized words',
+      fallbackReason: 'text_transform_failed',
+      warning: t('asr.deepgramKeytermLimitWarning'),
+    })
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it.each([
+    { name: 'processing', late: false },
+    { name: 'late', late: true },
+  ])('settles an empty final whose text transforms throw ($name)', async ({ late }) => {
+    vi.spyOn(textPostProcess, 'applyTextTransforms').mockRejectedValue(new Error('transform failed'))
+    const runId = late ? 709 : 708
+    const recorder = new RecorderOrchestrator()
+    let callbacks: TranscriptionCallbacks
+    if (late) {
+      callbacks = await enterTimeoutGrace(recorder, runId)
+      harness.invoke.mockClear()
+    } else {
+      prepareRun(recorder, runId, 1, 'processing')
+      callbacks = callbacksFor(recorder)
+    }
+
+    callbacks.onFinal?.(makeFinal({ asrText: '', llmText: '' }))
+    if (late) {
+      await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+      expect(overlayPayloads('present_overlay')).toHaveLength(0)
+    } else {
+      await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+        state: 'toast',
+        toastText: t('overlay.toastNoSpeech'),
+        toastTone: 'warn',
+      }))
+    }
+
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().activeRunId).toBe(0)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+  })
+
+  it('adds the dictionary toast to the no-speech notice for an empty final', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 710, 1, 'processing')
+
+    callbacksFor(recorder).onFinal?.(makeFinal({
+      asrText: '',
+      llmText: '',
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    }))
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: `${t('overlay.toastNoSpeech')} · ${t('asr.deepgramKeytermLimitToast')}`,
+      toastTone: 'warn',
+    }))
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+  })
+
+  it.each([
+    { name: 'suppression off and History on', suppress: false, historyEnabled: true },
+    { name: 'suppression on and History off', suppress: true, historyEnabled: false },
+  ])('shows the dictionary toast for an empty late final ($name)', async ({ suppress, historyEnabled }) => {
+    harness.settings.set('suppressLateFinalInsertion', suppress)
+    harness.settings.set('historyEnabled', historyEnabled)
+    const runId = suppress ? 712 : 711
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, runId)
+    harness.invoke.mockClear()
+
+    callbacks.onFinal?.(makeFinal({
+      asrText: '',
+      llmText: '',
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    }))
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: t('asr.deepgramKeytermLimitToast'),
+      toastTone: 'warn',
+    }))
+    await settleHistoryWrites()
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+  })
+
+  it.each([
+    { name: 'History write succeeds', failHistory: false },
+    { name: 'History write fails', failHistory: true },
+  ])('shows the dictionary toast only for a saved suppressed late final ($name)', async ({ failHistory }) => {
+    harness.settings.set('suppressLateFinalInsertion', true)
+    const runId = failHistory ? 714 : 713
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, runId)
+    if (failHistory) {
+      harness.addHistory.mockRejectedValueOnce(new Error('history unavailable'))
+    }
+    harness.invoke.mockClear()
+
+    callbacks.onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+
+    if (failHistory) {
+      await vi.waitFor(() => expect(recorder.testSeam().activeRunId).toBe(0))
+      await settleHistoryWrites()
+      await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+      expect(overlayPayloads('present_overlay').some((payload) => (
+        String(payload.toastText ?? '').includes(t('asr.deepgramKeytermLimitToast'))
+      ))).toBe(false)
+    } else {
+      await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+        state: 'toast',
+        toastText: t('asr.deepgramKeytermLimitToast'),
+        toastTone: 'warn',
+      }))
+      await settleHistoryWrites()
+    }
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+  })
+
+  it('writes late final History metadata from the timed-out snapshot', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 715)
+    const seam = recorder.testSeam()
+    const context = seam.timedOutProcessingContext
+    expect(context).not.toBeNull()
+    if (!context) throw new Error('expected a timed-out processing context')
+    expect(seam.currentPromptResolution).toBeNull()
+    expect(seam.currentActiveAppContext).toBeNull()
+    seam.timedOutProcessingContext = {
+      ...context,
+      appContext: {
+        processName: 'snapshot-process',
+        windowTitle: 'Snapshot Window',
+        windowClass: 'SnapshotClass',
+      },
+      promptResolution: {
+        appId: 'snapshot-app',
+        appName: 'Snapshot App',
+        preset: {
+          id: 'snapshot-preset',
+          name: 'Snapshot Preset',
+          systemPrompt: 'Base',
+          builtin: true,
+        },
+        systemPrompt: 'Resolved snapshot prompt',
+        summary: 'Snapshot summary',
+      },
+    }
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(writtenRecords()[0]).toMatchObject({
+      processName: 'snapshot-process',
+      windowTitle: 'Snapshot Window',
+      appId: 'snapshot-app',
+      appName: 'Snapshot App',
+      promptPresetId: 'snapshot-preset',
+      promptPresetName: 'Snapshot Preset',
+      promptSummary: 'Snapshot summary',
+    })
+  })
+
+  it('shows the fallback card when insertion throws after checking the target', async () => {
+    // Fault injection: in production disableEscapeAction and PasteService swallow their errors.
+    // This pins the defensive catch that moves to deliverFinalText.
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 716, 1, 'processing')
+    recorder.testSeam().cachedProbeResult = {
+      editable: true,
+      hwnd: '0x1',
+      process: 'Editor',
+      detail: 'editable',
+    }
+    vi.spyOn(recorder.testSeam().overlayService, 'disableEscapeAction')
+      .mockRejectedValue(new Error('escape action unavailable'))
+
+    callbacksFor(recorder).onFinal?.(makeFinal({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }))
+
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'fallback'
+    ))).toBe(true))
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'fallback',
+      fallbackText: 'recognized words',
+      fallbackReason: 'paste_exception',
+      warning: t('asr.deepgramKeytermLimitWarning'),
+    })
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('keeps a late final blocked from new recordings until its insertion finishes', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 717)
+    const pasteGate = deferred<void>()
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'paste_text') await pasteGate.promise
+      return defaultInvoke?.(command, args)
+    })
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(
+      harness.invoke.mock.calls.some(([command]) => command === 'paste_text'),
+    ).toBe(true))
+    expect(recorder.testSeam().finalizingLateRunId).toBe(717)
+
+    recorder.testSeam().cachedPresets = [{ id: 'intent', name: 'Intent', systemPrompt: '', builtin: true }]
+    const blocked = await startRealRecording(recorder)
+    expect(blocked.start).not.toHaveBeenCalled()
+    expect(blocked.runId).toBe(717)
+    expect(recorder.getState()).toBe('idle')
+
+    pasteGate.resolve()
+    await settleHistoryWrites()
+    await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+  })
+
+  it('discards the record and shows no dictionary toast when Esc cancels an empty final write', async () => {
+    const runId = 718
+    const addHistory = deferred<void>()
+    const storage = installHistoryStorage({ addHistory: addHistory.promise })
+    const recorder = await createInitializedRecorder()
+    await enterProcessing(recorder, runId)
+
+    callbacksFor(recorder).onFinal?.(makeFinal({
+      asrText: '',
+      llmText: '',
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    }))
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const presentCountBeforeEscape = overlayPayloads('present_overlay').length
+
+    pressEscapeDuringProcessing(runId)
+    expect(recorder.getState()).toBe('idle')
+
+    addHistory.resolve()
+    await settleHistoryWrites()
+
+    expect(storage.records.size).toBe(0)
+    const presentedAfterEscape = overlayPayloads('present_overlay').slice(presentCountBeforeEscape)
+    expect(presentedAfterEscape.some((payload) => (
+      String(payload.toastText ?? '').includes(t('asr.deepgramKeytermLimitToast'))
+    ))).toBe(false)
+  })
+})
+
+describe('stop and processing timeout', () => {
+  it('clears the muted-microphone auto-cancel timer when recording stops', async () => {
+    const provider = await switchProvider('cloud_api')
+    const stop = vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    const recorder = new RecorderOrchestrator()
+    const seam = recorder.testSeam()
+    prepareRun(recorder, 801, 1, 'recording')
+    seam.osMicMuted = true
+    seam.scheduleMicMutedAutoCancel(801)
+    const gate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(gate.promise)
+
+    const stopping = seam.stopRecording()
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(recorder.getState()).toBe('recording')
+    expect(cancel).not.toHaveBeenCalled()
+
+    gate.resolve()
+    await stopping
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(recorder.getState()).toBe('processing')
+  })
+
+  it('stops the listening ticker when recording stops', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    const recording = await startRealRecording(recorder)
+    vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const seam = recorder.testSeam()
+    seam.audioSentSamples = 16_000
+    seam.recordedChunks = [new ArrayBuffer(32_000)]
+    seam.recordStartPerf = performance.now() - 1_000
+
+    await seam.stopRecording()
+    expect(overlayPayloads('update_overlay_state').some((payload) => payload.state === 'thinking')).toBe(true)
+    const overlayCount = overlayPayloads('update_overlay_state').length
+
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(overlayPayloads('update_overlay_state').slice(overlayCount).some((payload) => (
+      payload.state === 'listening'
+    ))).toBe(false)
+    expect(latestPayload('update_overlay_state')).toMatchObject({ state: 'thinking' })
+  })
+
+  it('restores system output right after capture stops, before the final arrives', async () => {
+    configureRealPromptFixture()
+    harness.settings.set('muteSystemAudioWhileRecording', true)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    const recording = await startRealRecording(recorder)
+    vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(harness.invoke).toHaveBeenCalledWith('mute_system_output')
+    const seam = recorder.testSeam()
+    seam.audioSentSamples = 16_000
+    seam.recordedChunks = [new ArrayBuffer(32_000)]
+    seam.recordStartPerf = performance.now() - 1_000
+
+    await seam.stopRecording()
+
+    expect(recorder.getState()).toBe('processing')
+    expect(harness.invoke.mock.calls.filter(([command]) => (
+      command === 'restore_system_output'
+    ))).toHaveLength(1)
+  })
+
+  it('cancels a short server recording, finishes its run and reconnects', async () => {
+    const provider = await switchProvider('server')
+    vi.spyOn(provider, 'isReady').mockReturnValue(false)
+    const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 804, 0.3, 'recording')
+
+    await recorder.testSeam().stopRecording()
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(recorder.testSeam().activeRunId).toBe(0)
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('shows processing duration and enables Esc for the stopped run', async () => {
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 806, 1.25, 'recording')
+
+    await recorder.testSeam().stopRecording()
+
+    expect(latestPayload('update_overlay_state')).toMatchObject({
+      state: 'thinking',
+      elapsedSec: 1.25,
+    })
+    expect(harness.invoke).toHaveBeenCalledWith('set_escape_action_mode', {
+      mode: 'cancel_processing',
+      token: 806,
+    })
+  })
+
+  it('stores the run metadata in the timeout record', async () => {
+    const provider = await switchProvider('cloud_api')
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 807, 1, 'recording')
+    const seam = recorder.testSeam()
+    seam.currentActiveAppContext = {
+      processName: 'snapshot-process',
+      windowTitle: 'Snapshot Window',
+      windowClass: 'SnapshotClass',
+    }
+    seam.currentPromptResolution = {
+      appId: 'snapshot-app',
+      appName: 'Snapshot App',
+      preset: {
+        id: 'snapshot-preset',
+        name: 'Snapshot Preset',
+        systemPrompt: 'Base',
+        builtin: true,
+      },
+      systemPrompt: 'Resolved snapshot prompt',
+      summary: 'Snapshot summary',
+    }
+
+    await seam.stopRecording()
+    await vi.advanceTimersByTimeAsync(30_500)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settleHistoryWrites()
+
+    expect(writtenRecords()).toHaveLength(1)
+    expect(writtenRecords()[0]).toMatchObject({
+      failReasonCode: 'processing_timeout',
+      processName: 'snapshot-process',
+      windowTitle: 'Snapshot Window',
+      appId: 'snapshot-app',
+      appName: 'Snapshot App',
+      promptPresetId: 'snapshot-preset',
+      promptPresetName: 'Snapshot Preset',
+      promptSummary: 'Snapshot summary',
+    })
+  })
+
+  it('inserts a late final using the probe captured at start', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 808)
+    const defaultInvoke = harness.invoke.getMockImplementation()
+    harness.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'get_probe_result') {
+        return { editable: false, hwnd: '0x1', process: 'Editor', detail: 'not_editable' }
+      }
+      return defaultInvoke?.(command, args)
+    })
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'recognized words' }),
+    ))
+
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'get_probe_result')).toBe(false)
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'fallback')).toBe(false)
+    await settleHistoryWrites()
+  })
+
+  it('skips the timeout record when the grace timer fires while a late final is writing', async () => {
+    const historyGate = deferred<void>()
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 809)
+    try {
+      await vi.advanceTimersByTimeAsync(14_000)
+      harness.addHistory.mockImplementation(() => historyGate.promise)
+      callbacks.onFinal?.(makeFinal())
+      await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(overlayPayloads('present_overlay').some((payload) => (
+        payload.failureTitle === t('recorder.processingTimeoutTitle')
+      ))).toBe(false)
+
+      historyGate.resolve()
+      await settleHistoryWrites()
+      await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+        'paste_text',
+        expect.objectContaining({ text: 'recognized words' }),
+      ))
+
+      expect(writtenRecords()).toHaveLength(1)
+      expect(writtenRecords()[0]).toMatchObject({ asrText: 'recognized words' })
+    } finally {
+      historyGate.resolve()
+      await settleHistoryWrites()
+    }
+  })
+
+  it('retires the provider session when the grace period expires', async () => {
+    const provider = await switchProvider('server')
+    vi.spyOn(provider, 'isReady').mockReturnValue(false)
+    const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 810, 1, 'recording')
+    const seam = recorder.testSeam()
+    seam.recordStartPerf = performance.now() - 1_000
+
+    await seam.stopRecording()
+    await vi.advanceTimersByTimeAsync(15_500)
+    expect(recorder.getState()).toBe('idle')
+    expect(seam.timedOutProcessingContext?.runId).toBe(810)
+
+    cancel.mockClear()
+    connect.mockClear()
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settleHistoryWrites()
+
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.failureTitle === t('recorder.processingTimeoutTitle')
+    ))).toBe(true)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the processing deadline on cleanup', async () => {
+    const recorder = new RecorderOrchestrator()
+    await enterProcessing(recorder, 811)
+
+    recorder.cleanup()
+    await vi.advanceTimersByTimeAsync(31_000)
+
+    expect(recorder.getState()).toBe('processing')
+    expect(recorder.testSeam().timedOutProcessingContext).toBeNull()
+    expect(harness.runtimeEvents).not.toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      'Processing timed out; returning to idle',
+      expect.anything(),
+    )
+  })
+
+  it('rejects a late final after the grace window and leaves the snapshot to the grace timer', async () => {
+    const recorder = new RecorderOrchestrator()
+    const runId = 812
+    const callbacks = await enterTimeoutGrace(recorder, runId)
+    const seam = recorder.testSeam()
+    const context = seam.timedOutProcessingContext
+    expect(context).not.toBeNull()
+    if (!context) throw new Error('expected a timed-out processing context')
+    vi.setSystemTime(context.timedOutAt + 15_001)
+
+    callbacks.onFinal?.(makeFinal())
+    await settleHistoryWrites()
+
+    expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+    expect(seam.timedOutProcessingContext?.runId).toBe(runId)
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settleHistoryWrites()
+
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.failureTitle === t('recorder.processingTimeoutTitle')
+    ))).toBe(true)
+    expect(writtenRecords()).toHaveLength(1)
+    expect(writtenRecords()[0]).toMatchObject({ failReasonCode: 'processing_timeout' })
+  })
+
+  it('accepts a late final exactly at the grace window boundary', async () => {
+    const recorder = new RecorderOrchestrator()
+    const runId = 813
+    const callbacks = await enterTimeoutGrace(recorder, runId)
+    const seam = recorder.testSeam()
+    const context = seam.timedOutProcessingContext
+    expect(context).not.toBeNull()
+    if (!context) throw new Error('expected a timed-out processing context')
+    vi.setSystemTime(context.timedOutAt + 15_000)
+
+    callbacks.onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+      'paste_text',
+      expect.objectContaining({ text: 'recognized words' }),
+    ))
+    await settleHistoryWrites()
+    expect(seam.timedOutProcessingContext).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settleHistoryWrites()
+
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.failureTitle === t('recorder.processingTimeoutTitle')
+    ))).toBe(false)
+    expect(writtenRecords()).toHaveLength(1)
+    expect(writtenRecords()[0]).toMatchObject({ asrText: 'recognized words' })
+  })
 })
 
 describe('microphone keep-ready', () => {
@@ -2633,5 +4378,595 @@ describe('microphone keep-ready', () => {
     await recorder.refreshRuntimeSettings()
 
     expect(harness.invoke).toHaveBeenCalledWith('mic_keeper_release')
+  })
+})
+
+describe('provider callback guards and outcomes', () => {
+  it('pushes partial ASR only while recording', () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = callbacksFor(recorder)
+    const setStreamingText = vi.spyOn(recorder.testSeam().overlayService, 'setStreamingText')
+    prepareRun(recorder, 501, 1, 'recording')
+
+    callbacks.onPartialASR?.('live partial')
+    expect(setStreamingText).toHaveBeenCalledWith('live partial')
+
+    setStreamingText.mockClear()
+    recorder.testSeam().state = 'processing'
+    callbacks.onPartialASR?.('late partial')
+    recorder.testSeam().state = 'idle'
+    callbacks.onPartialASR?.('idle partial')
+    expect(setStreamingText).not.toHaveBeenCalled()
+  })
+
+  it('treats whitespace-only ASR as an empty result', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 502, 1, 'processing')
+
+    callbacksFor(recorder).onASR?.({ text: ' \n\t ', asrMs: 7, durationSec: 1 })
+
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(true))
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({
+      asrText: '',
+      llmText: '',
+      isEmpty: true,
+      failReasonCode: 'no_transcript',
+    })
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('stops the processing timeout once an empty ASR result is terminal', async () => {
+    const historyGate = deferred<void>()
+    const recorder = new RecorderOrchestrator()
+    try {
+      await enterProcessing(recorder, 503)
+      harness.addHistory.mockReturnValueOnce(historyGate.promise)
+
+      callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 1 })
+      expect(recorder.testSeam().processingTimeoutId).toBeNull()
+      await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(31_000)
+
+      expect(recorder.getState()).toBe('processing')
+      expect(recorder.testSeam().timedOutProcessingContext).toBeNull()
+      expect(recorder.testSeam().processingTimeoutId).toBeNull()
+      expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    } finally {
+      historyGate.resolve()
+      await settleHistoryWrites()
+    }
+  })
+
+  it('keeps the canceled toast when Esc cancels while the empty history write is pending', async () => {
+    const historyGate = deferred<void>()
+    const recorder = await createInitializedRecorder()
+    try {
+      await enterProcessing(recorder, 504)
+      const showNoSpeech = vi.spyOn(recorder.testSeam().overlayService, 'showNoSpeech')
+      harness.addHistory.mockReturnValueOnce(historyGate.promise)
+
+      callbacksFor(recorder).onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+      await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+      expect(recorder.getState()).toBe('processing')
+
+      pressEscapeDuringProcessing(504)
+      expect(recorder.getState()).toBe('idle')
+      expect(recorder.testSeam().activeRunId).toBe(0)
+
+      historyGate.resolve()
+      await settleHistoryWrites()
+
+      expect(showNoSpeech).not.toHaveBeenCalled()
+      expect(overlayPayloads('present_overlay').some((payload) => (
+        String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+      ))).toBe(false)
+      expect(overlayPayloads('present_overlay').filter((payload) => (
+        String(payload.toastText).includes(t('overlay.toastCanceled'))
+      ))).toHaveLength(1)
+    } finally {
+      historyGate.resolve()
+      await settleHistoryWrites()
+    }
+  })
+
+  it('omits the empty record audio duration when there is no local audio and formats a custom ASR provider', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 505, 0, 'processing')
+    recorder.testSeam().recordedChunks = []
+
+    callbacksFor(recorder).onASR?.({
+      text: '',
+      asrMs: 3,
+      durationSec: 1,
+      asrEngine: 'openai_compat',
+      asrModel: 'custom-model-x',
+    })
+
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const record = harness.addHistory.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(record.audioDurationSec).toBeUndefined()
+    expect(record.asrProvider).toBe('openai_compat:custom-model-x')
+    await settleHistoryWrites()
+  })
+
+  it('retires the timed-out provider session and reconnects a server socket on a late final', async () => {
+    const provider = await switchProvider('server')
+    vi.spyOn(provider, 'isReady').mockReturnValue(false)
+    const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
+    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 506, 1, 'recording')
+    const seam = recorder.testSeam()
+    seam.recordStartPerf = performance.now() - 1_000
+    seam.cachedProbeResult = { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' }
+
+    await seam.stopRecording()
+    await vi.advanceTimersByTimeAsync(15_500)
+    expect(recorder.getState()).toBe('idle')
+    expect(seam.timedOutProcessingContext?.runId).toBe(506)
+
+    cancel.mockClear()
+    connect.mockClear()
+    callbacksFor(recorder).onFinal?.(makeFinal())
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(connect.mock.invocationCallOrder[0])
+    expect(seam.timedOutProcessingContext).toBeNull()
+    await settleHistoryWrites()
+  })
+
+  it('stops the processing timeout as soon as the first final arrives', async () => {
+    const historyGate = deferred<void>()
+    const recorder = new RecorderOrchestrator()
+    try {
+      await enterProcessing(recorder, 507)
+      harness.addHistory.mockReturnValueOnce(historyGate.promise)
+      harness.invoke.mockClear()
+
+      callbacksFor(recorder).onFinal?.(makeFinal())
+      expect(recorder.testSeam().processingTimeoutId).toBeNull()
+      await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+      expect(recorder.testSeam().textInsertionInFlight).toBe(false)
+      await vi.advanceTimersByTimeAsync(31_000)
+
+      expect(recorder.getState()).toBe('processing')
+      expect(recorder.testSeam().timedOutProcessingContext).toBeNull()
+      expect(recorder.testSeam().processingTimeoutId).toBeNull()
+      expect(harness.invoke.mock.calls.some(([command]) => command === 'paste_text')).toBe(false)
+
+      historyGate.resolve()
+      await vi.waitFor(() => expect(harness.invoke).toHaveBeenCalledWith(
+        'paste_text',
+        expect.objectContaining({ text: 'recognized words' }),
+      ))
+    } finally {
+      historyGate.resolve()
+      await settleHistoryWrites()
+    }
+  })
+
+  it('resets quietly when onDone arrives without results for a short recording', () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 508, 0.4)
+
+    callbacksFor(recorder).onDone?.()
+
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().activeRunId).toBe(0)
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    expect(overlayPayloads('update_overlay_state').some((payload) => payload.state === 'failure')).toBe(false)
+  })
+
+  it('disables Esc before a short recording finishes stopping after a provider error', async () => {
+    const stopGate = deferred<void>()
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 509, 0.4, 'recording')
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+    harness.invoke.mockClear()
+
+    try {
+      callbacksFor(recorder).onError?.('HTTP 500 provider failure')
+
+      expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+      expect(recorder.getState()).toBe('processing')
+      expect(harness.invoke).toHaveBeenCalledWith('set_escape_action_mode', { mode: 'off', token: 0 })
+      expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    } finally {
+      stopGate.resolve()
+      await flushMicrotasks()
+    }
+  })
+
+  it.each([
+    {
+      name: 'an idle recorder with an active run id',
+      state: 'idle' as const,
+      runId: 510,
+      activeRunId: 510,
+    },
+    {
+      name: 'a recording with an invalidated run id',
+      state: 'recording' as const,
+      runId: 510,
+      activeRunId: 0,
+    },
+  ])('ignores a provider error for $name', async ({ state, runId, activeRunId }) => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, runId, 1, 'recording')
+    recorder.testSeam().state = state
+    recorder.testSeam().activeRunId = activeRunId
+
+    callbacksFor(recorder).onError?.('HTTP 500 provider failure')
+    await settleHistoryWrites()
+
+    expect(recorder.getState()).toBe(state)
+    expect(recorder.testSeam().activeRunId).toBe(activeRunId)
+    expect(harness.stopCapture).not.toHaveBeenCalled()
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+  })
+
+  it('ignores an empty ASR result outside processing', async () => {
+    const recorder = new RecorderOrchestrator()
+    const callbacks = await enterTimeoutGrace(recorder, 511)
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().timedOutProcessingContext?.runId).toBe(511)
+
+    callbacks.onASR?.({ text: '', asrMs: 4, durationSec: 1 })
+    await settleHistoryWrites()
+
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().activeRunId).toBe(511)
+    expect(recorder.testSeam().timedOutProcessingContext?.runId).toBe(511)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+    expect(overlayPayloads('present_overlay').some((payload) => (
+      payload.state === 'toast' && String(payload.toastText).includes(t('overlay.toastNoSpeech'))
+    ))).toBe(false)
+  })
+
+  it('updates the onDone failure card recovery after history is saved', async () => {
+    const historyGate = deferred<void>()
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 512, 1)
+    harness.addHistory.mockReturnValueOnce(historyGate.promise)
+
+    try {
+      callbacksFor(recorder).onDone?.()
+      expect(overlayPayloads('present_overlay').some((payload) => (
+        payload.state === 'failure' && payload.cardToken === 512
+      ))).toBe(true)
+      await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+      expect(overlayPayloads('update_overlay_state').some((payload) => (
+        payload.state === 'failure' && payload.cardToken === 512 && payload.failureRecovery === 'history'
+      ))).toBe(false)
+
+      historyGate.resolve()
+      await vi.waitFor(() => expect(overlayPayloads('update_overlay_state').some((payload) => (
+        payload.state === 'failure' && payload.cardToken === 512 && payload.failureRecovery === 'history'
+      ))).toBe(true))
+    } finally {
+      historyGate.resolve()
+      await settleHistoryWrites()
+    }
+  })
+
+  it('shows the Deepgram keyterm toast when the empty ASR result carries the warning', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 513, 1, 'processing')
+
+    callbacksFor(recorder).onASR?.({
+      text: '',
+      asrMs: 10,
+      durationSec: 1,
+      asrWarning: DEEPGRAM_KEYTERM_LIMIT,
+    })
+    await vi.waitFor(() => expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'toast')).toBe(true))
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: `${t('overlay.toastNoSpeech')} · ${t('asr.deepgramKeytermLimitToast')}`,
+      toastTone: 'warn',
+    })
+  })
+
+  it('ignores onDone while recording', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 514, 1, 'recording')
+
+    callbacksFor(recorder).onDone?.()
+    await flushMicrotasks()
+
+    expect(recorder.getState()).toBe('recording')
+    expect(recorder.testSeam().activeRunId).toBe(514)
+    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
+    expect(harness.addHistory).not.toHaveBeenCalled()
+  })
+
+  it('restores system output immediately when a provider error stops a muted recording', async () => {
+    configureRealPromptFixture()
+    harness.settings.set('muteSystemAudioWhileRecording', true)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    const stopGate = deferred<void>()
+    harness.stopCapture.mockReturnValueOnce(stopGate.promise)
+
+    try {
+      await vi.advanceTimersByTimeAsync(250)
+      expect(harness.invoke).toHaveBeenCalledWith('mute_system_output')
+      const restoresBefore = harness.invoke.mock.calls.filter(([command]) => command === 'restore_system_output').length
+      expect(restoresBefore).toBe(0)
+
+      callbacksFor(recorder).onError?.('provider failure')
+
+      expect(recorder.getState()).toBe('processing')
+      expect(harness.stopCapture).toHaveBeenCalledTimes(1)
+      expect(harness.invoke.mock.calls.filter(([command]) => command === 'restore_system_output')).toHaveLength(1)
+    } finally {
+      stopGate.resolve()
+      await flushMicrotasks()
+      recorder.cleanup()
+    }
+  })
+})
+
+describe('recording accumulator', () => {
+  function zerosFrame() {
+    return new Int16Array(4_000)
+  }
+
+  function positiveFrame() {
+    return new Int16Array(4_000).fill(1_000)
+  }
+
+  function alternatingPeakFrame() {
+    const frame = new Int16Array(4_000)
+    for (let index = 0; index < frame.length; index += 2) frame[index] = -16_384
+    return frame
+  }
+
+  function captureAt(index: number) {
+    const call = harness.startCapture.mock.calls[index]
+    if (!call) throw new Error(`Expected capture call ${index}`)
+    return {
+      onData: call[1] as (buffer: ArrayBuffer) => void,
+      onFrame: call[3] as (frame: Int16Array) => void,
+    }
+  }
+
+  async function startRecorderWithHistory() {
+    configureRealPromptFixture()
+    harness.settings.set('historyEnabled', true)
+    harness.settings.set('audioRetentionEnabled', true)
+    const storage = installHistoryStorage()
+    // The fake clock starts at 0, and elapsedSecFromPerf treats a zero start as "not
+    // started", which would make the hold time 0.
+    await vi.advanceTimersByTimeAsync(2_000)
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    return { recorder, storage }
+  }
+
+  async function finishFirstRecording(recorder: RecorderOrchestrator) {
+    await recorder.testSeam().stopRecording()
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 0.5 })
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    await settleHistoryWrites()
+  }
+
+  it('records real PCM statistics, history duration, and copied audio for an empty ASR result', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const recording = await startRealRecording(recorder)
+    const stop = vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const { onData, onFrame } = captureAt(0)
+    const audioBytes = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])
+    const audio = audioBytes.buffer as ArrayBuffer
+
+    onData(audio)
+    audioBytes.fill(0)
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await recorder.testSeam().stopRecording()
+
+    expect(stop).toHaveBeenCalledWith(expect.objectContaining({
+      pttHoldMs: 1_500,
+      audioStats: {
+        avgRms: 0.128,
+        peakRms: 0.3536,
+        peakAmplitude: 0.5,
+        silenceRatio: 0.333,
+        totalFrames: 3,
+      },
+    }))
+
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 0.5 })
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({
+      durationSec: 1.5,
+      audioDurationSec: 0.75,
+      isEmpty: true,
+    })
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[0]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(1)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(recorder.getState()).toBe('idle')
+  })
+
+  it('saves every audio chunk of a recording in arrival order', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const recording = await startRealRecording(recorder)
+    vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const { onData, onFrame } = captureAt(0)
+    const firstBytes = Uint8Array.from([1, 2, 3])
+    const secondBytes = Uint8Array.from([4, 5])
+
+    onData(firstBytes.buffer as ArrayBuffer)
+    onData(secondBytes.buffer as ArrayBuffer)
+    firstBytes.fill(0)
+    secondBytes.fill(0)
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await recorder.testSeam().stopRecording()
+
+    callbacksFor(recorder).onASR?.({ text: '', asrMs: 5, durationSec: 0.5 })
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await settleHistoryWrites()
+
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[0]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(2)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([1, 2, 3])
+    expect(Array.from(new Uint8Array(savedChunks[1]!))).toEqual([4, 5])
+  })
+
+  it('reports only the second recording frame statistics after an earlier run', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const first = await startRealRecording(recorder)
+    const stop = vi.spyOn(first.provider, 'stop').mockReturnValue(true)
+    const firstCapture = captureAt(0)
+    firstCapture.onFrame(zerosFrame())
+    firstCapture.onFrame(positiveFrame())
+    firstCapture.onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await finishFirstRecording(recorder)
+    stop.mockClear()
+
+    await startRealRecording(recorder)
+    const seam = recorder.testSeam()
+    firstCapture.onData(Uint8Array.from([7, 7]).buffer as ArrayBuffer)
+    firstCapture.onFrame(new Int16Array(4_000).fill(30_000))
+    expect(seam.audioSentSamples).toBe(0)
+    expect(seam.recordedChunks).toEqual([])
+    const secondCapture = captureAt(1)
+    secondCapture.onFrame(new Int16Array(6_000).fill(2_000))
+    secondCapture.onFrame(new Int16Array(6_000).fill(-4_000))
+    await recorder.testSeam().stopRecording()
+
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(seam.audioSentSamples).toBe(12_000)
+    expect(stop).toHaveBeenCalledWith(expect.objectContaining({
+      audioStats: {
+        avgRms: 0.0916,
+        peakRms: 0.1221,
+        peakAmplitude: 0.1221,
+        silenceRatio: 0,
+        totalFrames: 2,
+      },
+    }))
+  })
+
+  it('writes only the second recording audio when a provider error arrives before stop', async () => {
+    const { recorder } = await startRecorderWithHistory()
+    const first = await startRealRecording(recorder)
+    const stop = vi.spyOn(first.provider, 'stop').mockReturnValue(true)
+    const firstCapture = captureAt(0)
+    firstCapture.onData(Uint8Array.from([1, 1, 1, 1]).buffer as ArrayBuffer)
+    firstCapture.onFrame(zerosFrame())
+    firstCapture.onFrame(positiveFrame())
+    firstCapture.onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await finishFirstRecording(recorder)
+    stop.mockClear()
+
+    await startRealRecording(recorder)
+    const secondCapture = captureAt(1)
+    secondCapture.onData(Uint8Array.from([9, 8, 7, 6]).buffer as ArrayBuffer)
+    secondCapture.onFrame(new Int16Array(6_000).fill(2_000))
+    secondCapture.onFrame(new Int16Array(6_000).fill(-4_000))
+    callbacksFor(recorder).onError?.('HTTP 500 provider failure')
+
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(2))
+    await settleHistoryWrites()
+
+    expect(harness.addHistory.mock.calls[1]?.[0]).toMatchObject({
+      durationSec: 0.75,
+      audioDurationSec: 0.75,
+      isEmpty: true,
+    })
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(2)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[1]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(1)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([9, 8, 7, 6])
+  })
+
+  it('uses recorded audio duration when the microphone source hint expires during processing', async () => {
+    configureRealPromptFixture()
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    await startRealRecording(recorder)
+    const { onFrame } = captureAt(0)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.micSourceLabel === 'Microphone'
+    ))).toBe(true)
+
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await recorder.testSeam().stopRecording()
+    expect(recorder.getState()).toBe('processing')
+
+    harness.invoke.mockClear()
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.micSourceLabel === ''
+    ))).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(overlayPayloads('update_overlay_state').some((payload) => (
+      payload.state === 'thinking' && payload.elapsedSec === 0.75 && payload.micSourceLabel === ''
+    ))).toBe(true)
+  })
+
+  it('keeps the stop snapshot through a real timeout and late final', async () => {
+    harness.settings.set('suppressLateFinalInsertion', true)
+    const { recorder } = await startRecorderWithHistory()
+    const recording = await startRealRecording(recorder)
+    const stop = vi.spyOn(recording.provider, 'stop').mockReturnValue(true)
+    const { onData, onFrame } = captureAt(0)
+    onData(Uint8Array.from([5, 6, 7, 8]).buffer as ArrayBuffer)
+    onFrame(zerosFrame())
+    onFrame(positiveFrame())
+    onFrame(alternatingPeakFrame())
+    await vi.advanceTimersByTimeAsync(1_500)
+    await recorder.testSeam().stopRecording()
+    expect(recorder.getState()).toBe('processing')
+
+    await vi.advanceTimersByTimeAsync(30_500)
+
+    expect(recorder.getState()).toBe('idle')
+    expect(recorder.testSeam().timedOutProcessingContext).toMatchObject({
+      runId: recording.runId,
+      audioDurationSec: 0.75,
+      wallTimeSec: 1.5,
+    })
+    callbacksFor(recorder).onFinal?.(makeFinal())
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(recorder.testSeam().finalizingLateRunId).toBe(0))
+    await settleHistoryWrites()
+
+    expect(harness.addHistory.mock.calls[0]?.[0]).toMatchObject({
+      asrText: 'recognized words',
+      llmText: 'recognized words',
+      durationSec: 1.5,
+      audioDurationSec: 0.75,
+    })
+    expect(harness.saveRecordingAudio).toHaveBeenCalledTimes(1)
+    const savedChunks = harness.saveRecordingAudio.mock.calls[0]?.[1] as ArrayBuffer[]
+    expect(savedChunks).toHaveLength(1)
+    expect(Array.from(new Uint8Array(savedChunks[0]!))).toEqual([5, 6, 7, 8])
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(harness.invoke.mock.calls.filter(([command]) => command === 'paste_text')).toHaveLength(0)
   })
 })

@@ -37,7 +37,8 @@ vi.mock('../../audio', () => ({
 }))
 vi.mock('@/services/transcription', () => ({ getProvider: () => state.provider }))
 
-import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { RecorderOrchestrator, type RecorderOrchestratorTestSeam } from '../RecorderOrchestrator'
+import { t } from '@/i18n'
 
 describe('file transcription recorder admission', () => {
   beforeEach(() => {
@@ -99,6 +100,37 @@ describe('file transcription recorder admission', () => {
     })
     await starting
     recorder.cleanup()
+  })
+
+  it.each([
+    {
+      name: 'finalizingLateRunId',
+      busy: (seam: RecorderOrchestratorTestSeam) => {
+        seam.finalizingLateRunId = 82
+      },
+    },
+    {
+      name: 'timedOutProcessingContext',
+      busy: (seam: RecorderOrchestratorTestSeam) => {
+        seam.timedOutProcessingContext = {
+          runId: 83,
+          timedOutAt: 0,
+          workMode: 'cloud_api',
+          audioDurationSec: 0,
+          wallTimeSec: 0,
+          suppressLateFinalInsertion: false,
+          promptResolution: null,
+          appContext: null,
+          audioChunks: [],
+          probeResult: null,
+        }
+      },
+    },
+  ])('rejects file admission while an idle recorder still owns $name', ({ busy }) => {
+    const recorder = new RecorderOrchestrator()
+    busy(recorder.testSeam())
+
+    expect(() => recorder.reserveFileTranscription()).toThrow(t('filesBusy'))
   })
 
   it('allows cloud dictation to continue while a file owns local admission', async () => {

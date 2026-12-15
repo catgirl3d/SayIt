@@ -51,38 +51,29 @@ vi.mock('../../transcription', () => ({ getProvider: vi.fn(() => provider) }))
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { getDefault } from '@/services/defaults'
 
-type TestOrchestrator = Record<string, unknown> & {
-  activeRunId: number
-  overlayService: { showNoSpeech: ReturnType<typeof vi.fn> }
-}
-
-function callbacksFor(recorder: RecorderOrchestrator | TestOrchestrator): TranscriptionCallbacks {
-  return (recorder as RecorderOrchestrator).testSeam().buildProviderCallbacks()
+function callbacksFor(recorder: RecorderOrchestrator): TranscriptionCallbacks {
+  return recorder.testSeam().buildProviderCallbacks()
 }
 
 function createOrchestrator() {
-  const orchestrator = Object.create(RecorderOrchestrator.prototype) as TestOrchestrator
+  const orchestrator = new RecorderOrchestrator()
+  const seam = orchestrator.testSeam()
+  seam.activeRunId = 7
+  seam.audioSentSamples = 32_000
+  seam.processingTimeoutId = null
+  seam.recordedChunks = []
+  seam.state = 'processing'
+  seam.wallTimeAtStopSec = 2
   Object.assign(orchestrator, {
-    activeRunId: 7,
-    audioSentSamples: 32000,
-    currentActiveAppContext: null,
-    currentPromptResolution: null,
-    finalHandledInCurrentRun: false,
-    processingTimeoutId: null,
-    recordedChunks: [],
-    state: 'processing',
-    userStatsRefreshVersion: 0,
-    wallTimeAtStopSec: 2,
+    finishRun: vi.fn(),
+    resetToIdle: vi.fn(),
+    buildHistoryMetadata: vi.fn().mockReturnValue({}),
+    buildProviderMetadata: vi.fn().mockResolvedValue({}),
+    handleTextInsertion: vi.fn().mockResolvedValue(undefined),
+    overlayService: {
+      showNoSpeech: vi.fn(),
+    },
   })
-  orchestrator.clearProcessingTimeout = vi.fn()
-  orchestrator.finishRun = vi.fn()
-  orchestrator.resetToIdle = vi.fn()
-  orchestrator.buildHistoryMetadata = vi.fn().mockReturnValue({})
-  orchestrator.buildProviderMetadata = vi.fn().mockResolvedValue({})
-  orchestrator.handleTextInsertion = vi.fn().mockResolvedValue(undefined)
-  orchestrator.overlayService = {
-    showNoSpeech: vi.fn(),
-  }
   return orchestrator
 }
 
@@ -183,18 +174,22 @@ describe('usage recording', () => {
 
     callbacksFor(orchestrator).onFinal?.({ ...FINAL, asrText: '', llmText: '' })
 
-    await vi.waitFor(() => expect(orchestrator.overlayService.showNoSpeech).toHaveBeenCalled())
+    await vi.waitFor(() => expect(orchestrator.testSeam().overlayService.showNoSpeech).toHaveBeenCalled())
     expect(store.recordUsage).not.toHaveBeenCalled()
   })
 
   it('keeps delivering text and skips the stats event when recording fails', async () => {
     const orchestrator = createOrchestrator()
+    const handleTextInsertion = Reflect.get(orchestrator, 'handleTextInsertion') as ReturnType<typeof vi.fn>
     mockSettings(false)
     store.recordUsage.mockRejectedValue(new Error('db unavailable'))
 
     callbacksFor(orchestrator).onFinal?.(FINAL)
 
-    await vi.waitFor(() => expect(orchestrator.handleTextInsertion).toHaveBeenCalled())
+    await vi.waitFor(() => expect(handleTextInsertion).toHaveBeenCalledWith(
+      'hello',
+      expect.objectContaining({ runId: 7 }),
+    ))
     await vi.waitFor(() => expect(store.recordUsage).toHaveBeenCalledTimes(1))
     expect(bridge.emit).not.toHaveBeenCalledWith('stats-updated')
   })

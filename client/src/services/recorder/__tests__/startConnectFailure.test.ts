@@ -195,3 +195,60 @@ describe('recording start when the connection fails during capture setup', () =>
     }
   })
 })
+
+describe('recording start admission and failure handling', () => {
+  it('reports a microphone failure with the microphone-specific overlay message', async () => {
+    harness.startCapture.mockRejectedValueOnce(new Error('microphone unavailable'))
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+
+      expect(harness.provider.start).not.toHaveBeenCalled()
+      expect(recorder.getState()).toBe('idle')
+      expect(presentedOverlayErrors()).toContainEqual(
+        expect.objectContaining({ errorMessage: t('recorder.microphoneUnavailable') }),
+      )
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('rolls back a rejected sendStart and allows the next recording', async () => {
+    harness.provider.start.mockReturnValueOnce(false)
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+
+      expect(harness.provider.cancel).toHaveBeenCalled()
+      expect(harness.stopCapture).toHaveBeenCalled()
+      expect(recorder.getState()).toBe('idle')
+      expect(presentedOverlayErrors()).toContainEqual(
+        expect.objectContaining({ errorMessage: t('recorder.startFailed') }),
+      )
+
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(2))
+      expect(recorder.getState()).toBe('recording')
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('rejects a not-ready provider before native context capture and requests a reconnect', async () => {
+    harness.provider.isReady.mockReturnValue(false)
+    const recorder = await createRecorder()
+    harness.invoke.mockClear()
+    try {
+      await recorder.startRecording()
+
+      expect(harness.provider.connect).toHaveBeenCalled()
+      expect(harness.invoke.mock.calls.some(([command]) => command === 'get_recording_context')).toBe(false)
+      expect(recorder.testSeam().activeRunId).toBe(0)
+      expect(presentedOverlayErrors()).toContainEqual(
+        expect.objectContaining({ errorMessage: t('recorder.serverDisconnected') }),
+      )
+    } finally {
+      recorder.cleanup()
+    }
+  })
+})
