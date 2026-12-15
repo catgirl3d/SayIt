@@ -4678,6 +4678,31 @@ describe('stop and processing timeout', () => {
     expect(recorder.getState()).toBe('idle')
   })
 
+  it.each([
+    { stage: 'recording', pressEscape: pressEscapeWhileRecording },
+    { stage: 'processing', pressEscape: pressEscapeDuringProcessing },
+  ] as const)('reopens the server connection after Esc during $stage', async ({ stage, pressEscape }) => {
+    const provider = await switchProvider('server')
+    let connected = true
+    vi.spyOn(provider, 'isReady').mockImplementation(() => connected)
+    vi.spyOn(provider, 'connect').mockImplementation(async () => { connected = true })
+    vi.spyOn(provider, 'cancel').mockImplementation(() => { connected = false })
+    vi.spyOn(provider, 'disconnect').mockImplementation(() => undefined)
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    prepareRun(recorder, 805, 1, 'recording')
+    if (stage === 'processing') await testSeam(recorder).stopRecording()
+    expect(recorder.getState()).toBe(stage)
+
+    pressEscape(805)
+
+    await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+    expect(provider.cancel).toHaveBeenCalledTimes(1)
+    expect(provider.isReady()).toBe(true)
+    recorder.cleanup()
+  })
+
   it('shows processing duration and enables Esc for the stopped run', async () => {
     const provider = await switchProvider('cloud_api')
     vi.spyOn(provider, 'stop').mockReturnValue(true)
