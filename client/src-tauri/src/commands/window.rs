@@ -1,7 +1,16 @@
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
+use crate::storage::Storage;
 use crate::window::WindowState;
+
+/// Re-applies the saved window icon to the main window after the setting changes.
+#[tauri::command]
+pub fn refresh_main_window_icon(app: AppHandle, storage: State<'_, Storage>) -> Result<(), String> {
+    let variant = crate::window_icon::apply_saved_icon(&app, storage.inner())?;
+    log::info!("[window-icon] applied {}", variant.as_str());
+    Ok(())
+}
 
 // IMPORTANT: 创建 WebView 的命令必须是 async，避免 Windows 主线程死锁。
 #[tauri::command]

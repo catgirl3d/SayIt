@@ -26,6 +26,11 @@ export function close() {
   getCurrentWindow().close()
 }
 
+/** Re-applies the saved taskbar icon to the running main window. */
+export function refreshMainWindowIcon() {
+  return invoke<void>('refresh_main_window_icon')
+}
+
 // ─── Overlay ───
 
 /**

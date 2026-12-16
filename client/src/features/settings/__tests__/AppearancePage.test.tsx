@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   setSetting: vi.fn(),
   refreshOverlaySettings: vi.fn(),
   setStreamingDisplayCache: vi.fn(),
+  refreshMainWindowIcon: vi.fn(),
 }))
 
 vi.mock('@/services/store', () => ({
@@ -23,6 +24,14 @@ vi.mock('@/services/recorder', () => ({
   refreshOverlaySettings: (...args: unknown[]) => mocks.refreshOverlaySettings(...args),
   setStreamingDisplayCache: (...args: unknown[]) => mocks.setStreamingDisplayCache(...args),
 }))
+
+vi.mock('@/services/bridge', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/bridge')>()
+  return {
+    ...actual,
+    refreshMainWindowIcon: (...args: unknown[]) => mocks.refreshMainWindowIcon(...args),
+  }
+})
 
 vi.mock('@tauri-apps/plugin-shell', () => ({ open: vi.fn() }))
 
@@ -45,11 +54,13 @@ beforeEach(() => {
   mocks.setSetting.mockReset().mockResolvedValue(undefined)
   mocks.refreshOverlaySettings.mockReset().mockResolvedValue(undefined)
   mocks.setStreamingDisplayCache.mockReset()
+  mocks.refreshMainWindowIcon.mockReset().mockResolvedValue(undefined)
 })
 
 afterEach(() => {
   vi.useRealTimers()
   delete document.documentElement.dataset.motion
+  vi.restoreAllMocks()
 })
 
 describe('AppearancePage custom wave saving', () => {
@@ -140,6 +151,101 @@ describe('AppearancePage interface animations', () => {
     const toggle = await screen.findByRole('switch', { name: 'Interface animations' })
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
     expect(document.documentElement.dataset.motion).toBe('off')
+  })
+})
+
+describe('AppearancePage taskbar icon', () => {
+  it('selects the square variant by default without writing or applying it on mount', async () => {
+    render(<AppearancePage />)
+
+    const square = await screen.findByRole('radio', { name: 'Dark square' })
+    expect(square.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('radio', { name: 'Without background' }).getAttribute('aria-checked')).toBe('false')
+    expect(mocks.setSetting).not.toHaveBeenCalled()
+    expect(mocks.refreshMainWindowIcon).not.toHaveBeenCalled()
+  })
+
+  it('selects the saved plain variant', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'ui.windowIcon') return 'plain'
+      return getDefault(key, fallback)
+    })
+
+    render(<AppearancePage />)
+
+    const plain = await screen.findByRole('radio', { name: 'Without background' })
+    expect(plain.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('radio', { name: 'Dark square' }).getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('falls back to the square variant for an unknown saved value', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'ui.windowIcon') return 'transparent'
+      return getDefault(key, fallback)
+    })
+
+    render(<AppearancePage />)
+
+    const square = await screen.findByRole('radio', { name: 'Dark square' })
+    expect(square.getAttribute('aria-checked')).toBe('true')
+    expect(mocks.setSetting).not.toHaveBeenCalled()
+  })
+
+  it('saves the chosen variant and then refreshes the window icon', async () => {
+    const order: string[] = []
+    mocks.setSetting.mockImplementation(async () => { order.push('save') })
+    mocks.refreshMainWindowIcon.mockImplementation(async () => { order.push('apply') })
+
+    render(<AppearancePage />)
+
+    const plain = await screen.findByRole('radio', { name: 'Without background' })
+    fireEvent.click(plain)
+
+    await waitFor(() => expect(mocks.refreshMainWindowIcon).toHaveBeenCalledTimes(1))
+    expect(mocks.setSetting).toHaveBeenCalledWith('ui.windowIcon', 'plain')
+    expect(order).toEqual(['save', 'apply'])
+    expect(plain.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('keeps the previous variant and does not apply it when saving fails', async () => {
+    mocks.setSetting.mockRejectedValueOnce(new Error('disk full'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    render(<AppearancePage />)
+
+    const plain = await screen.findByRole('radio', { name: 'Without background' })
+    fireEvent.click(plain)
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Could not save the icon setting.'))
+    expect(screen.getByRole('radio', { name: 'Dark square' }).getAttribute('aria-checked')).toBe('true')
+    expect(mocks.refreshMainWindowIcon).not.toHaveBeenCalled()
+  })
+
+  it('keeps the saved variant and reports when applying it fails', async () => {
+    mocks.refreshMainWindowIcon.mockRejectedValueOnce(new Error('main window is unavailable'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    render(<AppearancePage />)
+
+    const plain = await screen.findByRole('radio', { name: 'Without background' })
+    fireEvent.click(plain)
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(
+      'Saved, but the icon could not be changed right now. It will apply after a restart.',
+    ))
+    expect(plain.getAttribute('aria-checked')).toBe('true')
+    expect(mocks.setSetting).toHaveBeenCalledWith('ui.windowIcon', 'plain')
+  })
+
+  it('does not save or apply when the active variant is clicked again', async () => {
+    render(<AppearancePage />)
+
+    const square = await screen.findByRole('radio', { name: 'Dark square' })
+    fireEvent.click(square)
+    await waitFor(() => expect(square.getAttribute('aria-checked')).toBe('true'))
+
+    expect(mocks.setSetting).not.toHaveBeenCalled()
+    expect(mocks.refreshMainWindowIcon).not.toHaveBeenCalled()
   })
 })
 

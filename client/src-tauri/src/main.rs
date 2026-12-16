@@ -16,6 +16,7 @@ mod providers;
 mod storage;
 mod tray_theme;
 mod window;
+mod window_icon;
 
 use context::ContextDetector;
 use keyboard::KeyboardHookManager;
@@ -492,18 +493,25 @@ fn main() {
             // 复现后翻 sayit.log 找最后一次正常快照和第一次异常快照之间的时间窗。
             keyboard::spawn_health_watchdog();
 
-            // 设置窗口图标（用 ICO 文件，包含多尺寸帧，Windows 自动选最合适的）
-            // 并根据启动方式决定是否显示主窗口：
-            // 开机自启会带 --minimized 参数 → 保持隐藏，静默停留在托盘
-            // 用户手动打开则正常显示（窗口配置为 visible:false，需显式 show）
+            // Apply the saved window icon, then decide whether to show the main window based on
+            // how the app was launched: autostart passes --minimized, so it stays hidden in the
+            // tray; a manual launch shows the window (configured visible:false, so it needs an
+            // explicit show).
             let launched_minimized = std::env::args().any(|arg| arg == "--minimized");
-            // 自动更新安装完成后，看门人进程会带 --open-about 重新拉起本程序，
-            // 用于自动打开并跳转到关于页，让用户能确认更新已生效。
+            // After an automatic update install, the watchdog process relaunches the app with
+            // --open-about so it opens on the About page and the user can confirm the update
+            // took effect.
             let launched_open_about = std::env::args().any(|arg| arg == "--open-about");
             if let Some(main_window) = app.get_webview_window("main") {
-                let ico_bytes = include_bytes!("../icons/icon.ico");
-                if let Ok(icon) = tauri::image::Image::from_bytes(ico_bytes) {
-                    let _ = main_window.set_icon(icon);
+                let storage: tauri::State<Storage> = app.state();
+                let variant = window_icon::variant_from_storage(storage.inner());
+                if let Err(error) = window_icon::apply_to_window(&main_window, variant) {
+                    log::warn!(
+                        "[window-icon] failed to set the startup {} icon: {error}",
+                        variant.as_str()
+                    );
+                } else {
+                    log::info!("[window-icon] startup icon={}", variant.as_str());
                 }
 
                 #[cfg(target_os = "windows")]
@@ -862,6 +870,7 @@ fn main() {
             commands::window::overlay_render_ack,
             commands::window::get_overlay_health,
             commands::window::overlay_pong,
+            commands::window::refresh_main_window_icon,
             // Paste / Context
             commands::paste::paste_text,
             commands::paste::get_probe_result,

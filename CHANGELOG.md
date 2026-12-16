@@ -23,6 +23,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Desktop Client
 - Gemini Live is now available as a live-caption recognition option that shows text as you speak.
+- Appearance now lets you choose between the dark square and the background-free icon for the running app on the taskbar; Start menu and desktop shortcuts keep the built-in icon.
 
 ### Changed
 #### Desktop Client

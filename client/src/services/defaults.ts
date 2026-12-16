@@ -220,6 +220,11 @@ export const DEFAULTS: Record<string, unknown> = {
   // running, and the OS reduce-motion setting is not consulted. Options: true | false
   'ui.animations': true,
 
+  // ── Window icon ──
+  // Icon of the running main window on the taskbar. The icon embedded in the executable
+  // (Start menu, desktop and shortcuts) does not change. Options: 'square' | 'plain'
+  'ui.windowIcon': 'square',
+
   // ── Overlay window ──
   overlayWaveTheme: DEFAULT_WAVE_THEME, // Options: 'black-rainbow' | 'black-blue' | 'black-white' | 'custom'
   // Colors used when overlayWaveTheme is 'custom': { mode: 'solid' | 'gradient', from: '#rrggbb', to: '#rrggbb' }.

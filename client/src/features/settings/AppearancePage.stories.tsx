@@ -25,6 +25,10 @@ const meta = {
         overlayWaveTheme: 'black-blue',
         overlayWidth: 'long',
         'ui.animations': true,
+        'ui.windowIcon': 'square',
+      },
+      commands: {
+        refresh_main_window_icon: () => undefined,
       },
     },
   },
@@ -53,6 +57,81 @@ export const ToggleAnimations: Story = {
     await expect(toggle).toHaveAttribute('aria-checked', 'true')
     await expect(document.documentElement.dataset.motion).not.toBe('off')
     await waitFor(() => expect(storeSetCalled('ui.animations', true)).toBe(true))
+  },
+}
+
+export const SwitchWindowIcon: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const square = await canvas.findByRole('radio', { name: 'Dark square' })
+    const plain = canvas.getByRole('radio', { name: 'Without background' })
+
+    await expect(square).toHaveAttribute('aria-checked', 'true')
+    await expect(plain).toHaveAttribute('aria-checked', 'false')
+
+    await userEvent.click(plain)
+
+    await expect(plain).toHaveAttribute('aria-checked', 'true')
+    await expect(square).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(storeSetCalled('ui.windowIcon', 'plain')).toBe(true))
+    await waitFor(() => expect(getTauriJournal().calls.some(({ command }) => command === 'refresh_main_window_icon')).toBe(true))
+  },
+}
+
+export const WindowIconWithoutBackground: Story = {
+  parameters: {
+    tauri: {
+      settings: {
+        overlayShowDuration: true,
+        streamingDisplayEnabled: true,
+        overlayWaveTheme: 'black-blue',
+        overlayWidth: 'long',
+        'ui.animations': true,
+        'ui.windowIcon': 'plain',
+      },
+      commands: {
+        refresh_main_window_icon: () => undefined,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const plain = await canvas.findByRole('radio', { name: 'Without background' })
+    await expect(plain).toHaveAttribute('aria-checked', 'true')
+    await expect(canvas.getByRole('radio', { name: 'Dark square' })).toHaveAttribute('aria-checked', 'false')
+    await expect(getTauriJournal().calls.some(({ command }) => command === 'refresh_main_window_icon')).toBe(false)
+  },
+}
+
+export const WindowIconApplyFailed: Story = {
+  parameters: {
+    tauri: {
+      settings: {
+        overlayShowDuration: true,
+        streamingDisplayEnabled: true,
+        overlayWaveTheme: 'black-blue',
+        overlayWidth: 'long',
+        'ui.animations': true,
+        'ui.windowIcon': 'square',
+      },
+      commands: {
+        refresh_main_window_icon: () => {
+          throw new Error('main window is unavailable')
+        },
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const plain = await canvas.findByRole('radio', { name: 'Without background' })
+
+    await userEvent.click(plain)
+
+    await expect(plain).toHaveAttribute('aria-checked', 'true')
+    await expect(await canvas.findByRole('alert')).toHaveTextContent(
+      'Saved, but the icon could not be changed right now. It will apply after a restart.',
+    )
+    await waitFor(() => expect(storeSetCalled('ui.windowIcon', 'plain')).toBe(true))
   },
 }
 
