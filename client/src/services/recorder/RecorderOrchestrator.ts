@@ -983,11 +983,13 @@ export class RecorderOrchestrator {
     // Wait for an in-flight open or close, not the whole route lookup. The invalidated run
     // cannot open another stream while cleanup waits.
     const captureOperation = capture?.inFlight()
+    let micFailed = false
     if (captureOperation) {
       try {
         await captureOperation
       } catch (captureError) {
-        if (captureError !== error) {
+        micFailed = captureError === error
+        if (!micFailed) {
           addRuntimeEvent('warn', 'audio', 'Capture operation also failed during recording start', { error: String(captureError) })
         }
       }
@@ -999,12 +1001,7 @@ export class RecorderOrchestrator {
     }
     this.connection.retireSession(provider)
     // Show the error in the overlay so the user knows what happened.
-    const errMsg = String(error)
-    if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: matches the underlying Chinese error text
-      this.overlayService.showError(t('recorder.microphoneUnavailable'))
-    } else {
-      this.overlayService.showError(t('recorder.startFailed'))
-    }
+    this.overlayService.showError(t(micFailed ? 'recorder.microphoneUnavailable' : 'recorder.startFailed'))
     this.resetToIdle({ keepOverlay: true })
   }
 
