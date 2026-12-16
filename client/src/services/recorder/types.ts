@@ -72,12 +72,13 @@ export interface OverlayCommonPayload {
   recordingWidth?: number
   barCount?: number
   /**
-   * 界面语言，随每次 overlay 更新一起下发。
+   * UI language, sent with every overlay update.
    *
-   * 悬浮窗是**独立的 React 根**，读不到主窗的内存状态；而它必须在按下快捷键后
-   * 立刻出现，不能为了读一次设置加一条异步初始化（overlay 创建本身就脆，
-   * 见 pitfalls 7）。所以复用这条现成通道 —— payload 在 Rust 侧是不透明 JSON，
-   * 多带一个字段是零成本的。
+   * The overlay is a **separate React root** and cannot read the main window's in-memory state.
+   * It must also appear the moment the shortcut is pressed, so it cannot wait for an async
+   * initialization just to read one setting (creating the overlay is fragile as it is). It
+   * therefore reuses this existing channel: the payload is opaque JSON on the Rust side, so one
+   * more field costs nothing.
    */
   locale?: string
 }
@@ -95,10 +96,11 @@ export interface PTTEventPayload {
 }
 
 /**
- * 单次录音上限（秒）。到点会自动结束本次录音并进入识别。
+ * Longest single recording, in seconds. At the limit the recording ends by itself and goes on to
+ * recognition.
  *
- * ⚠️ 必须与 Rust 侧 `keyboard/mod.rs` 的 HARD_RELEASE_AFTER_SECS 保持一致
- * （按住说话的硬释放在 Rust 看门狗里；免提的自动停止在 RecorderOrchestrator）。
+ * ⚠️ Must match HARD_RELEASE_AFTER_SECS in `keyboard/mod.rs` on the Rust side: the watchdog there
+ * releases a held push-to-talk key, and dictationHotkeys.ts stops a hands-free recording.
  */
 export const MAX_RECORDING_SEC = 300
 
@@ -110,10 +112,11 @@ export function normalizeAiMinDurationSec(value: unknown): number {
   return Math.max(0, Math.min(MAX_RECORDING_SEC, Number(value) || 0))
 }
 
-/** 距上限还剩多少秒时，计时区改为显示倒计时（提醒即将到点） */
+/** This many seconds before the limit the timer switches to a countdown, as a reminder. */
 export const RECORDING_COUNTDOWN_SEC = 60
 
-/** 上限的可读说明（如「5 分钟」/「5 min」）。界面文案一律用它，避免改了上限忘了改文案。 */
+/** The limit in words, such as "5 min". All UI copy uses it, so changing the limit cannot leave an
+ *  old number in the text. */
 export function formatRecordingLimit(): string {
   if (MAX_RECORDING_SEC < 60) return t('duration.seconds', { count: MAX_RECORDING_SEC })
   const minutes = Math.floor(MAX_RECORDING_SEC / 60)
@@ -124,10 +127,12 @@ export function formatRecordingLimit(): string {
 }
 
 /**
- * 悬浮窗计时区要显示的内容。
+ * What the timer on the overlay shows.
  *
- * 最后一分钟把"已录多久"换成"还剩多久"：到点会自动结束，此时用户更需要知道剩余时间。
- * 文案保持紧凑（`剩余 47s`）—— 胶囊宽度按波形条数固定，太长会被裁掉。
+ * In the last minute the elapsed time gives way to the remaining time: the recording ends by
+ * itself at the limit, so that is what the user needs to know. The text stays compact
+ * (`47s left`), because the width of the pill is fixed by the number of wave bars and a longer
+ * text would be cut off.
  */
 export function formatRecordingTimer(elapsedSec: number): {
   text: string

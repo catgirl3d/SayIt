@@ -39,7 +39,7 @@ export function setAiEnabledCache(next: boolean) {
   orchestrator.settings.setAiEnabled(next)
 }
 
-/** AI 开关由全局快捷键切换后，在空闲状态用悬浮窗确认结果。 */
+/** Confirms on the overlay, while idle, that the global shortcut toggled AI cleanup. */
 export function showAiEnabledToast(enabled: boolean) {
   orchestrator.showAiEnabledToast(enabled)
 }
@@ -74,12 +74,12 @@ export function setSuppressLateFinalInsertionCache(next: boolean) {
   orchestrator.settings.setSuppressLateFinalInsertion(next)
 }
 
-/** 仅刷新 overlay 显示设置（主题/长度/时长）— 轻量，避免触发全量录音缓存刷新 */
+/** Lightweight: refresh the overlay display settings (theme, length, duration), not the recording caches. */
 export async function refreshOverlaySettings() {
   await orchestrator.refreshOverlaySettings()
 }
 
-/** 工作模式切换后重新连接 */
+/** Reconnect after the work mode has changed. */
 export function reconnectProvider() {
   orchestrator.reconnectProvider()
 }

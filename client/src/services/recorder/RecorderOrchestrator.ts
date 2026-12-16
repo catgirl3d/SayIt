@@ -171,7 +171,7 @@ export class RecorderOrchestrator {
     if (this.state === 'processing') this.resetToIdle(options)
   }
 
-  /** 通过快捷键切换当前润色模式，并在空闲时用悬浮窗提示。 */
+  /** Switches the cleanup preset by shortcut and, while idle, names the new one on the overlay. */
   private async handlePresetSwitch(presetId: string) {
     try {
       // Prefer the cached preset list to avoid waiting on IPC.
@@ -193,7 +193,7 @@ export class RecorderOrchestrator {
         this.overlayService.showPresetSwitched(target.name)
       }
       addRuntimeEvent('info', 'recorder', 'Cleanup preset switched by shortcut', { presetId, name: target.name })
-      // 持久化放到后台，不阻塞 UI 反馈
+      // Save in the background, so the UI feedback does not wait for it.
       void setActivePresetId(presetId)
     } catch (error) {
       addRuntimeEvent('error', 'recorder', 'Cleanup preset switch failed', { error: String(error) })
@@ -247,7 +247,7 @@ export class RecorderOrchestrator {
     void this.settings.ensureClientRuntimeInfo()
     this.connection.ensure()
 
-    // 快捷键切换润色模式（由 Rust global_shortcut 触发）
+    // The shortcut that switches the cleanup preset, fired by the Rust global_shortcut.
     void bridge.listen('switch-preset', (event: unknown) => {
       const payload = (event as { payload?: { presetId?: string } })?.payload
       const presetId = payload?.presetId
@@ -256,8 +256,9 @@ export class RecorderOrchestrator {
 
     bridge.onEscapeAction(({ mode, token }) => {
       if (mode === 'cancel_recording') {
-        // Esc 可能在录音 stop 已发起、事件尚在 dispatcher 队列时到达；若此时已进入
-        // 可逆 processing，沿用同一 run token 取消，避免用户明明按了却被竞态吞掉。
+        // Esc can be pressed after the recording has begun to stop, while the event still waits
+        // in the dispatcher queue. If the run is already in its reversible processing stage,
+        // cancel it with the same run token, so the race does not swallow the key press.
         if (this.state === 'processing' && this.run.processingCancelable) {
           this.cancelProcessing(token)
         } else {
@@ -353,8 +354,8 @@ export class RecorderOrchestrator {
     this.connection.ensure()
   }
 
-  /** 仅刷新 overlay 显示设置（主题/长度/时长），不触碰录音相关缓存。
-   *  用于外观设置页面，避免改个颜色就触发十几个 IPC 调用。 */
+  /** Refreshes only the overlay display settings (theme, length, duration) and leaves the recording
+   *  caches alone. For the Appearance page, where changing a color must not trigger a dozen IPC calls. */
   async refreshOverlaySettings() {
     await this.overlayService.refreshSettings()
   }
@@ -1130,7 +1131,7 @@ export class RecorderOrchestrator {
     try { await stopCapture() } catch (error) {
       addRuntimeEvent('error', 'recorder', 'Failed to stop audio capture', { error: String(error) })
     }
-    // stopCapture 等待期间用户可能按 Esc 使 run 失效；此时绝不能继续 provider.stop。
+    // Esc may have invalidated the run while stopCapture was pending; provider.stop must not run then.
     if (this.state !== 'recording' || !this.isRunCurrent(runId)) return
 
     // The capture has stopped; return the system output to its state before the mute.
