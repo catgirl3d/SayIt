@@ -26,11 +26,9 @@ import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
 import type { PromptResolution } from '../personalization/types'
-import type { PTTEventPayload, RecorderState, SubtitleOverlayPayload } from './types'
-import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC } from './types'
+import type { RecorderState, SubtitleOverlayPayload } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
-  isModifierPTTSetting as _isModifierPTTSetting,
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
   classifyMicLevel,
   providerFailReasonCode,
@@ -48,6 +46,7 @@ import {
   type VolumeState,
 } from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
+import { DictationHotkeys } from './dictationHotkeys'
 import { RunHistoryWriter } from './runHistoryWriter'
 import {
   MIN_FAILED_RUN_AUDIO_SEC,
@@ -88,7 +87,6 @@ const VALID_TRANSITIONS: StateTransition[] = [
   ['processing', 'idle'],
 ]
 
-const MODIFIER_PTT_RELEASE_GUARD_MS = 200
 const MIC_MUTED_AUTO_CANCEL_MS = 3000
 
 interface ResetToIdleOptions {
@@ -112,12 +110,6 @@ export class RecorderOrchestrator {
   })
   private readonly history = new RunHistoryWriter((runId) => this.isRunCurrent(runId))
 
-  private handsFreeMode = false
-  private pttSuppressed = false
-  private lastToggleTime = 0
-  private lastPTTUpAt = 0
-  private lastPTTUpUsedModifier = false
-
   /** Last successfully opened input route in this app process. Kept in memory on purpose. */
   private lastMicSourceIdentity: string | null = null
   readonly settings = new RecorderSettings()
@@ -136,7 +128,7 @@ export class RecorderOrchestrator {
       isRunCurrent: (runId) => this.isRunCurrent(runId),
       settleRun: (runId, options) => this.settleRun(runId, options),
       closeCancelWindow: () => { this.run.processingCancelable = false },
-      waitForModifierRelease: () => this.waitForModifierPTTReleaseIfNeeded(),
+      waitForModifierRelease: () => this.hotkeys.waitForModifierRelease(),
     },
   )
   private get provider(): TranscriptionProvider { return getProvider() }
@@ -151,8 +143,13 @@ export class RecorderOrchestrator {
     buildCallbacks: () => this.buildProviderCallbacks(),
     isProviderLent: () => this.admission.subtitlesActive,
   })
-  /** 5-minute auto-stop timer for hands-free mode */
-  private handsFreeAutoStopId: ReturnType<typeof setTimeout> | null = null
+  readonly hotkeys = new DictationHotkeys(this.startHandshake, {
+    recorderState: () => this.state,
+    areSubtitlesActive: () => this.admission.subtitlesActive,
+    startRecording: () => { void this.startRecording() },
+    stopRecording: () => { void this.stopRecording() },
+    showTimeoutWarning: () => this.overlayService.showTimeoutWarning(),
+  })
   /** 系统确认麦克风静音后的自动取消计时器，避免悬浮窗无限停留。 */
   private micMutedAutoCancelId: ReturnType<typeof setTimeout> | null = null
   /** 静音探测代次：实际打开设备的复核必须覆盖较早发起的预检查结果。 */
@@ -219,19 +216,6 @@ export class RecorderOrchestrator {
       void setActivePresetId(presetId)
     } catch (error) {
       addRuntimeEvent('error', 'recorder', 'Cleanup preset switch failed', { error: String(error) })
-    }
-  }
-
-  /** 临时禁用/启用 PTT（用于欢迎向导热键确认步骤） */
-  setPttSuppressed(suppressed: boolean) {
-    this.pttSuppressed = suppressed
-  }
-
-  /** Dictation bridge events are ignored while the subtitle session owns the provider and overlay. */
-  private dictationEventHandler<T>(handler: (payload: T) => void): (payload: T) => void {
-    return (payload) => {
-      if (this.admission.subtitlesActive) return
-      handler(payload)
     }
   }
 
@@ -324,87 +308,7 @@ export class RecorderOrchestrator {
       })
     })
 
-    bridge.onPTTDown(this.dictationEventHandler((payload?: unknown) => {
-      this.notePTTDown(payload)
-      this.logPTTEvent('down', payload)
-      if (this.pttSuppressed || this.handsFreeMode) {
-        addRuntimeEvent('info', 'ptt', 'event:down ignored', {
-          ...this.getPTTEventContext(payload),
-          ignoreReason: this.pttSuppressed ? 'ptt_suppressed' : 'hands_free_mode',
-        })
-        return
-      }
-      if (this.state === 'idle') {
-        addRuntimeEvent('info', 'ptt', 'event:down accepted -> startRecording', this.getPTTEventContext(payload))
-        void this.startRecording()
-        return
-      }
-      addRuntimeEvent('info', 'ptt', 'event:down ignored', {
-        ...this.getPTTEventContext(payload),
-        ignoreReason: 'state_not_idle',
-      })
-    }))
-
-    bridge.onPTTUp(this.dictationEventHandler((payload?: unknown) => {
-      this.notePTTUp(payload)
-      this.logPTTEvent('up', payload)
-      if (this.pttSuppressed || this.handsFreeMode) {
-        addRuntimeEvent('info', 'ptt', 'event:up ignored', {
-          ...this.getPTTEventContext(payload),
-          ignoreReason: this.pttSuppressed ? 'ptt_suppressed' : 'hands_free_mode',
-        })
-        return
-      }
-      if (this.state === 'recording') {
-        addRuntimeEvent('info', 'ptt', 'event:up accepted -> stopRecording', this.getPTTEventContext(payload))
-        void this.stopRecording()
-        return
-      }
-      // PTT up arrived while startRecording is still initializing (state is still 'idle')
-      if (this.startHandshake.isStarting()) {
-        addRuntimeEvent('info', 'ptt', 'event:up deferred — startRecording in progress', this.getPTTEventContext(payload))
-        this.startHandshake.requestStop()
-        return
-      }
-      addRuntimeEvent('info', 'ptt', 'event:up ignored', {
-        ...this.getPTTEventContext(payload),
-        ignoreReason: 'state_not_recording',
-      })
-    }))
-
-    bridge.onPTTToggle(this.dictationEventHandler((payload?: unknown) => {
-      this.logPTTEvent('toggle', payload)
-      if (this.pttSuppressed || this.handsFreeMode) {
-        addRuntimeEvent('info', 'ptt', 'event:toggle ignored', {
-          ...this.getPTTEventContext(payload),
-          ignoreReason: this.pttSuppressed ? 'ptt_suppressed' : 'hands_free_mode',
-        })
-        return
-      }
-      addRuntimeEvent('info', 'ptt', 'event:toggle accepted', this.getPTTEventContext(payload))
-      this.pttToggle(false)
-    }))
-
-    bridge.onToggleHandsFree(this.dictationEventHandler((payload?: unknown) => {
-      this.logPTTEvent('hands_free', payload)
-      if (this.pttSuppressed) {
-        addRuntimeEvent('info', 'ptt', 'event:hands_free ignored', {
-          ...this.getPTTEventContext(payload),
-          ignoreReason: 'ptt_suppressed',
-        })
-        return
-      }
-      addRuntimeEvent('info', 'ptt', 'event:hands_free accepted', this.getPTTEventContext(payload))
-      this.pttToggle(true)
-    }))
-
-    // 9-minute warning from Rust keyboard hook (PTT hold mode)
-    bridge.onPTTTimeoutWarning(() => {
-      if (this.state === 'recording') {
-        addRuntimeEvent('warn', 'recorder', 'Recording is approaching the five-minute limit')
-        this.overlayService.showTimeoutWarning()
-      }
-    })
+    this.hotkeys.listen()
   }
 
   cleanup() {
@@ -556,15 +460,12 @@ export class RecorderOrchestrator {
     addRuntimeEvent('info', 'recorder', 'Reset to idle', {
       fromState: this.state,
       keepOverlay: Boolean(options?.keepOverlay),
-      handsFreeMode: this.handsFreeMode,
+      handsFreeMode: this.hotkeys.handsFree,
     })
     this.processingTimeout.clearTimer()
     this.clearMicMutedAutoCancelTimer()
     this.micMuteProbeSequence++
-    if (this.handsFreeAutoStopId) {
-      clearTimeout(this.handsFreeAutoStopId)
-      this.handsFreeAutoStopId = null
-    }
+    this.hotkeys.endHandsFree()
     this.overlayService.stopListeningTicker()
     this.overlayService.resetWarnings()
     this.overlayService.resetStreamingText()
@@ -572,7 +473,6 @@ export class RecorderOrchestrator {
     this.outputMute.restore()
     this.startHandshake.reset()
     this.run = createRunContext()
-    this.handsFreeMode = false
     this.history.clearPending()
     this.volume = createVolumeState()
     clearCapturedInsertionTarget()
@@ -995,7 +895,6 @@ export class RecorderOrchestrator {
     // Not ready (for example, the server-mode backend is not connected): warn and do not enter
     // recording, so the overlay does not get stuck where it cannot be closed.
     if (!provider.isReady()) {
-      this.handsFreeMode = false
       addRuntimeEvent('warn', 'recorder', 'Provider not ready; ignored start-recording request', { mode: providerMode })
       this.overlayService.showError(providerNotReadyMessage(providerMode))
       this.connection.ensure()
@@ -1036,30 +935,6 @@ export class RecorderOrchestrator {
       promptRuleId: input.promptResolution.matchedRule?.id,
       summary: input.promptResolution.summary,
     })
-  }
-
-  /**
-   * Hands-free runs have no held key, so this timer enforces MAX_RECORDING_SEC: warn
-   * RECORDING_COUNTDOWN_SEC before the limit, then stop. A held PTT key is released at the same
-   * limit by the Rust keyboard hook's hard_timeout_release.
-   */
-  private armHandsFreeTimer() {
-    if (!this.handsFreeMode) return
-    this.handsFreeAutoStopId = setTimeout(() => {
-      if (this.state === 'recording' && this.handsFreeMode) {
-        addRuntimeEvent('warn', 'recorder', 'Hands-free recording is approaching the five-minute limit')
-        this.overlayService.showTimeoutWarning()
-        // Auto-stop after 1 more minute
-        this.handsFreeAutoStopId = setTimeout(() => {
-          if (this.state === 'recording' && this.handsFreeMode) {
-            addRuntimeEvent('warn', 'recorder', 'Hands-free recording reached five minutes and stopped automatically')
-            void this.stopRecording()
-          }
-        }, RECORDING_COUNTDOWN_SEC * 1000)
-      }
-      // Derived from the same constants as the limit, so changing the limit cannot leave the
-      // reminder at the old time.
-    }, (MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
   }
 
   private announceCaptureSource(runId: number, opened: OpenedRunCapture, selectedMicId: string) {
@@ -1343,7 +1218,7 @@ export class RecorderOrchestrator {
       // The ready tone has already been triggered; mute system output a little later so the
       // tone itself is not muted.
       if (this.settings.current.muteSystemAudio) this.outputMute.schedule()
-      this.armHandsFreeTimer()
+      this.hotkeys.armHandsFreeLimit()
 
       // Check if PTT up arrived while we were initializing
       if (stopRequested) {
@@ -1546,121 +1421,6 @@ export class RecorderOrchestrator {
       processingTimeoutMs,
       () => this.handleProcessingTimeout(runId, { audioDur, processingTimeoutMs }),
     )
-  }
-
-  // ── Toggle / hands-free ──
-
-  private pttToggle(isHandsFree = false) {
-    const now = Date.now()
-    if (now - this.lastToggleTime < 500) {
-      addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {
-        isHandsFree,
-        ignoreReason: 'cooldown',
-        recorderState: this.state,
-      })
-      return
-    }
-    this.lastToggleTime = now
-
-    if (this.state === 'idle') {
-      if (isHandsFree) {
-        this.handsFreeMode = true
-        this.pttSuppressed = true
-        setTimeout(() => { this.pttSuppressed = false }, 500)
-      }
-      addRuntimeEvent('info', 'ptt', 'toggle -> startRecording', {
-        isHandsFree,
-        recorderState: this.state,
-      })
-      void this.startRecording()
-      return
-    }
-
-    if (this.state === 'recording') {
-      if (isHandsFree || !this.handsFreeMode) {
-        this.handsFreeMode = false
-        addRuntimeEvent('info', 'ptt', 'toggle -> stopRecording', {
-          isHandsFree,
-          recorderState: this.state,
-        })
-        void this.stopRecording()
-      }
-      return
-    }
-
-    addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {
-      isHandsFree,
-      ignoreReason: 'state_not_toggleable',
-      recorderState: this.state,
-      handsFreeMode: this.handsFreeMode,
-    })
-  }
-
-  private getPTTEventContext(payload?: unknown) {
-    const p = (payload && typeof payload === 'object')
-      ? (payload as PTTEventPayload)
-      : {}
-    return {
-      source: p.source || 'unknown',
-      keycode: p.keycode,
-      rawcode: p.rawcode,
-      modifiers: {
-        alt: p.altKey,
-        ctrl: p.ctrlKey,
-        shift: p.shiftKey,
-      },
-      reason: p.reason,
-      pttSetting: p.pttSetting,
-      timestamp: p.timestamp,
-      recorderState: this.state,
-      handsFreeMode: this.handsFreeMode,
-      pttSuppressed: this.pttSuppressed,
-    }
-  }
-
-  private logPTTEvent(event: 'down' | 'up' | 'toggle' | 'hands_free', payload?: unknown) {
-    addRuntimeEvent('info', 'ptt', `event:${event}`, this.getPTTEventContext(payload))
-  }
-
-  private notePTTDown(payload?: unknown) {
-    const p = (payload && typeof payload === 'object')
-      ? (payload as PTTEventPayload)
-      : {}
-    this.lastPTTUpUsedModifier = Boolean(
-      p.altKey
-      || p.ctrlKey
-      || p.shiftKey
-      || this.isModifierPTTSetting(p.pttSetting),
-    )
-  }
-
-  private notePTTUp(payload?: unknown) {
-    const p = (payload && typeof payload === 'object')
-      ? (payload as PTTEventPayload)
-      : {}
-    this.lastPTTUpAt = Date.now()
-    this.lastPTTUpUsedModifier = Boolean(
-      p.altKey
-      || p.ctrlKey
-      || p.shiftKey
-      || this.isModifierPTTSetting(p.pttSetting),
-    )
-  }
-
-  private isModifierPTTSetting(pttSetting?: string) {
-    return _isModifierPTTSetting(pttSetting)
-  }
-
-  private async waitForModifierPTTReleaseIfNeeded() {
-    if (!this.lastPTTUpUsedModifier || this.lastPTTUpAt <= 0) return
-    const elapsedMs = Date.now() - this.lastPTTUpAt
-    if (elapsedMs >= MODIFIER_PTT_RELEASE_GUARD_MS) return
-    const waitMs = MODIFIER_PTT_RELEASE_GUARD_MS - elapsedMs
-    addRuntimeEvent('info', 'recorder', 'Waiting for modifier keys to settle before inserting text', {
-      waitMs,
-      lastPTTUpAt: this.lastPTTUpAt,
-    })
-    await new Promise((resolve) => setTimeout(resolve, waitMs))
   }
 
   private summarizeAppContext(context: ActiveAppContext | null) {

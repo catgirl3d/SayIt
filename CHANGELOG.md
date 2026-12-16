@@ -54,6 +54,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Changing the microphone boost while the test in Audio settings is running now takes effect right away, and the test's level bars show how loud the signal is instead of stretching every signal to a similar height.
 - In server mode, a recording that fails to start, for example because the microphone cannot be opened, no longer leaves SayIt disconnected from the server. The next press of the hotkey records again instead of reporting that the server is disconnected.
 - With "Mute system audio while recording" on, the computer no longer stays muted after you quit SayIt or shut down Windows during a recording, or after the output device changes during one.
+- When a hands-free recording could not start, for example because a file was being transcribed with a local model, the push-to-talk key no longer stays ignored until the next hands-free recording.
 
 #### AI Providers
 - In the AI service editor, a local Ollama service with no model name can now be tested before saving, and saving it no longer warns about a missing model. Connection results and "Test all" show "Default model" instead of an empty name.
