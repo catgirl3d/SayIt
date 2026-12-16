@@ -260,7 +260,7 @@
   "overlay.toastAiCleanupProfile": "AI processing: provider profile is incomplete — text inserted unprocessed",
   "overlay.micSourceAuto": "Auto-select",
   "overlay.micSourceFixed": "Selected device",
-  "home.title": "Just say it, and write well",
+  "home.title": "Home",
   "home.subtitle": "Press {key} to start dictating. Press it again to finish and insert the text.",
   "home.subtitleHold": "Hold {key} to start dictating. Release to finish and insert the text.",
   "home.statTotalTime": "Time spent dictating",
