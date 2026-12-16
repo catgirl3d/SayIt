@@ -41,6 +41,7 @@ const SETTINGS_EXPORT_KEYS = [
   'shortcutPTTCombo',
   'styleProfile',
   'ui.animations',
+  'ui.windowIcon',
 ] as const
 
 interface SaveResult {

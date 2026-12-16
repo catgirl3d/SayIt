@@ -6,6 +6,9 @@ import { ExternalLink, Info } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
+import * as bridge from '@/services/bridge'
+import appIconSquare from '@/assets/icon-128-square.png'
+import appIconPlain from '@/assets/icon-128.png'
 import { themeList } from '@/themes'
 import { switchTheme, getActiveThemeId } from '@/stores/theme'
 import { getSettingOrDefault, setSetting } from '@/services/store'
@@ -53,6 +56,21 @@ const WIDTH_OPTIONS: Array<{ value: OverlayWidthPreset; labelKey: TranslationKey
   { value: 'medium', labelKey: 'appearance.width.medium' },
   { value: 'short', labelKey: 'appearance.width.short' },
 ]
+
+type WindowIconVariant = 'square' | 'plain'
+
+const WINDOW_ICON_OPTIONS: Array<{
+  value: WindowIconVariant
+  labelKey: TranslationKey
+  icon: string
+}> = [
+  { value: 'square', labelKey: 'appearance.windowIcon.square', icon: appIconSquare },
+  { value: 'plain', labelKey: 'appearance.windowIcon.plain', icon: appIconPlain },
+]
+
+function normalizeWindowIcon(value: unknown): WindowIconVariant {
+  return value === 'plain' ? 'plain' : 'square'
+}
 
 function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }: {
   theme: OverlayWaveTheme
@@ -188,6 +206,9 @@ export default function AppearancePage() {
   const [animationsEnabled, setAnimationsEnabled] = useState(true)
   const [overlayWidth, setOverlayWidth] = useState<OverlayWidthPreset>(getDefault<OverlayWidthPreset>('overlayWidth'))
   const [streamingDisplay, setStreamingDisplay] = useState(false)
+  const [windowIcon, setWindowIcon] = useState<WindowIconVariant>('square')
+  const [windowIconBusy, setWindowIconBusy] = useState(false)
+  const [windowIconError, setWindowIconError] = useState<'save' | 'apply' | null>(null)
   // Until the saved values have been read, the controls are hidden and carry no transition:
   // this avoids a flash of "default value -> saved value".
   // Note that the transitions must be turned off as well - visibility:hidden only makes the
@@ -223,13 +244,14 @@ export default function AppearancePage() {
     //     values are still the defaults" first.
     let cancelled = false
     void (async () => {
-      const [showDuration, streaming, waveTheme, waveCustom, width, animations] = await Promise.all([
+      const [showDuration, streaming, waveTheme, waveCustom, width, animations, icon] = await Promise.all([
         getSettingOrDefault<boolean>('overlayShowDuration'),
         getSettingOrDefault<boolean>('streamingDisplayEnabled'),
         getSettingOrDefault<unknown>('overlayWaveTheme'),
         getSettingOrDefault<unknown>('overlayWaveCustom'),
         getSettingOrDefault<string>('overlayWidth'),
         getSettingOrDefault<boolean>('ui.animations'),
+        getSettingOrDefault<unknown>('ui.windowIcon'),
       ])
       if (cancelled) return
       setOverlayShowDuration(Boolean(showDuration))
@@ -238,6 +260,7 @@ export default function AppearancePage() {
       setCustomWave(normalizeCustomWave(waveCustom))
       if (isOverlayWidthPreset(width)) setOverlayWidth(width)
       setAnimationsEnabled(Boolean(animations))
+      setWindowIcon(normalizeWindowIcon(icon))
       // The main window bootstrap has already applied the saved value. Only fill in the attribute
       // when nothing set it yet (Storybook or another page mounted without bootstrap); never
       // overwrite a value that bootstrap or a user toggle already applied.
@@ -313,6 +336,30 @@ export default function AppearancePage() {
     await refreshOverlaySettings()
   }
 
+  const handleWindowIconChange = async (next: WindowIconVariant) => {
+    if (next === windowIcon || windowIconBusy) return
+    const previous = windowIcon
+    setWindowIconBusy(true)
+    setWindowIconError(null)
+    setWindowIcon(next)
+    try {
+      await setSetting('ui.windowIcon', next)
+    } catch (error) {
+      setWindowIcon(previous)
+      setWindowIconError('save')
+      console.warn('[appearance] failed to save the taskbar icon setting', error)
+      setWindowIconBusy(false)
+      return
+    }
+    try {
+      await bridge.refreshMainWindowIcon()
+    } catch (error) {
+      setWindowIconError('apply')
+      console.warn('[appearance] failed to apply the taskbar icon', error)
+    }
+    setWindowIconBusy(false)
+  }
+
   const handleOverlayWidthChange = async (preset: OverlayWidthPreset) => {
     setOverlayWidth(preset)
     await setSetting('overlayWidth', preset)
@@ -340,6 +387,52 @@ export default function AppearancePage() {
               onChange={(themeId) => void handleThemeChange(themeId)}
               labelledBy="app-theme-heading"
             />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-6">
+            <h2 id="window-icon-heading" className="text-lg font-semibold">{t('appearance.windowIcon')}</h2>
+            <p className="mt-1 text-xs text-muted-foreground">{t('appearance.windowIconDesc')}</p>
+            <div
+              role="radiogroup"
+              aria-labelledby="window-icon-heading"
+              className="mt-4 grid max-w-md grid-cols-2 gap-2"
+              style={ready ? undefined : { visibility: 'hidden' }}
+            >
+              {WINDOW_ICON_OPTIONS.map((option) => {
+                const selected = windowIcon === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={windowIconBusy}
+                    onClick={() => void handleWindowIconChange(option.value)}
+                    className={`flex flex-col items-center gap-2 rounded-md border px-3 py-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-default disabled:opacity-60 ${animate ? 'transition-colors' : ''} ${selected
+                      ? 'border-primary bg-primary/5'
+                      : 'border-border hover:bg-accent'
+                      }`}
+                  >
+                    <span className="flex h-16 w-16 items-center justify-center rounded-lg bg-slate-950">
+                      <img src={option.icon} alt="" className="h-12 w-12" draggable={false} />
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${selected ? 'border-primary' : 'border-muted-foreground/40'}`}>
+                        {selected && <span className="h-2 w-2 rounded-full bg-primary" />}
+                      </span>
+                      <span>{t(option.labelKey)}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {windowIconError && (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                {t(windowIconError === 'save' ? 'appearance.windowIconSaveFailed' : 'appearance.windowIconApplyFailed')}
+              </p>
+            )}
           </CardContent>
         </Card>
 

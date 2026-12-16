@@ -62,6 +62,10 @@ pub const AUDIO_RETENTION_DAYS: i64 = -1; // -1 = keep forever
 /// Default log retention in days, mirroring `logRetentionDays` in `src/services/defaults.ts`.
 pub const LOG_RETENTION_DAYS: i64 = 30;
 
+/// Default icon of the running main window, mirroring `ui.windowIcon` in
+/// `src/services/defaults.ts`.
+pub const WINDOW_ICON: &str = "square";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +208,7 @@ mod tests {
             ts_default("audioRetentionDays")
         );
         assert_eq!(json!(LOG_RETENTION_DAYS), ts_default("logRetentionDays"));
+        assert_eq!(json!(WINDOW_ICON), ts_default("ui.windowIcon"));
         assert!(!SHORTCUT_PTT.contains("Shift"));
     }
 

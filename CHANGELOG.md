@@ -23,6 +23,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Desktop Client
 - Gemini Live is now available as a live-caption recognition option that shows text as you speak.
+- Appearance now lets you choose between the dark square and the background-free icon for the running app on the taskbar; Start menu and desktop shortcuts keep the built-in icon.
 
 ### Changed
 #### Desktop Client
@@ -46,6 +47,8 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Computer subtitles with Doubao or a streaming Qwen model no longer open an extra, unused connection to the provider for every phrase.
 
 #### Desktop Client
+- The tray icon now follows the Windows taskbar theme, so it stays readable on a light taskbar and switches as soon as the theme changes.
+- The app icon on the taskbar, in the Start menu and on shortcuts is now on a dark rounded square, so it stays readable on both light and dark themes.
 - The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, a long log keeps its most recent events without routine events pushing out older errors and warnings, and events from the recording hotkey, connections, updates, WebDAV sync, local recognition and history are no longer left out.
 - In server mode, the speech recognition test now reports a server that does not answer in time as a timeout in every interface language, and a WebSocket connection that fails as an unreachable server, instead of "Connection failed."
 - When a speech recognition or AI connection check fails on the Diagnostics page, it now shows a readable reason with the provider's original message below it, instead of an internal code such as `sayit_error:provider_bad_key`.
