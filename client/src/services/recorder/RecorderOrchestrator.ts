@@ -12,7 +12,6 @@ import {
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
 import { PCM_BYTES_PER_SAMPLE } from '../pcmFormat'
-import { invoke } from '@tauri-apps/api/core'
 import { createWaveformBarState, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
 import { elapsedSecFromPerf } from '../timeModel'
 import {
@@ -33,18 +32,7 @@ import {
   classifyMicLevel,
   providerFailReasonCode,
   providerNotReadyMessage,
-  type MicLevel,
 } from './helpers'
-import {
-  advanceVolume,
-  applySystemMuteReport,
-  createVolumeState,
-  dropSystemMuteClue,
-  resetVolumeMute,
-  resetVolumeTracking,
-  type VolumeEffect,
-  type VolumeState,
-} from './volumeMonitor'
 import { StartHandshake } from './startHandshake'
 import { DictationHotkeys } from './dictationHotkeys'
 import { RunHistoryWriter } from './runHistoryWriter'
@@ -58,6 +46,7 @@ import { ResultDelivery } from './resultDelivery'
 import { ProviderConnection } from './providerConnection'
 import { RecorderAdmission } from './recorderAdmission'
 import { SystemOutputMute } from './systemOutputMute'
+import { MicrophoneMonitor } from './microphoneMonitor'
 import {
   LATE_FINAL_GRACE_MS,
   ProcessingTimeout,
@@ -66,12 +55,10 @@ import {
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext, type RunSnapshot } from './runContext'
 import { buildStartOptions, normalizeRecordingContext, resolveRunPrompt } from './runStartInputs'
-import { openRunCapture, type OpenedRunCapture, type RunCaptureOpening } from './runCapture'
+import { openRunCapture, type RunCaptureOpening } from './runCapture'
 import { RecordingAccumulator } from './recordingAccumulator'
 import { t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
-import { describeMicSource, micSourceChanged } from './micSourceReminder'
-import { classifyActiveMic, rememberWorkingMic } from '../micRouting'
 import { type TextContextLog } from '../contextAware'
 
 type StateTransition =
@@ -86,8 +73,6 @@ const VALID_TRANSITIONS: StateTransition[] = [
   ['recording', 'idle'],
   ['processing', 'idle'],
 ]
-
-const MIC_MUTED_AUTO_CANCEL_MS = 3000
 
 interface ResetToIdleOptions {
   keepOverlay?: boolean
@@ -110,13 +95,14 @@ export class RecorderOrchestrator {
   })
   private readonly history = new RunHistoryWriter((runId) => this.isRunCurrent(runId))
 
-  /** Last successfully opened input route in this app process. Kept in memory on purpose. */
-  private lastMicSourceIdentity: string | null = null
   readonly settings = new RecorderSettings()
   private readonly outputMute = new SystemOutputMute()
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
+  private readonly microphone = new MicrophoneMonitor(this.overlayService, (runId) => {
+    void this.cancelRecording(runId, { showCanceled: false, reason: 'mic_muted_timeout' })
+  })
   private readonly delivery = new ResultDelivery(
     {
       overlay: this.overlayService,
@@ -150,12 +136,6 @@ export class RecorderOrchestrator {
     stopRecording: () => { void this.stopRecording() },
     showTimeoutWarning: () => this.overlayService.showTimeoutWarning(),
   })
-  /** 系统确认麦克风静音后的自动取消计时器，避免悬浮窗无限停留。 */
-  private micMutedAutoCancelId: ReturnType<typeof setTimeout> | null = null
-  /** 静音探测代次：实际打开设备的复核必须覆盖较早发起的预检查结果。 */
-  private micMuteProbeSequence = 0
-  /** Volume warning state machine and the system-mute clue; see volumeMonitor.ts. */
-  private volume: VolumeState = createVolumeState()
 
   setStateListener(cb: (s: RecorderState) => void) {
     this.onStateChange = cb
@@ -180,6 +160,7 @@ export class RecorderOrchestrator {
       this.run.mode = null
       this.run.aiConfig = null
       this.run.processingCancelable = false
+      this.microphone.end()
     }
   }
 
@@ -313,8 +294,7 @@ export class RecorderOrchestrator {
 
   cleanup() {
     this.processingTimeout.clearTimer()
-    this.clearMicMutedAutoCancelTimer()
-    this.micMuteProbeSequence++
+    this.microphone.end()
     this.overlayService.dispose()
     stopInsertionTargetTracking()
     void stopCapture().catch(() => { })
@@ -394,61 +374,6 @@ export class RecorderOrchestrator {
     return true
   }
 
-  private clearMicMutedAutoCancelTimer() {
-    if (this.micMutedAutoCancelId) {
-      clearTimeout(this.micMutedAutoCancelId)
-      this.micMutedAutoCancelId = null
-    }
-  }
-
-  private scheduleMicMutedAutoCancel(runId: number) {
-    this.clearMicMutedAutoCancelTimer()
-    const closeWhenReady = () => {
-      this.micMutedAutoCancelId = null
-      if (!this.isRunCurrent(runId) || !this.volume.systemMuteConfirmed) return
-      if (this.state === 'idle' && this.startHandshake.isStarting()) {
-        // Defensive: this timer is scheduled only after an audio frame arrives, so the recorder
-        // should already be recording. If a future path schedules it before capture is ready,
-        // retry instead of giving up here.
-        this.micMutedAutoCancelId = setTimeout(closeWhenReady, 100)
-        return
-      }
-      if (this.state !== 'recording') return
-      addRuntimeEvent('info', 'recorder', 'Muted microphone warning timed out; recording will close automatically', {
-        runId,
-        timeoutMs: MIC_MUTED_AUTO_CANCEL_MS,
-      })
-      void this.cancelRecording(runId, { showCanceled: false, reason: 'mic_muted_timeout' })
-    }
-    this.micMutedAutoCancelId = setTimeout(closeWhenReady, MIC_MUTED_AUTO_CANCEL_MS)
-  }
-
-  /** 在采集链路初始化前查询系统静音状态；默认设备不经过可能很慢的设备枚举。 */
-  private async checkConfiguredMicMuted(runId: number) {
-    // 在任何异步操作之前占用代次；之后发起的实际设备复核可以可靠淘汰本次预检查。
-    const probeSequence = ++this.micMuteProbeSequence
-    // 空值与 Web Media 的 "default" 都表示跟随 Windows 当前默认录音端点。
-    // 直接把 null 交给原生层查询该端点的 GetMute；deviceId 只用于定位，不参与静音判定。
-    if (!this.settings.current.micId || this.settings.current.micId === 'default') {
-      await this.checkMicMuted(null, runId, probeSequence)
-      return
-    }
-
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices()
-      if (probeSequence !== this.micMuteProbeSequence || !this.isRunCurrent(runId)) return
-      const inputs = devices.filter((device) => device.kind === 'audioinput')
-      const selected = inputs.find((device) => device.deviceId === this.settings.current.micId)
-
-      const label = selected?.label?.trim() || ''
-      // 指定设备却无法取得名称时不能回退查系统默认端点，否则可能把另一支麦克风的状态报过来。
-      if (!label) return
-      await this.checkMicMuted(label, runId, probeSequence)
-    } catch {
-      // 预检查失败不影响录音；采集真正打开后还会用 MediaStreamTrack.label 再复核一次。
-    }
-  }
-
   private getLiveElapsedSec() {
     if (this.state === 'recording' && this.run.startPerf > 0) {
       return elapsedSecFromPerf(this.run.startPerf)
@@ -463,8 +388,6 @@ export class RecorderOrchestrator {
       handsFreeMode: this.hotkeys.handsFree,
     })
     this.processingTimeout.clearTimer()
-    this.clearMicMutedAutoCancelTimer()
-    this.micMuteProbeSequence++
     this.hotkeys.endHandsFree()
     this.overlayService.stopListeningTicker()
     this.overlayService.resetWarnings()
@@ -474,7 +397,6 @@ export class RecorderOrchestrator {
     this.startHandshake.reset()
     this.run = createRunContext()
     this.history.clearPending()
-    this.volume = createVolumeState()
     clearCapturedInsertionTarget()
     if (!options?.preserveLateFinalContext) {
       this.processingTimeout.dropTimedOutRun()
@@ -801,6 +723,7 @@ export class RecorderOrchestrator {
       this.overlayService.stopListeningTicker()
       captureStop = stopCapture()
       this.outputMute.restore()
+      this.microphone.end()
       this.transition('processing')
     }
 
@@ -937,36 +860,6 @@ export class RecorderOrchestrator {
     })
   }
 
-  private announceCaptureSource(runId: number, opened: OpenedRunCapture, selectedMicId: string) {
-    const activeMic = opened.captureResult
-    const avoidedVirtual = opened.plan.reason === 'virtual_avoided'
-    const micSource = describeMicSource(
-      activeMic,
-      selectedMicId,
-      t('mic.title'),
-      avoidedVirtual ? 'avoided-virtual' : undefined,
-    )
-    if (micSourceChanged(this.lastMicSourceIdentity, micSource.identity)) {
-      this.lastMicSourceIdentity = micSource.identity
-      const label = avoidedVirtual
-        ? t('mic.avoidedVirtualHint', { name: micSource.label })
-        : micSource.label
-      this.overlayService.showMicSourceHint({ mode: micSource.mode, label })
-      addRuntimeEvent('info', 'recorder', 'Input source reminder shown', {
-        mode: micSource.mode,
-        label,
-      })
-    }
-    // The early mute result describes the original Windows default, not its replacement.
-    if (avoidedVirtual) {
-      this.volume = dropSystemMuteClue(this.volume)
-    }
-    const probeSequence = ++this.micMuteProbeSequence
-    if (activeMic.label || !avoidedVirtual) {
-      void this.checkMicMuted(activeMic.label || null, runId, probeSequence)
-    }
-  }
-
   private async abortFailedStart(
     runId: number,
     provider: TranscriptionProvider,
@@ -1039,17 +932,13 @@ export class RecorderOrchestrator {
     this.activeRunId = runId
     this.run = createRunContext(providerMode)
     this.startHandshake.begin()
-    this.clearMicMutedAutoCancelTimer()
-    this.volume = resetVolumeMute(this.volume)
 
     // Give the user immediate visual feedback; the overlay does not take focus, so the later
     // native context capture still targets the original window.
     // The first WebView was prewarmed during idle, so normally only a light show + emit remains.
     this.overlayService.showWaiting()
-    // Do not wait for context capture, provider connection, or AudioWorklet initialization:
-    // read the system mute flag early so the first PCM frame can arbitrate it immediately
-    // (the flag alone is not enough; see systemMutePending in volumeMonitor.ts).
-    void this.checkConfiguredMicMuted(runId)
+    // Runs alongside context capture, provider connection, and AudioWorklet initialization.
+    this.microphone.begin(runId, this.settings.current.micId)
 
     const targetCapture = captureActiveInsertionTarget(undefined, {
       preserveExistingOnFailure: true,
@@ -1108,7 +997,6 @@ export class RecorderOrchestrator {
 
     this.run.completion = 'open'
     this.recording.reset()
-    this.volume = resetVolumeTracking(this.volume)
     resetWaveformBarState(this.overlayWaveState, this.overlayService.getBarCount(), 3)
 
     const runAi = this.freezeRunAiConfig()
@@ -1146,7 +1034,7 @@ export class RecorderOrchestrator {
             maxHeight: 18,
           })
           this.overlayService.pushListeningBars(bars)
-          this.updateVolumeWarning(classifyMicLevel(level.rms, level.framePeak), pcmFrame.length)
+          this.microphone.feed(classifyMicLevel(level.rms, level.framePeak), pcmFrame.length)
         },
       }
 
@@ -1169,13 +1057,9 @@ export class RecorderOrchestrator {
       }
       if (!captureResult) return
 
-      const activeMic = captureResult.captureResult
-      this.run.capture = {
-        label: activeMic.label,
-        isVirtual: classifyActiveMic(activeMic.label, captureResult.endpoints),
-      }
-      if (this.settings.current.micKeepReady && activeMic.label) {
-        void bridge.holdMicEndpoint(activeMic.label).catch((error) => {
+      const { label } = captureResult.captureResult
+      if (this.settings.current.micKeepReady && label) {
+        void bridge.holdMicEndpoint(label).catch((error) => {
           addRuntimeEvent('warn', 'audio', 'Failed to hold the microphone endpoint ready', { error: String(error) })
         })
       }
@@ -1211,7 +1095,7 @@ export class RecorderOrchestrator {
       // non-streaming model too.
       void this.applyStreamingActive()
       this.overlayService.startListeningTicker(runId)
-      this.announceCaptureSource(runId, captureResult, selectedMicId)
+      this.microphone.captureOpened(captureResult, selectedMicId)
       // The ready tone has already been triggered; mute system output a little later so the
       // tone itself is not muted.
       if (this.settings.current.muteSystemAudio) this.outputMute.schedule()
@@ -1230,91 +1114,6 @@ export class RecorderOrchestrator {
     }
   }
 
-  /** Feed one PCM frame into the volume monitor and apply its overlay/log effects. */
-  private updateVolumeWarning(level: MicLevel, sampleCount: number) {
-    const { state, effects } = advanceVolume(this.volume, {
-      level,
-      sampleCount,
-      now: Date.now(),
-      virtualMic: this.run.capture?.isVirtual === true,
-    })
-    this.volume = state
-    for (const effect of effects) this.applyVolumeEffect(effect)
-  }
-
-  private applyVolumeEffect(effect: VolumeEffect) {
-    switch (effect.type) {
-      case 'os-mic-mute-confirmed':
-        addRuntimeEvent('warn', 'recorder', 'Microphone is muted by the operating system (confirmed: audio is all-zero)')
-        this.overlayService.showMicMutedAlert()
-        this.scheduleMicMutedAutoCancel(this.activeRunId)
-        break
-      case 'os-mic-mute-dismissed':
-        addRuntimeEvent('info', 'recorder', 'System reported the microphone as muted but audio is flowing; ignoring the flag')
-        break
-      case 'confirmed-mute-cleared':
-        this.clearMicMutedAutoCancelTimer()
-        this.overlayService.clearWarning()
-        break
-      case 'warning-cleared':
-        this.overlayService.clearWarning()
-        break
-      case 'no-signal-warning':
-        addRuntimeEvent('warn', 'recorder', 'No microphone signal detected; device may be wrong or unavailable')
-        this.overlayService.showNoSignalWarning({ virtualMic: effect.virtualMic })
-        break
-      case 'low-volume-warning':
-        addRuntimeEvent('warn', 'recorder', 'Microphone volume is low')
-        this.overlayService.showLowVolumeWarning()
-        break
-      case 'voice-detected':
-        if (this.run.capture?.isVirtual === false) {
-          void rememberWorkingMic(this.run.capture.label)
-        }
-        break
-    }
-  }
-
-  /**
-   * Query the system microphone mute flag at recording start and keep it as a **clue** for the
-   * red "microphone is muted" high alert; the alert itself waits until audio frames confirm
-   * all-zero PCM (see systemMutePending in volumeMonitor.ts) because the system flag can lie.
-   * The clue is trusted only when the device can be located reliably (the system default, or a
-   * unique name match for the selected device); otherwise (a specific device without a name, or
-   * several same-named devices) the result is ignored and the signal-based amber hint takes over.
-   */
-  private async checkMicMuted(
-    activeDeviceLabel: string | null,
-    runId: number,
-    probeSequence: number,
-  ) {
-    try {
-      // Query the endpoint that this getUserMedia call actually opened instead of guessing from
-      // the setting value or deviceId. When the name cannot be matched uniquely, Rust returns
-      // matched=false and the signal-based detection remains the fallback.
-      const res = await invoke<{ matched: boolean; muted: boolean }>('get_mic_mute_state', {
-        deviceLabel: activeDeviceLabel,
-      })
-      // The later actual-device re-check wins; stale probes, stale runs, and runs where speech
-      // was already heard must not raise the alert.
-      if (probeSequence !== this.micMuteProbeSequence || !this.isRunCurrent(runId)) return
-      if (this.state !== 'recording' && !(this.state === 'idle' && this.startHandshake.isStarting())) return
-      if (this.volume.hasDetectedVoice || !res.matched) return
-
-      // For a muted report, record the clue only, no UI: wait for audio frames to confirm
-      // all-zero PCM (see volumeMonitor.ts). A pending or confirmed clue is never re-armed,
-      // because both the pre-check and the actual-device re-check reach this point.
-      const report = applySystemMuteReport(this.volume, res.muted)
-      this.volume = report.state
-      if (report.armed) {
-        addRuntimeEvent('info', 'recorder', 'System reports the microphone endpoint is muted; waiting for audio to confirm')
-      }
-      // A "not muted" report means the actually opened endpoint differs from the pre-check, or the
-      // user unmuted during setup: it drops the clue and clears a confirmed mute with its auto-close timer.
-      for (const effect of report.effects) this.applyVolumeEffect(effect)
-    } catch { /* A failed query must not affect recording; signal-based detection is the fallback. */ }
-  }
-
   private async stopRecording() {
     if (this.state !== 'recording') {
       addRuntimeEvent('info', 'recorder', 'Ignored stop-recording request', { state: this.state })
@@ -1322,10 +1121,9 @@ export class RecorderOrchestrator {
     }
 
     const runId = this.activeRunId
-    this.clearMicMutedAutoCancelTimer()
-
     if (!this.isRunCurrent(runId)) return
 
+    this.microphone.end()
     this.overlayService.stopListeningTicker()
     addRuntimeEvent('info', 'recorder', 'Recording stopped')
 

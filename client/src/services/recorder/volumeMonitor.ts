@@ -96,30 +96,6 @@ export function createVolumeState(): VolumeState {
   }
 }
 
-/** Reset for a new recording: the clue and the confirmed mute belong to the previous run. */
-export function resetVolumeMute(state: VolumeState): VolumeState {
-  return {
-    ...state,
-    systemMuteConfirmed: false,
-    systemMutePending: false,
-    systemMutePendingSamples: 0,
-  }
-}
-
-/** Reset the warning tracking; the mute clue is owned by the early start phase and is kept. */
-export function resetVolumeTracking(state: VolumeState): VolumeState {
-  return {
-    ...state,
-    consecutiveSilentSamples: 0,
-    consecutiveNonVoicedSamples: 0,
-    consecutiveVoicedSamples: 0,
-    quietRunSawSignal: false,
-    currentWarning: 'none',
-    hasDetectedVoice: false,
-    lastWarningAt: 0,
-  }
-}
-
 /** Record the system's muted-endpoint report. A pending or confirmed clue is never re-armed. */
 export function armSystemMuteClue(state: VolumeState): { state: VolumeState; armed: boolean } {
   if (state.systemMuteConfirmed || state.systemMutePending) return { state, armed: false }
