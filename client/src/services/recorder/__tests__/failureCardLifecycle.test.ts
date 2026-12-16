@@ -828,18 +828,10 @@ describe('recorder failure cards', () => {
     expect(seam.finalHandledInCurrentRun).toBe(false)
   })
 
-  it('keeps short recordings and mic-muted auto-cancel out of the failure-card path', async () => {
-    const shortRecorder = new RecorderOrchestrator()
-    prepareRun(shortRecorder, 120, 0.4, 'recording')
-    await testSeam(shortRecorder).stopRecording()
-    expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
-
-    const mutedRecorder = new RecorderOrchestrator()
-    prepareRun(mutedRecorder, 121, 1, 'recording')
-    testSeam(mutedRecorder).osMicMuted = true
-    testSeam(mutedRecorder).scheduleMicMutedAutoCancel(121)
-    await vi.advanceTimersByTimeAsync(3_000)
-    await flushMicrotasks()
+  it('keeps short recordings out of the failure-card path', async () => {
+    const recorder = new RecorderOrchestrator()
+    prepareRun(recorder, 120, 0.4, 'recording')
+    await testSeam(recorder).stopRecording()
     expect(overlayPayloads('present_overlay').some((payload) => payload.state === 'failure')).toBe(false)
   })
 
@@ -3273,7 +3265,6 @@ describe('microphone volume warnings', () => {
     await vi.advanceTimersByTimeAsync(3_000)
     await flushMicrotasks()
     expect(recorder.getState()).toBe('idle')
-    expect(testSeam(recorder).osMicMuted).toBe(false)
   })
 
   it('drops the system mute clue as soon as any non-zero audio arrives', async () => {
@@ -3331,7 +3322,6 @@ describe('microphone volume warnings', () => {
     await recorder.refreshRuntimeSettings()
     await startRealRecording(recorder)
     await flushMicrotasks()
-    const seam = testSeam(recorder)
     const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
 
     for (let index = 0; index < 3; index++) onFrame(silentFrame())
@@ -3347,7 +3337,6 @@ describe('microphone volume warnings', () => {
       payload.warning === '' && payload.warningTone === 'warn'
     ))).toBe(true)
     expect(vi.getTimerCount()).toBe(timersWithMuteAlert - 1)
-    expect(seam.osMicMuted).toBe(false)
 
     await vi.advanceTimersByTimeAsync(3_000)
     await flushMicrotasks()
@@ -3435,6 +3424,299 @@ describe('microphone volume warnings', () => {
     await vi.advanceTimersByTimeAsync(3_000)
     await flushMicrotasks()
     expect(recorder.getState()).toBe('recording')
+  })
+
+  type MuteReport = { matched: boolean; muted: boolean }
+  const MUTED: MuteReport = { matched: true, muted: true }
+  const NOT_MUTED: MuteReport = { matched: true, muted: false }
+  const OPENED_MIC = 'Microphone'
+
+  async function startWithReports(report: Parameters<typeof mockMicReports>[0], endpoints: unknown[] = []) {
+    configureRealPromptFixture()
+    mockMicReports(report, (command) => command === 'list_capture_endpoints' ? endpoints : undefined)
+    const recorder = await createInitializedRecorder()
+    const { provider, runId } = await startRealRecording(recorder)
+    vi.spyOn(provider, 'stop').mockReturnValue(true)
+    await flushMicrotasks()
+    return { recorder, runId }
+  }
+
+  function feed(frame: Int16Array, count: number) {
+    const calls = harness.startCapture.mock.calls
+    const onFrame = calls[calls.length - 1][3] as (frame: Int16Array) => void
+    for (let index = 0; index < count; index++) onFrame(frame)
+  }
+
+  /** The recording has ended, but the recorder still waits for the capture to stop. */
+  function holdCaptureStop() {
+    harness.stopCapture.mockReturnValue(new Promise<void>(() => undefined))
+  }
+
+  function quietFrame() {
+    return new Int16Array(1600).fill(1)
+  }
+
+  function shownWarnings() {
+    return overlayPayloads('update_overlay_state')
+      .filter((payload) => payload.warningTone !== undefined)
+      .map((payload) => payload.warning)
+  }
+
+  function queriedLabels() {
+    return harness.invoke.mock.calls
+      .filter(([command]) => command === 'get_mic_mute_state')
+      .map(([, args]) => (args as { deviceLabel: string | null }).deviceLabel)
+  }
+
+  function recorderLogs() {
+    return harness.runtimeEvents.mock.calls.map(([, , message]) => message)
+  }
+
+  it.each([
+    {
+      name: 'silent', frame: silentFrame(), warning: 'overlay.warnNoSignal',
+      log: 'No microphone signal detected; device may be wrong or unavailable',
+    },
+    {
+      name: 'quiet', frame: quietFrame(), warning: 'overlay.warnLowVolume', log: 'Microphone volume is low',
+    },
+  ] as const)('warns about a $name microphone every 5 s until speech', async ({ frame, warning, log }) => {
+    await startWithReports(() => NOT_MUTED)
+    feed(frame, 19)
+    expect(shownWarnings()).toEqual([])
+    feed(frame, 1)
+    expect(shownWarnings()).toEqual([t(warning)])
+    expect(recorderLogs()).toContain(log)
+
+    await vi.advanceTimersByTimeAsync(4_999)
+    feed(frame, 1)
+    expect(shownWarnings()).toEqual([t(warning)])
+    await vi.advanceTimersByTimeAsync(1)
+    feed(frame, 1)
+    expect(shownWarnings()).toEqual([t(warning), t(warning)])
+
+    feed(voicedFrame(), 5)
+    expect(shownWarnings()).toEqual([t(warning), t(warning), ''])
+  })
+
+  it('closes a muted recording after 3 s without the "Canceled" notice', async () => {
+    const { recorder, runId } = await startWithReports(() => MUTED)
+    feed(silentFrame(), 3)
+    expect(shownWarnings()).toEqual([t('overlay.warnMicMuted')])
+    expect(recorderLogs().filter((message) => /muted/.test(String(message)))).toEqual([
+      'System reports the microphone endpoint is muted; waiting for audio to confirm',
+      'Microphone is muted by the operating system (confirmed: audio is all-zero)',
+    ])
+
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(recorder.getState()).toBe('recording')
+    harness.invoke.mockClear()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(recorder.getState()).toBe('idle')
+    expect(harness.runtimeEvents).toHaveBeenCalledWith('info', 'recorder', 'Recording canceled', {
+      runId, mode: 'cloud_api', reason: 'mic_muted_timeout',
+    })
+    expect(overlayPayloads('present_overlay')).toEqual([])
+  })
+
+  it.each([
+    { before: 'a muted recording', report: MUTED, frame: silentFrame() },
+    { before: 'a recording with speech', report: NOT_MUTED, frame: voicedFrame() },
+  ])('warns about a muted microphone right after $before', async ({ report, frame }) => {
+    let current = report
+    const { recorder, runId } = await startWithReports(() => current)
+    feed(frame, 5)
+    await cancelRealRecording(recorder, runId)
+
+    current = MUTED
+    await testSeam(recorder).startRecording()
+    harness.invoke.mockClear()
+    feed(silentFrame(), 3)
+    expect(shownWarnings()).toEqual([t('overlay.warnMicMuted')])
+  })
+
+  type Ending = { name: string; end: (recorder: RecorderOrchestrator, runId: number) => unknown }
+  const CANCEL: Ending = {
+    name: 'a cancel',
+    end: (recorder, runId) => {
+      holdCaptureStop()
+      void cancelRealRecording(recorder, runId)
+    },
+  }
+  const PROVIDER_FAILURE: Ending = {
+    name: 'a provider failure',
+    end: (recorder) => {
+      holdCaptureStop()
+      callbacksFor(recorder).onError?.(PROVIDER_FAILURE_MESSAGE)
+    },
+  }
+  const CLEANUP: Ending = { name: 'a cleanup', end: (recorder) => recorder.cleanup() }
+
+  it.each<Ending>([
+    {
+      name: 'a stop',
+      end: (recorder) => {
+        holdCaptureStop()
+        void testSeam(recorder).stopRecording()
+      },
+    },
+    CANCEL, PROVIDER_FAILURE, CLEANUP,
+  ])('does not close a muted recording again after $name', async ({ end }) => {
+    const { recorder, runId } = await startWithReports(() => MUTED)
+    feed(silentFrame(), 3)
+    end(recorder, runId)
+    const state = recorder.getState()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(recorder.getState()).toBe(state)
+    expect(recorderLogs()).not.toContain(
+      'Muted microphone warning timed out; recording will close automatically',
+    )
+  })
+
+  it.each<Ending>([
+    {
+      name: 'a stop',
+      end: async (recorder) => {
+        testSeam(recorder).audioSentSamples = 16_000
+        await testSeam(recorder).stopRecording()
+        expect(recorder.getState()).toBe('processing')
+      },
+    },
+    CANCEL, PROVIDER_FAILURE, CLEANUP,
+  ])('ignores a mute report that arrives after $name', async ({ end }) => {
+    const openedCheck = deferred<MuteReport>()
+    const { recorder, runId } = await startWithReports((label) => label ? openedCheck.promise : MUTED)
+    feed(silentFrame(), 3)
+    await end(recorder, runId)
+
+    const warnings = shownWarnings()
+    openedCheck.resolve(NOT_MUTED)
+    await flushMicrotasks()
+    expect(shownWarnings()).toEqual(warnings)
+  })
+
+  it('lets the report of the opened microphone replace a slower early one', async () => {
+    const earlyCheck = deferred<MuteReport>()
+    const { recorder } = await startWithReports((label) => label ? NOT_MUTED : earlyCheck.promise)
+    earlyCheck.resolve(MUTED)
+    await flushMicrotasks()
+    feed(silentFrame(), 3)
+    expect(shownWarnings()).toEqual([])
+    expect(recorder.getState()).toBe('recording')
+  })
+
+  it.each([
+    { name: 'a report for an unknown device', report: () => ({ matched: false, muted: true }) },
+    { name: 'a failed query', report: () => Promise.reject(new Error('no endpoint')) },
+  ])('shows no mute alert after $name', async ({ report }) => {
+    await startWithReports(report)
+    feed(silentFrame(), 3)
+    expect(shownWarnings()).toEqual([])
+    feed(silentFrame(), 17)
+    expect(shownWarnings()).toEqual([t('overlay.warnNoSignal')])
+  })
+
+  it('logs a mute report that the audio disproves', async () => {
+    await startWithReports(() => MUTED)
+    feed(quietFrame(), 1)
+    expect(recorderLogs()).toContain(
+      'System reported the microphone as muted but audio is flowing; ignoring the flag',
+    )
+  })
+
+  it.each([
+    { micId: '', mode: 'auto' },
+    { micId: 'usb', mode: 'fixed' },
+  ])('names the recording microphone as $mode when "$micId" is selected', async ({ micId, mode }) => {
+    harness.settings.set('selectedMic', micId)
+    await startWithReports(() => NOT_MUTED)
+    expect(harness.runtimeEvents).toHaveBeenCalledWith('info', 'recorder', 'Input source reminder shown', {
+      mode, label: OPENED_MIC,
+    })
+  })
+
+  describe('early mute check', () => {
+    const DEVICES = [
+      { deviceId: 'other', groupId: 'a', kind: 'audioinput', label: 'Other microphone' },
+      { deviceId: 'usb', groupId: 'b', kind: 'audiooutput', label: 'USB headphones' },
+      { deviceId: 'usb', groupId: 'b', kind: 'audioinput', label: ' USB microphone ' },
+      { deviceId: 'unnamed', groupId: 'c', kind: 'audioinput', label: '' },
+    ]
+
+    it.each([
+      { micId: '', labels: [null, OPENED_MIC] },
+      { micId: 'default', labels: [null, OPENED_MIC] },
+      { micId: 'usb', labels: ['USB microphone', OPENED_MIC] },
+      { micId: 'unnamed', labels: [OPENED_MIC] },
+      { micId: 'unplugged', labels: [OPENED_MIC] },
+    ])('asks about $labels when "$micId" is selected', async ({ micId, labels }) => {
+      harness.settings.set('selectedMic', micId)
+      vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: async () => DEVICES } })
+      await startWithReports(() => NOT_MUTED)
+      expect(queriedLabels()).toEqual(labels)
+    })
+
+    it('gives up when the capture opens before the devices are listed', async () => {
+      const listed = deferred<typeof DEVICES>()
+      harness.settings.set('selectedMic', 'usb')
+      vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: () => listed.promise } })
+      await startWithReports(() => NOT_MUTED)
+      listed.resolve(DEVICES)
+      await flushMicrotasks()
+      expect(queriedLabels()).toEqual([OPENED_MIC])
+    })
+  })
+
+  describe('virtual microphone', () => {
+    const virtualDefault = {
+      name: VIRTUAL_MIC, enumerator: 'ROOT', isVirtual: true, isDefault: true, isDefaultCommunications: false,
+    }
+    const physical = {
+      name: REAL_MIC, enumerator: 'USB', isVirtual: false, isDefault: false, isDefaultCommunications: false,
+    }
+
+    it('gets its own silence warning and is never remembered as a working microphone', async () => {
+      harness.settings.set('selectedMic', 'virtual')
+      harness.startCapture.mockResolvedValue({ deviceId: 'virtual', groupId: 'virtual', label: VIRTUAL_MIC })
+      vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: async () => [] } })
+      await startWithReports(() => NOT_MUTED, [virtualDefault, physical])
+      feed(silentFrame(), 20)
+      expect(shownWarnings()).toEqual([t('overlay.warnNoSignalVirtual')])
+
+      feed(voicedFrame(), 5)
+      await flushMicrotasks()
+      expect(harness.settings.has('micLastGoodDevice')).toBe(false)
+    })
+
+    it('is announced again when SayIt replaces it, and an unnamed replacement is not checked', async () => {
+      const hint = vi.spyOn(OverlayService.prototype, 'showMicSourceHint')
+      harness.startCapture.mockResolvedValue({ deviceId: 'real', groupId: 'real', label: '' })
+      vi.stubGlobal('navigator', {
+        mediaDevices: {
+          enumerateDevices: async () => [
+            {
+              deviceId: 'default', groupId: 'virtual', kind: 'audioinput', label: `Default - ${VIRTUAL_MIC}`,
+            },
+            { deviceId: 'real', groupId: 'real', kind: 'audioinput', label: REAL_MIC },
+          ],
+        },
+      })
+      const endpoints = [physical]
+      const { recorder, runId } = await startWithReports(() => NOT_MUTED, endpoints)
+      expect(hint).toHaveBeenCalledWith({ mode: 'auto', label: t('mic.title') })
+      await cancelRealRecording(recorder, runId)
+
+      endpoints.unshift(virtualDefault)
+      harness.invoke.mockClear()
+      hint.mockClear()
+      await testSeam(recorder).startRecording()
+      const replaced = { mode: 'auto', label: t('mic.avoidedVirtualHint', { name: t('mic.title') }) }
+      expect(hint).toHaveBeenCalledWith(replaced)
+      expect(harness.runtimeEvents).toHaveBeenCalledWith(
+        'info', 'recorder', 'Input source reminder shown', replaced,
+      )
+      expect(queriedLabels()).toEqual([null])
+    })
   })
 })
 
@@ -4920,30 +5202,6 @@ describe('final text delivery', () => {
 })
 
 describe('stop and processing timeout', () => {
-  it('clears the muted-microphone auto-cancel timer when recording stops', async () => {
-    const provider = await switchProvider('cloud_api')
-    const stop = vi.spyOn(provider, 'stop').mockReturnValue(true)
-    const cancel = vi.spyOn(provider, 'cancel').mockImplementation(() => undefined)
-    const recorder = new RecorderOrchestrator()
-    const seam = testSeam(recorder)
-    prepareRun(recorder, 801, 1, 'recording')
-    seam.osMicMuted = true
-    seam.scheduleMicMutedAutoCancel(801)
-    const gate = deferred<void>()
-    harness.stopCapture.mockReturnValueOnce(gate.promise)
-
-    const stopping = seam.stopRecording()
-    await vi.advanceTimersByTimeAsync(3_000)
-
-    expect(recorder.getState()).toBe('recording')
-    expect(cancel).not.toHaveBeenCalled()
-
-    gate.resolve()
-    await stopping
-    expect(stop).toHaveBeenCalledTimes(1)
-    expect(recorder.getState()).toBe('processing')
-  })
-
   it('stops the listening ticker when recording stops', async () => {
     configureRealPromptFixture()
     const recorder = new RecorderOrchestrator()

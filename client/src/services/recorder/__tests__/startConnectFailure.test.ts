@@ -206,8 +206,12 @@ describe('recording start when the connection fails during capture setup', () =>
 })
 
 describe('recording start admission and failure handling', () => {
-  it('reports a microphone failure with the microphone-specific overlay message', async () => {
-    harness.startCapture.mockRejectedValueOnce(new Error('microphone unavailable'))
+  it.each([
+    { error: new DOMException('Requested device not found', 'NotFoundError') },
+    { error: new DOMException('Permission denied', 'NotAllowedError') },
+    { error: new DOMException('Could not start audio source', 'NotReadableError') },
+  ])('says that the microphone is not available when it fails to open: $error.name', async ({ error }) => {
+    harness.startCapture.mockRejectedValueOnce(error)
     const recorder = await createRecorder()
     try {
       await recorder.startRecording()
@@ -217,6 +221,19 @@ describe('recording start admission and failure handling', () => {
       expect(presentedOverlayErrors()).toContainEqual(
         expect.objectContaining({ errorMessage: t('recorder.microphoneUnavailable') }),
       )
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
+  it('does not blame the microphone for a connection error that mentions audio', async () => {
+    harness.provider.connect.mockRejectedValueOnce(new Error('audio stream refused'))
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      expect(presentedOverlayErrors()).toEqual([
+        expect.objectContaining({ errorMessage: t('recorder.startFailed') }),
+      ])
     } finally {
       recorder.cleanup()
     }

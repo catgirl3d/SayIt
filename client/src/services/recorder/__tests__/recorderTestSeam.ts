@@ -38,8 +38,6 @@ export function testSeam(recorder: RecorderOrchestrator) {
     set finalizingLateRunId(value) { recorder['processingTimeout'].finalizingLateRunId = value },
     get timedOutProcessingContext() { return recorder['processingTimeout'].timedOutContext },
     set timedOutProcessingContext(value) { recorder['processingTimeout'].timedOutContext = value },
-    get osMicMuted() { return recorder['volume'].systemMuteConfirmed },
-    set osMicMuted(value) { recorder['volume'] = { ...recorder['volume'], systemMuteConfirmed: value } },
     get recordStartPerf() { return recorder['run'].startPerf },
     set recordStartPerf(value) { recorder['run'].startPerf = value },
     get startRecordingLock() { return recorder['startHandshake'].isStarting() },
@@ -57,7 +55,6 @@ export function testSeam(recorder: RecorderOrchestrator) {
     startRecording: recorder.startRecording.bind(recorder),
     stopRecording: recorder['stopRecording'].bind(recorder),
     cancelRecording: recorder['cancelRecording'].bind(recorder),
-    scheduleMicMutedAutoCancel: recorder['scheduleMicMutedAutoCancel'].bind(recorder),
   }
 }
 

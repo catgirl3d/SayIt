@@ -11,8 +11,6 @@ import {
   armSystemMuteClue,
   createVolumeState,
   dropSystemMuteClue,
-  resetVolumeMute,
-  resetVolumeTracking,
   type VolumeState,
 } from '../volumeMonitor'
 
@@ -211,57 +209,20 @@ describe('volume monitor: signal warnings', () => {
   })
 })
 
-describe('volume monitor: resets', () => {
-  const populated: VolumeState = {
-    ...createVolumeState(),
-    consecutiveSilentSamples: 100,
-    consecutiveNonVoicedSamples: 200,
-    consecutiveVoicedSamples: 300,
-    quietRunSawSignal: true,
-    currentWarning: 'low',
-    hasDetectedVoice: true,
-    lastWarningAt: 123,
-    systemMuteConfirmed: true,
-    systemMutePending: true,
-    systemMutePendingSamples: 456,
-  }
-
-  it('clears only the mute clue and the confirmed mute for a new run', () => {
-    const state = resetVolumeMute(populated)
-
-    expect(state.systemMuteConfirmed).toBe(false)
-    expect(state.systemMutePending).toBe(false)
-    expect(state.systemMutePendingSamples).toBe(0)
-    expect(state.hasDetectedVoice).toBe(true)
-    expect(state.currentWarning).toBe('low')
-    expect(state.consecutiveSilentSamples).toBe(100)
-  })
-
-  it('clears the warning tracking but preserves the mute state', () => {
-    const state = resetVolumeTracking(populated)
-
-    expect(state.systemMuteConfirmed).toBe(true)
-    expect(state.systemMutePending).toBe(true)
-    expect(state.systemMutePendingSamples).toBe(456)
-    expect(state.hasDetectedVoice).toBe(false)
-    expect(state.currentWarning).toBe('none')
-    expect(state.consecutiveSilentSamples).toBe(0)
-    expect(state.consecutiveNonVoicedSamples).toBe(0)
-    expect(state.consecutiveVoicedSamples).toBe(0)
-    expect(state.quietRunSawSignal).toBe(false)
-    expect(state.lastWarningAt).toBe(0)
-  })
-
-  it('drops a pending clue without touching a confirmed mute', () => {
-    const state = dropSystemMuteClue(populated)
-
-    expect(state.systemMutePending).toBe(false)
-    expect(state.systemMutePendingSamples).toBe(0)
-    expect(state.systemMuteConfirmed).toBe(true)
-  })
-})
-
 describe('volume monitor: system mute reports', () => {
+  it('drops a pending clue without touching a confirmed mute', () => {
+    const state = dropSystemMuteClue({
+      ...createVolumeState(),
+      systemMuteConfirmed: true,
+      systemMutePending: true,
+      systemMutePendingSamples: 456,
+    })
+
+    expect(state.systemMutePending).toBe(false)
+    expect(state.systemMutePendingSamples).toBe(0)
+    expect(state.systemMuteConfirmed).toBe(true)
+  })
+
   it('arms a pending clue from a muted report', () => {
     const report = applySystemMuteReport(createVolumeState(), true)
 
