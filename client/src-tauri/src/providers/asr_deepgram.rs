@@ -1352,8 +1352,9 @@ async fn run_realtime_reader(
 enum CleanupOutcome {
     /// The session was retired cleanly.
     Released,
-    /// The session was retired, but cleanup hit a logged, non-reserving failure.
-    ReleasedWithError(String),
+    /// The session was retired, but cleanup hit a logged, non-reserving failure. The payload
+    /// exists only for tests: production logs the error when it is built and drops it here.
+    ReleasedWithError(#[cfg(test)] String),
     /// A timeout left the owner reserved because the socket may still be alive.
     Reserved(String),
 }
@@ -1362,7 +1363,7 @@ impl CleanupOutcome {
     /// Only a reserved owner is an error; a released slot is a success, see the enum.
     fn into_result(self) -> Result<(), String> {
         match self {
-            Self::Released | Self::ReleasedWithError(_) => Ok(()),
+            Self::Released | Self::ReleasedWithError(..) => Ok(()),
             Self::Reserved(error) => Err(error),
         }
     }
@@ -1461,7 +1462,10 @@ async fn cleanup_realtime(_lifecycle: &mut tokio::sync::MutexGuard<'_, ()>) -> C
 
     *current = None;
     match first_error {
+        #[cfg(test)]
         Some(error) => CleanupOutcome::ReleasedWithError(error),
+        #[cfg(not(test))]
+        Some(_) => CleanupOutcome::ReleasedWithError(),
         None => CleanupOutcome::Released,
     }
 }

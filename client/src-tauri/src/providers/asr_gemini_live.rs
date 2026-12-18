@@ -102,10 +102,6 @@ fn build_live_request_at(
         .map_err(|_| "Could not build the Gemini Live WebSocket request".to_string())
 }
 
-fn build_live_request(api_key: &str) -> Result<tungstenite::http::Request<()>, String> {
-    build_live_request_at(LIVE_WS_BASE, api_key)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LiveErrorCategory {
     ApiKey,
@@ -2473,7 +2469,7 @@ mod tests {
 
     #[test]
     fn live_websocket_request_puts_the_fake_key_in_the_query_only() {
-        let request = build_live_request("fake/key?value&more").unwrap();
+        let request = build_live_request_at(LIVE_WS_BASE, "fake/key?value&more").unwrap();
         let url = reqwest::Url::parse(request.uri().to_string().as_str()).unwrap();
         assert_eq!(url.host_str(), Some("generativelanguage.googleapis.com"));
         assert_eq!(
