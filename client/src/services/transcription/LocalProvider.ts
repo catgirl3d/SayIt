@@ -15,6 +15,21 @@ export class LocalProvider extends BufferedProvider {
   readonly mode = 'local' as const
 
   /**
+   * A subtitle session can run on a model the user chose for subtitles only,
+   * separate from the dictation model. Both onConnect and processAudio must then
+   * use that exact model, so it is fixed at construction and never re-read from
+   * the dictation setting.
+   */
+  constructor(private readonly explicitModelId = '') {
+    super()
+  }
+
+  private async resolveModelId(): Promise<string> {
+    const explicit = this.explicitModelId.trim()
+    return explicit || await getSelectedLocalModelId()
+  }
+
+  /**
    * Local readiness = the selected model is completely downloaded.
    *
    * This once reported `asr: true` no matter what (even from the preload
@@ -28,7 +43,7 @@ export class LocalProvider extends BufferedProvider {
    * so all three cannot disagree on screen.
    */
   protected async onConnect(callbacks: TranscriptionCallbacks): Promise<boolean> {
-    const modelId = await getSelectedLocalModelId()
+    const modelId = await this.resolveModelId()
 
     let installed: boolean
     try {
@@ -74,7 +89,7 @@ export class LocalProvider extends BufferedProvider {
     try {
       // Use the same normalized id that onConnect validated, so a provider that
       // reported ready always transcribes exactly the model it checked.
-      const modelId = await getSelectedLocalModelId()
+      const modelId = await this.resolveModelId()
       if (!this.isRunCurrent(runId)) return
       const language = startOpts?.language || 'auto'
       const accelerator = await getSetting<string>('localAsr.accelerator')
