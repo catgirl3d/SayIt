@@ -4,95 +4,101 @@ Release history and notable changes for SayIt.
 Sections are ordered by version, newest first.
 Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
-## v0.4.2 (unreleased)
+## v0.4.2 — 2026-12-19
 
 ### Added
 #### Computer subtitles
 - Deepgram Flux is now available for live computer-audio subtitles in Russian, English, and German.
 
 #### Speech Recognition and Models
-- ElevenLabs Scribe v3 is now available as a cloud ASR provider for batch transcription.
-- Soniox is now available as a cloud speech-to-text provider for dictation and file transcription. It supports Auto, Russian, Ukrainian, English, German, and Chinese, and needs only a Soniox API key. On the Files page, Soniox sends 5-minute audio windows by default, and the Fragment duration selector offers shorter ones.
+- ElevenLabs Scribe v3 is now available for cloud transcription of recorded audio.
+- Soniox is now available as a cloud speech recognition service for dictation and file transcription. It supports automatic language detection (Auto), Russian, Ukrainian, English, German, and Chinese. All you need is a Soniox API key. On the Files page, SayIt sends audio to Soniox in 5-minute fragments by default. You can choose a shorter duration in the Fragment duration selector.
 - Local speech recognition now uses transcribe.cpp 0.6.0, which adds support for five newer GGUF model checkpoints.
-- GigaAM v4 is a newer Russian model than GigaAM v3: it also recognizes English, makes fewer errors, and keeps built-in punctuation.
+- The new GigaAM v4 model recognizes Russian and English and makes fewer errors than GigaAM v3. Like its predecessor, it automatically adds punctuation.
 - Parakeet Ultra is a retrained Parakeet TDT v3 with lower error rates across the same 25 European languages; it is the better choice in the Parakeet family.
 - Nemotron Labs Unified 0.6B is a new NVIDIA model for 25 European languages with higher English accuracy than Nemotron 3.5. It is an addition rather than a replacement: Nemotron 3.5 still covers more languages.
-- Canary 1B v2 adds a new model family for 25 European languages.
-- Cohere Transcribe 2 Nano adds a compact 14-language model with strong English accuracy and support for Chinese, Japanese, and Korean.
+- Canary 1B v2 is a new model that supports 25 European languages.
+- Cohere Transcribe 2 Nano is a new compact model that supports 14 languages. It offers high recognition accuracy for English and supports Chinese, Japanese, and Korean.
 - The older GigaAM v3, Parakeet TDT v3, and Nemotron 3.5 models remain available.
 
 #### Desktop Client
-- Gemini Live is now available as a live-caption recognition option that shows text as you speak.
-- Appearance now lets you choose between the dark square and the background-free icon for the running app on the taskbar; Start menu and desktop shortcuts keep the built-in icon.
+- You can now use Gemini Live for live captions. Text appears as you speak.
+- In Appearance, you can now choose a dark square background or no background for the running app's taskbar icon. The Start menu and desktop shortcuts still use the built-in icon.
 
 ### Changed
 #### Desktop Client
 - The Diagnostics page no longer checks Groq Whisper, MiMo, Qwen3-ASR-Flash, or Deepgram automatically when it opens or refreshes, because each check sent a short audio clip that the provider may bill. Run their connection test from the ASR settings instead.
 
 #### AI Providers
-- In the AI service editor, the model list now loads automatically once an endpoint and key are available, shows the recommended models before a key is entered, is remembered for the next opening, and uses compact rows with one price pair. A manual refresh remains available from the list header.
-- The connection test in the AI service editor now shows a compact result chip next to the button with details on click, and Save stays disabled until the configuration or the test result changes.
+- The AI service editor now shows recommended models even before you enter an API key. Once the service address and key are available, SayIt loads the model list automatically and remembers it the next time you open the editor. Each model now appears in a compact row showing both prices. You can still refresh the list manually from its header.
+- The AI service editor now shows a small result indicator next to the connection test button. Click the indicator to see the details. Save remains disabled until the settings or the test result changes.
 
 #### Speech Recognition and Models
-- OpenRouter transcription now offers xAI Grok STT 2.0 (`x-ai/grok-stt-2.0`), NVIDIA Nemotron 3.5 Transcribe (`nvidia/nemotron-3.5-transcribe`), Qwen Audio 3.1 ASR Flash (`qwen/qwen-audio-3.1-asr-flash`), and Google Gemini 3.5 Transcribe (`google/gemini-3.5-transcribe`). SayIt no longer lists Qwen ASR Flash 2026-02-10 (`qwen/qwen3-asr-flash-2026-02-10`) or xAI Grok STT 1.0 (`x-ai/grok-stt-1.0`) because OpenRouter no longer offers them.
+- For transcription through OpenRouter, you can now choose xAI Grok STT 2.0 (`x-ai/grok-stt-2.0`), NVIDIA Nemotron 3.5 Transcribe (`nvidia/nemotron-3.5-transcribe`), Qwen Audio 3.1 ASR Flash (`qwen/qwen-audio-3.1-asr-flash`), and Google Gemini 3.5 Transcribe (`google/gemini-3.5-transcribe`). SayIt no longer lists Qwen ASR Flash 2026-02-10 (`qwen/qwen3-asr-flash-2026-02-10`) or xAI Grok STT 1.0 (`x-ai/grok-stt-1.0`) because OpenRouter no longer offers them.
 - Local speech recognition now uses one CPU thread per physical core, and while a local model is loaded SayIt runs on one logical processor per core. This speeds up local models that do part of their work on the CPU on processors with Hyper-Threading, such as 4-core/8-thread CPUs.
+- Local speech-recognition models are now grouped into families with compact variant selectors and language-support badges, so the expanded model list is easier to browse.
 
 #### Hotwords
 - Dictionary terms now reach Grok STT 2.0, Nemotron 3.5 Transcribe, and Gemini 3.5 Transcribe through OpenRouter. Qwen Audio 3.1 ASR Flash transcribes without dictionary terms.
 
 ### Fixed
 #### Computer subtitles
-- When the live recognition connection for computer subtitles drops because of a network problem, subtitles now reconnect automatically instead of ending the session; speech spoken during the reconnection is skipped.
-- When live recognition for computer subtitles fails during the session, or fails to start with a specific provider error, the subtitles window now shows a clear, translated explanation, such as a rejected API key, an unreachable provider or a timeout, instead of the provider's raw technical message or a generic "not ready" message.
+- If a network problem interrupts live speech recognition for computer subtitles, SayIt now reconnects automatically without ending the session. Speech during reconnection is skipped.
+- After a Deepgram Flux connection drops, live computer-audio subtitles can be stopped and started again without restarting SayIt.
+- If live recognition for computer subtitles fails during a session or cannot start because of a specific provider error, the subtitles window now explains the problem in your interface language. For example, it can tell you that the API key was rejected, the provider is unreachable, or the request timed out, instead of showing a raw technical error or a generic "not ready" message.
 - Computer subtitles with Doubao or a streaming Qwen model no longer open an extra, unused connection to the provider for every phrase.
 
 #### Desktop Client
 - The tray icon now follows the Windows taskbar theme, so it stays readable on a light taskbar and switches as soon as the theme changes.
 - The app icon on the taskbar, in the Start menu and on shortcuts is now on a dark rounded square, so it stays readable on both light and dark themes.
-- The support bundle no longer reports every recording as a provider timeout. Speech recognition and AI provider failures now appear as separate provider-failure events with their error code and whether they came from speech recognition or AI, the summary counts them apart from the errors shown to you, a long log keeps its most recent events without routine events pushing out older errors and warnings, and events from the recording hotkey, connections, updates, WebDAV sync, local recognition and history are no longer left out.
-- In server mode, the speech recognition test now reports a server that does not answer in time as a timeout in every interface language, and a WebSocket connection that fails as an unreachable server, instead of "Connection failed."
+- The support bundle no longer marks every recording as a provider timeout. Each provider failure now has a separate entry with its error code and an indication of whether it occurred during speech recognition or AI processing. The summary counts these failures separately from errors shown in the app. Even long logs retain the latest events without letting routine activity push out older errors and warnings. The bundle also includes events related to the recording hotkey, connections, updates, WebDAV sync, local recognition, and history.
+- In server mode, the speech recognition test now explains why the connection failed. If the server does not respond in time, SayIt reports a timeout. If the WebSocket connection fails, it reports that the server is unreachable. These messages replace the generic "Connection failed." message in all interface languages.
 - When a speech recognition or AI connection check fails on the Diagnostics page, it now shows a readable reason with the provider's original message below it, instead of an internal code such as `sayit_error:provider_bad_key`.
-- In server mode, a dictation whose recognition fails on the server now says that recognition failed on the server instead of "Connection failed.", and History keeps that reason. A self-hosted server whose speech recognition is not available now says so.
+- If speech recognition fails on the server during dictation, SayIt now reports the recognition failure instead of "Connection failed." History keeps the same reason. If speech recognition is unavailable on a self-hosted server, SayIt now reports that explicitly.
 - The microphone test in Audio settings now opens the microphone with the same input settings as dictation. With a fixed boost level it no longer adds the browser's automatic gain and echo cancellation, so it can report a quieter signal than before — the one SayIt actually records.
 - Changing the microphone boost while the test in Audio settings is running now takes effect right away, and the test's level bars show how loud the signal is instead of stretching every signal to a similar height.
-- In server mode, a recording that fails to start, for example because the microphone cannot be opened, no longer leaves SayIt disconnected from the server. The next press of the hotkey records again instead of reporting that the server is disconnected.
+- In server mode, SayIt no longer disconnects from the server if recording fails to start, for example because the microphone cannot be opened. Pressing the hotkey again starts a recording instead of showing a server disconnection message.
 - With "Mute system audio while recording" on, the computer no longer stays muted after you quit SayIt or shut down Windows during a recording, or after the output device changes during one.
-- When a hands-free recording could not start, for example because a file was being transcribed with a local model, the push-to-talk key no longer stays ignored until the next hands-free recording.
-- When the microphone is disconnected or access to it is blocked, starting a recording now says that the microphone isn't available instead of only "Recording couldn't start".
+- If a hands-free recording fails to start, for example while a local model is transcribing a file, the push-to-talk key now keeps working. Previously, SayIt ignored it until the next hands-free recording.
+- If the microphone is disconnected or access to it is blocked, SayIt now tells you that the microphone is unavailable when you try to record. Previously, it only showed "Recording couldn't start".
+- A provider error that arrives after a dictation has already settled no longer replaces the inserted text or the "No speech detected" result, and no longer creates a duplicate failure record.
+- Usage statistics now attribute a completed dictation to the processing mode used for that recording, even if you switch modes before a delayed result arrives.
 
 #### AI Providers
-- In the AI service editor, a local Ollama service with no model name can now be tested before saving, and saving it no longer warns about a missing model. Connection results and "Test all" show "Default model" instead of an empty name.
-- Testing a reasoning model such as Groq GPT-OSS or Muse no longer fails with a message that the answer was cut off. The connection test now gives the model more room to think before answering, and a provider that rejects the requested answer size is retried with a smaller one.
-- AI cleanup now allows a larger answer by default, so long dictations are less likely to hit the output limit.
+- You can now test a local Ollama service in the AI service editor before saving it, even without entering a model name. Saving no longer triggers a missing-model warning. Connection test results, including those from "Test all", show "Default model" instead of a blank name.
+- Switching an AI provider in the service editor no longer clears the model ID you entered.
+- Connection tests for reasoning models such as Groq GPT-OSS and Muse no longer fail with a truncated-answer error. SayIt now requests a higher output limit to allow for reasoning before the answer. If the provider rejects that limit, SayIt retries with a lower one.
+- The default output limit for AI cleanup has been increased, so responses to long dictations are less likely to be cut short.
 - An AI profile card now says when the provider replied but the answer was cut short or empty, instead of presenting it as a connection failure.
 - If a model rejects the selected reasoning level, SayIt now says which levels the provider accepts instead of showing a connection failure.
-- Testing an Ollama or OpenAI-compatible AI connection no longer reports success or an empty answer when the server replies with something that is not valid JSON, such as a proxy's web page. The test now fails instead. An Ollama test whose model returns no visible answer, or only its reasoning, now warns that the answer is empty instead of reporting success, as the OpenAI-compatible test already does.
+- If the server returns invalid JSON, such as a proxy's web page, the Ollama or OpenAI-compatible connection test now fails instead of reporting success or an empty answer. If an Ollama model returns no visible answer or only its reasoning, SayIt now warns that the answer is empty, just as it already does for OpenAI-compatible services.
 - The details of a successful AI connection test show the model's reply again.
 
 #### Speech Recognition and Models
-- When local recognition fails, dictation, computer subtitles and the recognition test in Settings now say that local recognition failed instead of "Connection failed.", and suggest changing the local model or hardware acceleration. History shows the same reason for a failed local dictation.
+- If local speech recognition fails during dictation, computer subtitles, or a recognition test in Settings, SayIt now reports the local recognition failure instead of "Connection failed." It suggests choosing another local model or changing the hardware acceleration settings. History shows the same reason for failed local dictations.
 - The local recognition test in Settings now runs with the selected hardware acceleration, as dictation does, instead of always choosing it automatically.
-- When a speech recognition or AI provider rejects a request as invalid (HTTP 422), SayIt now says so and points to the model, language and other settings instead of reporting a connection failure, and file transcription no longer sends that fragment two more times.
-- An out-of-credit response (HTTP 402) from a cloud speech recognition or AI provider is now reported as insufficient balance instead of a connection failure, and file transcription no longer sends such a fragment two more times. A provider's own request timeout (HTTP 408) is now reported as a timeout, and an ElevenLabs "not found" response as a missing model, instead of a connection failure.
-- Gemini Live now reports a rejected API key, a denied permission or a missing model as such, instead of an unreachable service or a connection failure.
-- Request timeouts from cloud speech recognition and AI providers are now reported as timeouts instead of an unreachable service, and file transcription no longer sends a timed-out fragment two more times.
+- If a speech recognition or AI provider rejects an invalid request (HTTP 422), SayIt now explains the error and suggests checking the model, language, and other settings instead of reporting a connection failure. During file transcription, SayIt no longer resends the same fragment twice.
+- If a cloud speech recognition or AI provider returns HTTP 402, SayIt now reports insufficient credit. During file transcription, it no longer resends the affected fragment twice. A provider's HTTP 408 response is now identified as a request timeout, and an ElevenLabs "not found" response indicates that the model could not be found. Previously, all three cases were reported as connection failures.
+- If Gemini Live rejects an API key, denies access, or cannot find a model, SayIt now reports the specific cause instead of saying that the service is unreachable or the connection failed.
+- SayIt now accepts only complete transcription results from Gemini Live. If the session ends without a complete result, SayIt transcribes the full recording with Gemini 3.5 Transcribe instead of returning partial or empty text.
+- If a cloud speech recognition or AI provider does not respond in time, SayIt now reports a timeout instead of saying the service is unreachable. During file transcription, SayIt no longer resends the affected fragment twice.
 - When a live speech recognition service rejects the connection with an HTTP error that does not name a specific cause, such as a server error, SayIt now reports a failed connection instead of suggesting a network or proxy problem.
 - Errors from cloud speech recognition and AI providers are no longer shown as a rejected key, a missing model, a timeout, or a rate limit just because the provider's request ID or reply contains a number such as 401, 404, or 429, or a word such as "quota", "unauthorized", or "timeout". SayIt now goes by the HTTP status the provider actually returned and the error type it has already identified, and reads the wording of the reply only when the status alone does not settle the cause.
-- Retrying a failed model download from another source now downloads from the selected source instead of the previous one.
+- If a model download fails and you choose another source for the retry, SayIt now uses the newly selected source instead of the previous one.
 - When SayIt re-downloads a model file automatically after a failed integrity check, the model card no longer shows a download error with Retry buttons while the new download starts.
-- When Qwen streaming recognition (Qwen3-ASR realtime, Qwen Audio streaming or Qwen-Omni realtime) reports an error during the session, such as an overdue account, a rate limit or exhausted quota, a model that is not found or not enabled, or a rejected setting, SayIt now names that cause instead of reporting a failed connection.
-- When Doubao recognition rejects the request parameters, rejects the audio as empty or in an unsupported format, or reports a resource the account has not enabled, SayIt now names that cause instead of reporting a rate limit or a failed connection, and file transcription stops on it instead of retrying.
-- When Qwen streaming recognition (Qwen3-ASR realtime or Qwen Audio streaming) fails, loses its connection or times out after some text has already arrived, or Qwen3-ASR realtime cannot recognize part of the speech, SayIt no longer keeps only the recognized text as if the whole dictation had been recognized. It sends the whole recording again instead, and shows the error if that fails too. File transcription no longer accepts a cut-off Qwen fragment either.
-- Doubao and Qwen streaming recognition (Qwen3-ASR realtime or Qwen Audio streaming) no longer waits forever when the service stops responding while connecting, while the audio is being sent or while finishing. Each step now gives up after a time limit and the dictation falls back to uploading the whole recording, so a stalled connection no longer leaves later dictations without streaming until you switch modes. Recognizing a whole recording with these providers, as in that fallback, the settings test and file transcription, now has a time limit at every step too.
-- The Doubao flash connection test no longer reports a successful connection when Volcengine rejects the request, for example because the account has not enabled the resource; it now fails with the same explanation as recognition. When Volcengine classifies a recording as silent audio, dictation now shows "No speech detected" and file transcription skips that part instead of failing with an error.
-- After the connection to Deepgram Nova breaks, for example when the network drops, live Deepgram Nova subtitles stop without a cleanup error and can be started again, instead of failing to start until SayIt is restarted. Dictation with Deepgram streams again too, instead of falling back to uploading the whole recording.
-- A Deepgram dictation that times out before any text arrives now shows a timeout error instead of reporting that no speech was detected.
+- If an error occurs during Qwen streaming recognition (Qwen3-ASR realtime, Qwen Audio streaming, or Qwen-Omni realtime), SayIt now reports the specific cause instead of a connection failure. This includes overdue payments, rate limits, exhausted quotas, missing or disabled models, and rejected settings.
+- SayIt now explains why Doubao rejected a request: invalid parameters, empty audio, an unsupported audio format, or a resource that is not enabled for the account. Previously, these errors appeared as rate limits or connection failures. File transcription now stops without retrying in these cases.
+- If Qwen3-ASR realtime or Qwen Audio streaming returns some text and then fails, disconnects, or times out, SayIt no longer saves the partial text as a complete dictation. The same applies when Qwen3-ASR realtime cannot recognize part of the speech. SayIt resends the entire recording and shows an error if that attempt also fails. File transcription no longer accepts incomplete Qwen results for individual fragments either.
+- Streaming recognition with Doubao and Qwen (Qwen3-ASR realtime or Qwen Audio streaming) now has separate time limits for connecting, sending audio, and finishing recognition. If the service stops responding during dictation, SayIt submits the entire recording for recognition instead. Streaming remains available for subsequent dictations without having to switch modes. The same per-step time limits also apply when processing a complete recording, testing recognition in Settings, or transcribing files.
+- If Volcengine rejects a request, for example because a resource is not enabled for the account, the Doubao flash connection test now fails with the same explanation as speech recognition instead of reporting success. If Volcengine identifies a recording as silent, SayIt shows "No speech detected" during dictation and skips the silent fragment during file transcription without reporting an error.
+- If the Deepgram Nova connection drops, for example because of a network interruption, live subtitles now stop without an error and can be started again without restarting SayIt. Subsequent dictations with Deepgram use streaming again instead of uploading the entire recording.
+- If a Deepgram request times out before any text arrives during dictation, SayIt now reports a timeout instead of showing "No speech detected".
 - When Qwen-Omni recognition loses its connection before it finishes its answer, SayIt now reports the error instead of keeping the text recognized so far as if the whole recording had been recognized.
-- The Qwen 3.5 Omni Plus and Omni Flash service cards now show the same model ID that recognition sends, matching what History records.
+- The Qwen 3.5 Omni Plus and Omni Flash service cards now show the same model ID that SayIt sends in recognition requests and saves in History.
 - The connection tests for Gemini transcription and OpenAI-compatible speech recognition now give up after 15 seconds, like the other providers, instead of waiting up to two minutes for a server that does not answer.
 
 #### Security
-- MiMo speech recognition, Doubao batch speech recognition, and MiMo AI requests now ignore HTTP redirects, so a provider API key and the audio or text being sent cannot be forwarded to another server. Other AI providers still follow redirects from their configured addresses.
+- SayIt now ignores HTTP redirects for MiMo speech recognition, Doubao batch transcription, and MiMo AI requests. This prevents redirects from forwarding the provider's API key and the submitted audio or text to another server. For other AI providers, SayIt still follows redirects from the configured service addresses.
 
 ## v0.4.1 — 2026-12-09
 
