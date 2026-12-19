@@ -23,6 +23,7 @@ const pageMocks = vi.hoisted(() => ({
   setSetting: vi.fn(),
   loadAsrProfiles: vi.fn(),
   loadAiProfiles: vi.fn(),
+  loadSubtitleLocalModels: vi.fn(),
   sourceLanguage: 'auto' as SpeechInputLanguage,
   selectProps: [] as Array<{
     labelledBy?: string
@@ -32,6 +33,12 @@ const pageMocks = vi.hoisted(() => ({
     onChange: (value: string) => void
   }>,
 }))
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
 
 vi.mock('@/services/transcription', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/transcription')>()
@@ -95,6 +102,7 @@ vi.mock('@/services/systemAudio', async (importOriginal) => {
     getSystemAudioSourceLanguage: vi.fn().mockImplementation(() => pageMocks.sourceLanguage),
     getSystemAudioMaxSegmentSeconds: vi.fn().mockResolvedValue(6),
     getSystemAudioDualSubtitles: vi.fn().mockResolvedValue(false),
+    listSubtitleLocalModels: pageMocks.loadSubtitleLocalModels,
   }
 })
 
@@ -157,6 +165,7 @@ beforeEach(() => {
     activeId: 'deepgram-account',
   })
   pageMocks.loadAiProfiles.mockReset().mockResolvedValue({ profiles: [], activeId: '' })
+  pageMocks.loadSubtitleLocalModels.mockReset().mockResolvedValue([])
   pageMocks.sourceLanguage = 'auto'
   pageMocks.buttonProps.length = 0
   pageMocks.selectProps.length = 0
@@ -654,15 +663,22 @@ describe('live system-audio recognition setting', () => {
 describe('settings rows and dialogs', () => {
   const page = () => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
 
-  async function renderRows(settings: Record<string, unknown> = {}, presets: PromptPreset[] = []) {
+  async function renderRows(
+    settings: Record<string, unknown> = {},
+    presets: PromptPreset[] = [],
+    options: { rejectSettings?: string[]; pendingSettings?: Record<string, Promise<unknown>> } = {},
+  ) {
     pageMocks.effects.length = 0
     pageMocks.switchProps.length = 0
     pageMocks.buttonProps.length = 0
     pageMocks.stateValues.length = 0
     pageMocks.stateCursor = 0
-    pageMocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => (
-      key in settings ? settings[key] : getDefault(key, fallback)
-    ))
+    pageMocks.getSetting.mockReset().mockImplementation(async (key: string, fallback: unknown) => {
+      if (options.rejectSettings?.includes(key)) throw new Error('store unavailable')
+      const pending = options.pendingSettings?.[key]
+      if (pending) return pending
+      return key in settings ? settings[key] : getDefault(key, fallback)
+    })
     pageMocks.getPromptPresets.mockResolvedValue(presets)
     pageMocks.setSetting.mockReset().mockResolvedValue(undefined)
     vi.mocked(listSystemAudioDevices).mockResolvedValue([])
@@ -729,12 +745,12 @@ describe('settings rows and dialogs', () => {
 
     const asr = pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
     const ai = pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label')
-    expect(asr?.options?.map((option) => option.value)).toEqual(['', 'deepgram-account', 'doubao-account'])
+    expect(asr?.options?.map((option) => option.value)).toEqual(['', 'cloud:deepgram-account', 'cloud:doubao-account'])
     expect(ai?.options?.map((option) => option.value)).toEqual(['', 'ai-openai', 'ai-openrouter'])
     expect(asr?.options?.[0]?.label).toContain('Deepgram')
     expect(ai?.options?.[0]?.label).toContain('gpt-4o-mini')
 
-    asr?.onChange(otherAsr.id)
+    asr?.onChange(`cloud:${otherAsr.id}`)
     ai?.onChange(secondAi.id)
 
     expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', otherAsr.id)
@@ -879,7 +895,7 @@ describe('settings rows and dialogs', () => {
     const markup = page()
 
     expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')?.value)
-      .toBe(doubao.id)
+      .toBe(`cloud:${doubao.id}`)
     expect(markup).not.toContain('Live computer-audio recognition')
     expect(pageMocks.switchProps.some(({ label }) => label === 'Live computer-audio recognition')).toBe(false)
   })
@@ -1250,6 +1266,326 @@ describe('settings rows and dialogs', () => {
         expect(switchByLabel('subtitle-diagnostics-debug-label')).toMatchObject({ disabled: false })
       } finally {
         getSnapshot.mockRestore()
+      }
+    })
+  })
+
+  describe('recognition engine choice', () => {
+    const deepgram = { ...emptyAsrProfile('deepgram'), id: 'deepgram-account', model: 'nova-3', apiKey: 'key' }
+    const localModels = [
+      { id: 'sensevoice-small-gguf', name: 'SenseVoice Small' },
+      { id: 'nemotron-asr-streaming-0.6b-gguf', name: 'Nemotron 3.5 ASR' },
+    ]
+    const asrSelect = () => pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
+    const startButton = () => {
+      const buttons = pageMocks.buttonProps
+        .filter(({ children }) => JSON.stringify(children).includes('Start subtitles'))
+      return buttons[buttons.length - 1]
+    }
+
+    it.each(['cloud_api', 'local', 'server'] as const)(
+      'offers the Local and Cloud groups under the $mode engine',
+      async (mode) => {
+        vi.mocked(getWorkMode).mockReturnValue(mode)
+        pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
+        pageMocks.loadSubtitleLocalModels.mockResolvedValue(localModels)
+
+        const { loaded } = await renderRows()
+        expect(loaded).toContain('Recognition service')
+        expect(startButton()?.disabled).toBe(false)
+        const options = asrSelect()?.options ?? []
+        expect(options.map((option) => option.value)).toEqual([
+          '',
+          'local:sensevoice-small-gguf',
+          'local:nemotron-asr-streaming-0.6b-gguf',
+          'cloud:deepgram-account',
+        ])
+        expect(options.slice(1, 3).map((option) => option.group)).toEqual(['Local', 'Local'])
+        expect(options[3]?.group).toBe('Cloud')
+      },
+    )
+
+    it('names the dictation model in the follow option under the Local engine', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('local')
+      await renderRows({ 'localAsr.modelId': 'sensevoice-small-gguf' })
+      expect(asrSelect()?.options?.[0]?.label).toBe('Same as Voice engine (SenseVoice Small)')
+    })
+
+    it('names the server mode in the follow option under the Server engine', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('server')
+      await renderRows()
+      expect(asrSelect()?.options?.[0]?.label).toBe('Same as Voice engine (Server mode)')
+    })
+
+    it('disables Start for a saved local model that is not downloaded and writes nothing', async () => {
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'other-model-gguf', name: 'Other Model' }])
+      const { loaded } = await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      })
+
+      expect(loaded).toContain('This model is not downloaded')
+      expect(startButton()?.disabled).toBe(true)
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+      expect(asrSelect()?.options?.some((option) => option.value === 'local:sensevoice-small-gguf')).toBe(true)
+      expect(pageMocks.setSetting).not.toHaveBeenCalled()
+    })
+
+    it('disables Start and offers Retry when the model list fails for a saved local choice', async () => {
+      pageMocks.loadSubtitleLocalModels.mockRejectedValue(new Error('model list down'))
+      const { loaded } = await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      })
+
+      expect(loaded).toContain('Could not check the downloaded models')
+      expect(startButton()?.disabled).toBe(true)
+      expect(pageMocks.buttonProps.some(({ children }) => JSON.stringify(children).includes('Retry'))).toBe(true)
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+    })
+
+    it('shows a failed cloud profile list and keeps Start enabled for a Local follow', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('local')
+      pageMocks.loadAsrProfiles.mockRejectedValue(new Error('profile list down'))
+      const { loaded } = await renderRows()
+
+      expect(loaded).toContain('Could not load the subtitle service choices')
+      expect(loaded).toContain('Retry')
+      expect(startButton()?.disabled).toBe(false)
+    })
+
+    it('shows a failed model list and keeps Start enabled for a Cloud API follow', async () => {
+      pageMocks.loadSubtitleLocalModels.mockRejectedValue(new Error('model list down'))
+      const { loaded } = await renderRows()
+
+      expect(loaded).toContain('Could not check the downloaded models')
+      expect(loaded).toContain('Retry')
+      expect(startButton()?.disabled).toBe(false)
+    })
+
+    it('lets the picker recover from a failed cloud list by choosing a local model', async () => {
+      pageMocks.loadAsrProfiles.mockRejectedValue(new Error('profile list down'))
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
+      const { loaded } = await renderRows()
+
+      expect(loaded).toContain('Could not load the subtitle service choices')
+      expect(startButton()?.disabled).toBe(true)
+      expect(asrSelect()?.disabled).toBe(false)
+
+      asrSelect()?.onChange('local:sensevoice-small-gguf')
+      pageMocks.stateCursor = 0
+      pageMocks.buttonProps.length = 0
+      pageMocks.selectProps.length = 0
+      page()
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+      expect(startButton()?.disabled).toBe(false)
+    })
+
+    it('starts a Cloud API follow while the model list is still loading', async () => {
+      const models = deferred<Array<{ id: string; name: string }>>()
+      pageMocks.loadSubtitleLocalModels.mockReturnValue(models.promise)
+      const { loaded } = await renderRows()
+
+      expect(loaded).toContain('Start subtitles')
+      expect(startButton()?.disabled).toBe(false)
+      models.resolve([])
+    })
+
+    it('starts a Local follow while the cloud profile list is still loading', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('local')
+      const profiles = deferred<{ profiles: AsrProfile[]; activeId: string }>()
+      pageMocks.loadAsrProfiles.mockReturnValue(profiles.promise)
+      const { loaded } = await renderRows()
+
+      expect(loaded).toContain('Start subtitles')
+      expect(startButton()?.disabled).toBe(false)
+      profiles.resolve({ profiles: [], activeId: '' })
+    })
+
+    it('keeps Start disabled while the model list loads for a saved local choice', async () => {
+      const models = deferred<Array<{ id: string; name: string }>>()
+      pageMocks.loadSubtitleLocalModels.mockReturnValue(models.promise)
+      await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      })
+
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+      expect(startButton()?.disabled).toBe(true)
+      models.resolve([])
+    })
+
+    it('shows one alert when the settings read and the list read fail together', async () => {
+      pageMocks.loadAsrProfiles.mockRejectedValue(new Error('profile list down'))
+      pageMocks.loadAiProfiles.mockRejectedValue(new Error('ai list down'))
+      const { loaded } = await renderRows({}, [], { rejectSettings: ['systemAudio.asrEngine'] })
+
+      const alerts = loaded.match(/Could not load the subtitle service choices/g) ?? []
+      expect(alerts).toHaveLength(1)
+      expect(pageMocks.buttonProps.some(({ children }) => JSON.stringify(children).includes('Retry'))).toBe(true)
+    })
+
+    it('handles a cloud list that fails before the saved settings arrive', async () => {
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason)
+      const processEvents = Reflect.get(globalThis, 'process') as {
+        on: (event: 'unhandledRejection', listener: (reason: unknown) => void) => void
+        off: (event: 'unhandledRejection', listener: (reason: unknown) => void) => void
+      }
+      processEvents.on('unhandledRejection', onUnhandledRejection)
+      try {
+        vi.mocked(getWorkMode).mockReturnValue('local')
+        const engine = deferred<string>()
+        // A plain thenable: Vitest attaches handlers to a returned Promise, which would hide
+        // the unhandled rejection; the real store returns its own promise.
+        pageMocks.loadAsrProfiles.mockImplementation(() => {
+          const failure = Promise.reject(new Error('profile list down'))
+          return { then: failure.then.bind(failure) }
+        })
+        await renderRows({}, [], { pendingSettings: { 'systemAudio.asrEngine': engine.promise } })
+        expect(unhandledRejections).toEqual([])
+
+        engine.resolve('')
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        pageMocks.stateCursor = 0
+        pageMocks.buttonProps.length = 0
+        const settled = page()
+        expect(settled).toContain('Could not load the subtitle service choices')
+        expect(startButton()?.disabled).toBe(false)
+      } finally {
+        processEvents.off('unhandledRejection', onUnhandledRejection)
+      }
+    })
+
+    it.each(['local', 'cloud_api', 'server'] as const)(
+      'treats a stored cloud choice without a profile as following the %s engine',
+      async (engine) => {
+        vi.mocked(getWorkMode).mockReturnValue(engine)
+        pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
+        pageMocks.loadSubtitleLocalModels.mockResolvedValue(localModels)
+        const { loaded } = await renderRows({
+          'systemAudio.asrEngine': 'cloud',
+          'systemAudio.asrProfileId': '',
+          'localAsr.modelId': 'sensevoice-small-gguf',
+        })
+
+        expect(asrSelect()?.value).toBe('')
+        const header = loaded.slice(loaded.indexOf('<header'), loaded.indexOf('</header>'))
+        expect(header).toContain(engine === 'local' ? 'Local mode' : engine === 'server' ? 'Server mode' : 'Cloud API mode')
+        if (engine === 'local') {
+          expect(asrSelect()?.options?.[0]?.label).toBe('Same as Voice engine (SenseVoice Small)')
+        }
+        if (engine === 'server') expect(startButton()?.disabled).toBe(false)
+      },
+    )
+
+    it('treats a legacy saved profile under Local as following the dictation model', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('local')
+      pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
+      await renderRows({
+        'systemAudio.asrProfileId': deepgram.id,
+        'localAsr.modelId': 'sensevoice-small-gguf',
+      })
+
+      expect(asrSelect()?.value).toBe('')
+      expect(asrSelect()?.options?.[0]?.label).toBe('Same as Voice engine (SenseVoice Small)')
+    })
+
+    it('hides the live and overlap switches for a local choice under Cloud API', async () => {
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
+      const { loaded } = await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+        'systemAudio.liveRecognitionEnabled': true,
+        'systemAudio.deepgramLeadingContext': true,
+      })
+
+      const header = loaded.slice(loaded.indexOf('<header'), loaded.indexOf('</header>'))
+      expect(header).toContain('Local mode')
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+
+      openSettingsDialog(CONFIGURE_CAPTIONS)
+      pageMocks.switchProps.length = 0
+      pageMocks.stateCursor = 0
+      const captions = page()
+      expect(captions).toContain('Show original and translation')
+      expect(pageMocks.switchProps.some(({ label }) => label === 'Live computer-audio recognition')).toBe(false)
+
+      openSettingsDialog(CONFIGURE_DIAGNOSTICS)
+      pageMocks.switchProps.length = 0
+      pageMocks.stateCursor = 0
+      const diagnostics = page()
+      expect(diagnostics).toContain('Pipeline debug')
+      expect(pageMocks.switchProps.some(({ labelledBy }) => labelledBy === 'subtitle-diagnostics-overlap-label')).toBe(false)
+      expect(pageMocks.switchProps.some(({ labelledBy }) => labelledBy === 'subtitle-diagnostics-debug-label')).toBe(true)
+    })
+
+    it('blocks Start for an explicit engine choice on Server without an AI service', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('server')
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
+      const { loaded } = await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      })
+
+      expect(loaded).toContain('translation runs through your own AI service')
+      expect(startButton()?.disabled).toBe(true)
+    })
+
+    it('passes the Server AI gate in recognition-only mode', async () => {
+      vi.mocked(getWorkMode).mockReturnValue('server')
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
+      const { loaded } = await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+        'systemAudio.asrOnlyTest': true,
+      })
+
+      expect(loaded).not.toContain('translation runs through your own AI service')
+      expect(startButton()?.disabled).toBe(false)
+    })
+
+    it('writes the engine, profile and model when the picker changes', async () => {
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue(localModels)
+      pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
+      await renderRows()
+
+      const asr = asrSelect()
+      asr?.onChange('local:sensevoice-small-gguf')
+      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.localModelId', 'sensevoice-small-gguf')
+      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', 'local')
+
+      pageMocks.setSetting.mockClear()
+      asr?.onChange('cloud:deepgram-account')
+      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', 'deepgram-account')
+      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', 'cloud')
+
+      pageMocks.setSetting.mockClear()
+      asr?.onChange('')
+      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', '')
+      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', '')
+    })
+
+    it('passes the saved engine and model to the session', async () => {
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
+      await renderRows({
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      })
+
+      const start = vi.spyOn(systemAudioSession, 'start').mockResolvedValue()
+      try {
+        pageMocks.stateCursor = 0
+        pageMocks.buttonProps.length = 0
+        page()
+        startButton()?.onClick?.()
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({
+          asrEngine: 'local',
+          asrProfileId: '',
+          localModelId: 'sensevoice-small-gguf',
+        }))
+      } finally {
+        start.mockRestore()
       }
     })
   })

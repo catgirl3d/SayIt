@@ -9,6 +9,7 @@ import {
   DEFAULT_LOCAL_MODEL_ID,
   checkLocalModelInstalled,
   getSelectedLocalModelId,
+  listInstalledLocalModels,
   resolveLocalModelName,
   type LocalModelIpc,
 } from '../localModelStatus'
@@ -95,6 +96,29 @@ describe('local model readiness rule', () => {
     await checkLocalModelInstalled(ipc, 'sensevoice-small-gguf')
 
     expect(commands).toEqual(['list_downloaded_models'])
+  })
+})
+
+describe('installed local model list', () => {
+  it('lists only completely downloaded models with resolved display names', async () => {
+    const { ipc } = fakeIpc(() => [
+      { id: 'sensevoice-small-gguf', name: 'Raw catalog name', complete: true },
+      { id: 'partial-model-gguf', name: 'Partial Model', complete: false },
+      { id: 'future-model-gguf', name: 'Future Model', complete: true },
+    ])
+
+    await expect(listInstalledLocalModels(ipc)).resolves.toEqual([
+      { id: 'sensevoice-small-gguf', name: 'localModel.sensevoice.name' },
+      { id: 'future-model-gguf', name: 'Future Model' },
+    ])
+  })
+
+  it('propagates a failed list read instead of returning an empty list', async () => {
+    const { ipc } = fakeIpc(() => {
+      throw new Error('ipc boom')
+    })
+
+    await expect(listInstalledLocalModels(ipc)).rejects.toThrow('ipc boom')
   })
 })
 

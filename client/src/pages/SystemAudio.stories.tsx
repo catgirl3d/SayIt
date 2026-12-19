@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import SystemAudio from './SystemAudio'
-import { switchProvider, getWorkMode } from '@/services/transcription'
+import { switchProvider, getWorkMode, type WorkMode } from '@/services/transcription'
 import {
   beginRun,
   clearPipelineTrace,
@@ -105,6 +105,12 @@ function commands() {
       { id: 'storybook-output', name: 'Storybook speakers', isDefault: true },
       { id: 'storybook-headphones', name: 'Storybook headphones', isDefault: false },
     ],
+    list_downloaded_models: () => [
+      { id: 'sensevoice-small-gguf', name: 'SenseVoice Small', complete: true },
+      { id: 'nemotron-asr-streaming-0.6b-gguf', name: 'Nemotron ASR Streaming 0.6B', complete: true },
+      { id: 'half-downloaded-model', name: 'Partial model', complete: false },
+    ],
+    list_available_models: () => [],
     start_system_audio_capture: () => undefined,
     stop_system_audio_capture: () => undefined,
     resolve_subtitle_transcript_dir: ({ dir }: { dir?: string | null }) => dir || 'C:\\Storybook\\Subtitles',
@@ -138,8 +144,8 @@ const meta = {
 
     const requestedMode = (parameters as { systemAudioMode?: string }).systemAudioMode
     const previousMode = getWorkMode()
-    if (requestedMode === 'cloud_api' && previousMode !== 'cloud_api') {
-      await switchProvider('cloud_api')
+    if (requestedMode && requestedMode !== previousMode) {
+      await switchProvider(requestedMode as WorkMode)
     }
 
     if ((parameters as { systemAudioTrace?: boolean }).systemAudioTrace) {
@@ -373,5 +379,110 @@ export const DiagnosticsOtherEngine: Story = {
     await expect(dialog.getByRole('switch', { name: /^recognition-only test mode$/i })).toBeVisible()
     await expect(dialog.queryByRole('switch', { name: /experimental: deepgram overlap/i })).toBeNull()
     await expect(dialog.queryByText(/deepgram only: each fragment also gets the last second/i)).toBeNull()
+  },
+}
+
+export const LocalModelChoice: Story = {
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: commands(),
+      settings: {
+        ...settings,
+        'systemAudio.liveRecognitionEnabled': true,
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    await waitFor(() => expect(asr).toHaveTextContent(/Same as Voice engine \(Deepgram\)/))
+
+    // The groups are offered under the Cloud API engine as well.
+    await userEvent.click(asr)
+    const body = bodyOf(canvasElement)
+    await userEvent.click(await body.findByRole('button', { name: /^SenseVoice Small$/ }))
+    await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
+
+    // Picking a local model moves the session's effective engine off the cloud.
+    await expect(canvas.getByText('Local mode')).toBeVisible()
+
+    const captions = await canvas.findByRole('button', { name: /^configure captions$/i })
+    await userEvent.click(captions)
+    const dialog = within(await body.findByRole('dialog', { name: /^captions$/i }))
+    await expect(await dialog.findByRole('switch', { name: /^show original and translation$/i })).toBeVisible()
+    expect(dialog.queryByRole('switch', { name: /^live computer-audio recognition$/i })).toBeNull()
+  },
+}
+
+export const SavedLocalModelMissing: Story = {
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: {
+        ...commands(),
+        list_downloaded_models: () => [
+          { id: 'nemotron-asr-streaming-0.6b-gguf', name: 'Nemotron ASR Streaming 0.6B', complete: true },
+        ],
+      },
+      settings: {
+        ...settings,
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
+    await expect(await canvas.findByText(/This model is not downloaded/)).toBeVisible()
+    await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
+  },
+}
+
+export const LocalModelsListFailed: Story = {
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: {
+        ...commands(),
+        list_downloaded_models: () => { throw new Error('model list unavailable') },
+      },
+      settings: {
+        ...settings,
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
+    await expect(await canvas.findByText(/Could not check the downloaded models/)).toBeVisible()
+    await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
+    await expect(await canvas.findByRole('button', { name: /^retry$/i })).toBeVisible()
+  },
+}
+
+export const ServerLocalChoiceNeedsAi: Story = {
+  parameters: {
+    systemAudioMode: 'server',
+    tauri: {
+      commands: commands(),
+      settings: {
+        ...settings,
+        'systemAudio.asrEngine': 'local',
+        'systemAudio.localModelId': 'sensevoice-small-gguf',
+        'cloudAi.profiles': [],
+        'cloudAi.activeProfileId': '',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(/translation runs through your own AI service/)).toBeVisible()
+    await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
   },
 }

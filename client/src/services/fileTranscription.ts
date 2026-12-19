@@ -1,7 +1,7 @@
 import * as bridge from './bridge'
 import { getSetting, setSetting } from './store'
 import { getSpeechInputLanguage, normalizeSpeechInputLanguage, type SpeechInputLanguage } from './speechInputLanguage'
-import { checkLocalModelInstalled, getSelectedLocalModelId, type LocalModelIpc } from './localModelStatus'
+import { checkLocalModelInstalled, getSelectedLocalModelId, listInstalledLocalModels, type LocalModelIpc } from './localModelStatus'
 import { loadAsrProfiles } from '@/services/settings/asrProfileStore'
 import {
   buildAsrProviderConfig,
@@ -13,7 +13,6 @@ import {
 } from '@/services/settings/asrProviderCatalog'
 import { isLiveOnlyAsrProvider } from '@/lib/asrModels'
 import { t } from '@/i18n'
-import { localModelDisplayName } from '@/i18n/displayNames'
 import { releaseFileTranscription, reserveFileTranscription, setFileTranscriptionAdmissionReady } from './recorder'
 
 export type FilePhase =
@@ -360,7 +359,7 @@ export class FileTranscriptionService {
     ])
 
     const [modelsResult, profilesResult] = await Promise.allSettled([
-      this.ipc.invoke<Array<{ id: string; name: string; complete: boolean }>>('list_downloaded_models'),
+      listInstalledLocalModels((command, args) => this.ipc.invoke(command, args)),
       this.getCloudProfiles(),
     ])
 
@@ -368,8 +367,6 @@ export class FileTranscriptionService {
     let modelsError = ''
     if (modelsResult.status === 'fulfilled') {
       models = modelsResult.value
-        .filter((model) => model.complete === true)
-        .map((model) => ({ id: model.id, name: localModelDisplayName(model) }))
     } else {
       modelsError = errorMessage(modelsResult.reason)
     }

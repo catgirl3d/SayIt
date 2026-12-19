@@ -1,11 +1,29 @@
 import { getSetting } from './store'
 import { getDefault } from './defaults'
-import { builtinLocalModelName } from '@/i18n/displayNames'
+import { builtinLocalModelName, localModelDisplayName } from '@/i18n/displayNames'
 
 /** Default local model id, derived from the registered settings defaults (services/defaults.ts). */
 export const DEFAULT_LOCAL_MODEL_ID = getDefault<string>('localAsr.modelId')
 
 export type LocalModelIpc = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
+
+export interface InstalledLocalModel {
+  id: string
+  /** Display name resolved for the current locale. */
+  name: string
+}
+
+/**
+ * Downloads that are present AND complete, with their display names. This is the one
+ * rule for "an installed local model": dictation readiness, the Files page picker and
+ * the computer-subtitles picker all read it through this helper.
+ */
+export async function listInstalledLocalModels(ipc: LocalModelIpc): Promise<InstalledLocalModel[]> {
+  const downloaded = await ipc<Array<{ id: string; name: string; complete: boolean }>>('list_downloaded_models')
+  return downloaded
+    .filter((model) => model.complete === true)
+    .map((model) => ({ id: model.id, name: localModelDisplayName(model) }))
+}
 
 /**
  * Reads the selected local ASR model. The stored value is normalized in one
@@ -27,8 +45,8 @@ export async function getSelectedLocalModelId(): Promise<string> {
  * reason) and can tell "model missing" from "cannot verify".
  */
 export async function checkLocalModelInstalled(ipc: LocalModelIpc, modelId: string): Promise<boolean> {
-  const downloaded = await ipc<{ id: string; complete: boolean }[]>('list_downloaded_models')
-  return downloaded.some((model) => model.id === modelId && model.complete)
+  const installed = await listInstalledLocalModels(ipc)
+  return installed.some((model) => model.id === modelId)
 }
 
 /**

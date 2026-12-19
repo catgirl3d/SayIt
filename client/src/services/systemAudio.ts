@@ -64,6 +64,7 @@ import {
 import { getProvider } from './transcription'
 import { CloudAPIProvider } from './transcription/CloudAPIProvider'
 import { LocalProvider } from './transcription/LocalProvider'
+import { listInstalledLocalModels, type InstalledLocalModel } from './localModelStatus'
 import { describeAsrMissing, findAsrProvider, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
 import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
@@ -355,6 +356,11 @@ export async function getSystemAudioMaxSegmentSeconds(): Promise<number> {
 
 export function listSystemAudioDevices() {
   return bridge.invoke<SystemAudioDevice[]>('list_system_audio_devices')
+}
+
+/** Downloaded local models the subtitles picker can offer, with display names. */
+export function listSubtitleLocalModels(): Promise<InstalledLocalModel[]> {
+  return listInstalledLocalModels(bridge.invoke)
 }
 
 /** Owns a passive listening session; it never runs dictation insertion or microphone policies. */
