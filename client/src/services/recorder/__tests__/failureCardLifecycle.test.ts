@@ -108,7 +108,7 @@ import { testSeam, type RecorderTestSeam } from './recorderTestSeam'
 import { OverlayService } from '../OverlayService'
 import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, type PTTEventPayload } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
-import { switchProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
+import { switchProvider, getProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
 
@@ -227,7 +227,7 @@ async function waitForCompletedFinal(recorder: RecorderOrchestrator) {
 }
 
 async function acquireSubtitles(recorder: RecorderOrchestrator) {
-  await recorder.acquireSystemAudio()
+  await recorder.acquireSystemAudio(getProvider().mode)
 }
 
 async function enterTimeoutGrace(recorder: RecorderOrchestrator, runId: number, refreshSettings = true) {
@@ -2253,7 +2253,7 @@ describe('exclusive system-audio ownership', () => {
       command === 'hide_overlay' ? hidden.promise : Promise.resolve(1)
     ))
 
-    const acquiring = recorder.acquireSystemAudio()
+    const acquiring = recorder.acquireSystemAudio(getProvider().mode)
     expect(testSeam(recorder).subtitleModeActive).toBe(true)
 
     hidden.resolve(1)
@@ -2338,13 +2338,13 @@ describe('exclusive system-audio ownership', () => {
     const recorder = new RecorderOrchestrator()
     const pendingRefresh = deferred<string>()
     harness.settings.set('selectedMic', pendingRefresh.promise)
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio(getProvider().mode)
     const provider = await switchProvider('cloud_api')
     const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
 
     const staleRelease = recorder.releaseSystemAudio()
     await flushMicrotasks()
-    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('systemAudio.busy'))
+    await expect(recorder.acquireSystemAudio(getProvider().mode)).rejects.toThrow(t('systemAudio.busy'))
     expect(connect).not.toHaveBeenCalled()
 
     pendingRefresh.resolve('previous-device')
@@ -2352,7 +2352,7 @@ describe('exclusive system-audio ownership', () => {
 
     expect(connect).toHaveBeenCalledTimes(1)
     expect(testSeam(recorder).cachedMicId).toBe('previous-device')
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio(getProvider().mode)
     harness.settings.set('selectedMic', 'device-1')
     await recorder.releaseSystemAudio()
     expect(testSeam(recorder).cachedMicId).toBe('device-1')
@@ -2361,14 +2361,14 @@ describe('exclusive system-audio ownership', () => {
 
   it('blocks a new subtitle acquire while dictation reconnect is still pending', async () => {
     const recorder = new RecorderOrchestrator()
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio(getProvider().mode)
     const provider = await switchProvider('cloud_api')
     const reconnect = deferred<void>()
     vi.spyOn(provider, 'connect').mockReturnValue(reconnect.promise)
     const releasing = recorder.releaseSystemAudio()
     await flushMicrotasks()
     try {
-      await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('systemAudio.busy'))
+      await expect(recorder.acquireSystemAudio(getProvider().mode)).rejects.toThrow(t('systemAudio.busy'))
     } finally {
       reconnect.resolve()
       await releasing
@@ -2380,14 +2380,14 @@ describe('exclusive system-audio ownership', () => {
     const recorder = new RecorderOrchestrator()
     const pendingRefresh = deferred<string>()
     harness.settings.set('selectedMic', pendingRefresh.promise)
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio(getProvider().mode)
     const provider = await switchProvider('cloud_api')
     const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
     vi.spyOn(provider, 'isReady').mockReturnValue(false)
 
     const staleRelease = recorder.releaseSystemAudio()
     await flushMicrotasks()
-    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('systemAudio.busy'))
+    await expect(recorder.acquireSystemAudio(getProvider().mode)).rejects.toThrow(t('systemAudio.busy'))
     expect(connect).not.toHaveBeenCalled()
 
     harness.runtimeEvents.mockClear()
@@ -2404,7 +2404,7 @@ describe('exclusive system-audio ownership', () => {
 
   it('reconnects dictation once after a normal subtitle release and ignores duplicate releases', async () => {
     const recorder = new RecorderOrchestrator()
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio(getProvider().mode)
     const provider = await switchProvider('cloud_api')
     const connect = vi.spyOn(provider, 'connect').mockResolvedValue(undefined)
 
@@ -3899,7 +3899,7 @@ describe('start handshake', () => {
     connectGate.reject(new Error('connect failed'))
     await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
 
-    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('systemAudio.busy'))
+    await expect(recorder.acquireSystemAudio(getProvider().mode)).rejects.toThrow(t('systemAudio.busy'))
 
     stopGate.resolve()
     await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))

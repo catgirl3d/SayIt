@@ -38,6 +38,7 @@ import {
   type LiveAsrSession,
   type StartOptions,
   type TranscriptionProvider,
+  type WorkMode,
 } from './transcription/types'
 import {
   beginRun,
@@ -130,7 +131,8 @@ export interface SystemAudioStartOptions {
 }
 
 interface SessionDependencies {
-  acquire: () => Promise<void>
+  /** Claims the recorder for a subtitle session running on the given engine mode. */
+  acquire: (mode: WorkMode) => Promise<void>
   release: () => Promise<void>
   getProvider: () => TranscriptionProvider
   loadAsrProfile?: (id: string) => Promise<AsrProfile | null>
@@ -715,7 +717,7 @@ export class SystemAudioSession {
   private async open(generation: number, reuseSnapshot = false) {
     try {
       if (!this.leased) {
-        await this.dependencies.acquire()
+        await this.dependencies.acquire(this.dependencies.getProvider().mode)
         this.leased = true
       }
       if (generation !== this.generation) return

@@ -43,34 +43,34 @@ describe('RecorderAdmission', () => {
     it('gives subtitles the provider until they release it', () => {
       const { admission } = setup()
       expect(admission.subtitlesActive).toBe(false)
-      admission.claimForSubtitles()
+      admission.claimForSubtitles('local')
       expect(admission.subtitlesActive).toBe(true)
-      expect(() => admission.claimForSubtitles()).toThrow(t('systemAudio.busy'))
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('systemAudio.busy'))
       admission.releaseFromSubtitles()
       expect(admission.subtitlesActive).toBe(false)
-      expect(() => admission.claimForSubtitles()).not.toThrow()
+      expect(() => admission.claimForSubtitles('local')).not.toThrow()
     })
 
     it('refuses while dictation is busy, before any question about files', () => {
       const { admission } = setup({ busy: true, filesReady: false })
-      expect(() => admission.claimForSubtitles()).toThrow(t('systemAudio.busy'))
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('systemAudio.busy'))
       expect(admission.subtitlesActive).toBe(false)
     })
 
     it('refuses local subtitles until it is known whether a file runs', () => {
       const { admission } = setup({ filesReady: false })
-      expect(() => admission.claimForSubtitles()).toThrow(t('filesUnavailable'))
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('filesUnavailable'))
       admission.setFileTranscriptionAdmissionReady(true)
-      admission.claimForSubtitles()
+      admission.claimForSubtitles('local')
       expect(admission.subtitlesActive).toBe(true)
     })
 
     it('refuses local subtitles while a file uses the local engine', () => {
       const { admission } = setup()
       admission.reserveFileTranscription()
-      expect(() => admission.claimForSubtitles()).toThrow(t('filesBusy'))
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('filesBusy'))
       admission.releaseFileTranscription()
-      admission.claimForSubtitles()
+      admission.claimForSubtitles('local')
       expect(admission.subtitlesActive).toBe(true)
     })
 
@@ -78,8 +78,35 @@ describe('RecorderAdmission', () => {
       const { admission } = setup({ mode: 'cloud_api' })
       admission.reserveFileTranscription()
       admission.setFileTranscriptionAdmissionReady(false)
-      admission.claimForSubtitles()
+      admission.claimForSubtitles('cloud_api')
       expect(admission.subtitlesActive).toBe(true)
+    })
+
+    it('judges the local engine by the claimed subtitle mode, not the dictation mode', () => {
+      const { admission } = setup({ mode: 'cloud_api' })
+      admission.claimForSubtitles('local')
+      expect(() => admission.reserveFileTranscription()).toThrow(t('filesBusy'))
+      admission.releaseFromSubtitles()
+      expect(() => admission.reserveFileTranscription()).not.toThrow()
+    })
+
+    it('refuses a local subtitle claim until file admission is restored', () => {
+      const { admission } = setup({ mode: 'cloud_api', filesReady: false })
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('filesUnavailable'))
+      expect(admission.subtitlesActive).toBe(false)
+    })
+
+    it('admits a cloud subtitle claim while the file service is unknown', () => {
+      const { admission } = setup({ mode: 'local', filesReady: false })
+      admission.claimForSubtitles('cloud_api')
+      expect(admission.subtitlesActive).toBe(true)
+    })
+
+    it('guards the local engine for a cloud dictation mode while a file reservation is held', () => {
+      const { admission } = setup({ mode: 'cloud_api' })
+      admission.reserveFileTranscription()
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('filesBusy'))
+      expect(admission.subtitlesActive).toBe(false)
     })
   })
 
@@ -96,15 +123,13 @@ describe('RecorderAdmission', () => {
     })
 
     it.each([
-      { name: 'cloud subtitles became local', mode: 'local', claimed: true, refused: true },
-      { name: 'subtitles stay in the cloud', mode: 'cloud_api', claimed: true, refused: false },
-      { name: 'no subtitle session', mode: 'local', claimed: false, refused: false },
+      { name: 'the confirmed provider is local', claimed: true, refused: true },
+      { name: 'no subtitle session', claimed: false, refused: false },
     ] as const)(
       'decides whether a file is refused when $name: $refused',
-      ({ mode, claimed, refused }) => {
-        const { admission, state } = setup({ mode: 'cloud_api' })
-        if (claimed) admission.claimForSubtitles()
-        state.mode = mode
+      ({ claimed, refused }) => {
+        const { admission } = setup({ mode: 'cloud_api' })
+        if (claimed) admission.claimForSubtitles('cloud_api')
         admission.assertLocalSystemAudioAdmission()
         expectFileAdmission(admission, refused)
       },
@@ -136,7 +161,7 @@ describe('RecorderAdmission', () => {
       { mode: 'cloud_api', refused: false },
     ] as const)('decides whether a file is refused during $mode subtitles: $refused', ({ mode, refused }) => {
       const { admission } = setup({ mode })
-      admission.claimForSubtitles()
+      admission.claimForSubtitles(mode)
       expectFileAdmission(admission, refused)
     })
   })

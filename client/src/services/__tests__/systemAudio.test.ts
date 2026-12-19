@@ -372,6 +372,21 @@ describe('system audio subtitle session', () => {
     model: 'gpt-4o-mini',
   }
 
+  it('claims recorder admission with the provider mode the session runs on', async () => {
+    const acquire = vi.fn(async () => { leased = true })
+    const provider: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+    session = new SystemAudioSession({
+      getProvider: () => provider,
+      acquire,
+      release: async () => { leased = false },
+      overlay,
+    })
+
+    await session.start({ deviceId: '', targetLanguage: 'ru' })
+
+    expect(acquire).toHaveBeenCalledWith('cloud_api')
+  })
+
   it('freezes chosen provider snapshots for the session and reuses them after resume', async () => {
     const loadAsrProfile = vi.fn(async () => frozenAsrProfile)
     const loadAiProfile = vi.fn(async () => frozenAiProfile)

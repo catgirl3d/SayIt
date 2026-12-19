@@ -30,10 +30,10 @@ export class RecorderAdmission {
     return this.subtitleMode !== null
   }
 
-  /** Gives the provider and the overlay to subtitles, or throws the reason for the user. */
-  claimForSubtitles(): void {
+  /** Gives the provider and the overlay to subtitles, or throws the reason for the user. The mode is the
+   *  engine the subtitle session will actually run on, not the dictation mode selected meanwhile. */
+  claimForSubtitles(mode: WorkMode): void {
     if (this.subtitlesActive || this.ports.isDictationBusy()) throw new Error(t('systemAudio.busy'))
-    const mode = this.ports.currentMode()
     if (mode === 'local') {
       if (!this.fileAdmissionReady) throw new Error(t('filesUnavailable'))
       if (this.fileReservation) throw new Error(t('filesBusy'))
@@ -49,7 +49,7 @@ export class RecorderAdmission {
    *  to be local, which the mode at the time of the claim does not guarantee. */
   assertLocalSystemAudioAdmission(): void {
     if (!this.fileAdmissionReady) throw new Error(t('filesUnavailable'))
-    if (this.subtitlesActive && this.ports.currentMode() === 'local') this.subtitleMode = 'local'
+    if (this.subtitlesActive) this.subtitleMode = 'local'
     if (this.fileReservation) throw new Error(t('filesBusy'))
   }
 
