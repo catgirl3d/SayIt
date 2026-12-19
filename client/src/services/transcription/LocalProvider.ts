@@ -30,6 +30,27 @@ export class LocalProvider extends BufferedProvider {
   }
 
   /**
+   * Native transcriptions currently running for this provider. Stop cancels the
+   * callbacks through the run id, but the native `local_transcribe` keeps working;
+   * the model must not be unloaded until all of them have finished, or a canceled
+   * call reloads it after the unload. A pause/resume can leave more than one.
+   */
+  private readonly inflight = new Set<Promise<void>>()
+
+  protected processAudio(audioB64: string, durationSec: number, runId: number): Promise<void> {
+    const operation = this.processAudioRun(audioB64, durationSec, runId)
+    this.inflight.add(operation)
+    const settle = () => { this.inflight.delete(operation) }
+    void operation.then(settle, settle)
+    return operation
+  }
+
+  /** Resolves when every native transcription started so far has finished. */
+  async whenIdle(): Promise<void> {
+    while (this.inflight.size > 0) await Promise.allSettled([...this.inflight])
+  }
+
+  /**
    * Local readiness = the selected model is completely downloaded.
    *
    * This once reported `asr: true` no matter what (even from the preload
@@ -77,7 +98,7 @@ export class LocalProvider extends BufferedProvider {
     return true
   }
 
-  protected async processAudio(audioB64: string, durationSec: number, runId: number): Promise<void> {
+  private async processAudioRun(audioB64: string, durationSec: number, runId: number): Promise<void> {
     if (!this.isRunCurrent(runId)) return
     const startOpts = this.startOpts
     const startTime = performance.now()

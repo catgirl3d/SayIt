@@ -22,7 +22,7 @@ vi.mock('../debugLog', async (importOriginal) => ({
   addRuntimeEvent: vi.fn(),
 }))
 
-import { SystemAudioSession } from '../systemAudio'
+import { SystemAudioSession, resolveSubtitleAsrEngine } from '../systemAudio'
 import { LocalProvider } from '../transcription/LocalProvider'
 import { CloudAPIProvider } from '../transcription/CloudAPIProvider'
 import { ServerProvider } from '../transcription/ServerProvider'
@@ -352,6 +352,68 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+describe('subtitle recognition engine resolution', () => {
+  it.each([
+    {
+      name: 'follows the Cloud API engine with the active profile',
+      input: { asrEngine: '', asrProfileId: '', localModelId: '', workMode: 'cloud_api' },
+      expected: { kind: 'cloud', mode: 'cloud_api', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'keeps the saved profile while following the Cloud API engine',
+      input: { asrEngine: '', asrProfileId: 'saved-cloud', localModelId: '', workMode: 'cloud_api' },
+      expected: { kind: 'cloud', mode: 'cloud_api', explicit: false, profileId: 'saved-cloud', localModelId: '' },
+    },
+    {
+      name: 'follows the Local engine with the dictation model',
+      input: { asrEngine: '', asrProfileId: '', localModelId: '', workMode: 'local' },
+      expected: { kind: 'local', mode: 'local', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'ignores a legacy saved profile while following the Local engine',
+      input: { asrEngine: '', asrProfileId: 'saved-cloud', localModelId: 'saved-local', workMode: 'local' },
+      expected: { kind: 'local', mode: 'local', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'follows the Server engine',
+      input: { asrEngine: '', asrProfileId: '', localModelId: '', workMode: 'server' },
+      expected: { kind: 'server', mode: 'server', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'ignores a legacy saved profile while following the Server engine',
+      input: { asrEngine: '', asrProfileId: 'saved-cloud', localModelId: '', workMode: 'server' },
+      expected: { kind: 'server', mode: 'server', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'uses an explicit cloud profile in every Voice engine mode',
+      input: { asrEngine: 'cloud', asrProfileId: 'saved-cloud', localModelId: 'saved-local', workMode: 'local' },
+      expected: { kind: 'cloud', mode: 'cloud_api', explicit: true, profileId: 'saved-cloud', localModelId: '' },
+    },
+    {
+      name: 'uses an explicit local model in every Voice engine mode',
+      input: { asrEngine: 'local', asrProfileId: 'saved-cloud', localModelId: 'saved-local', workMode: 'cloud_api' },
+      expected: { kind: 'local', mode: 'local', explicit: true, profileId: '', localModelId: 'saved-local' },
+    },
+    {
+      name: 'treats a cloud choice without a profile as following the Local engine',
+      input: { asrEngine: 'cloud', asrProfileId: '', localModelId: 'saved-local', workMode: 'local' },
+      expected: { kind: 'local', mode: 'local', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'treats a cloud choice without a profile as following the Server engine',
+      input: { asrEngine: 'cloud', asrProfileId: '', localModelId: '', workMode: 'server' },
+      expected: { kind: 'server', mode: 'server', explicit: false, profileId: '', localModelId: '' },
+    },
+    {
+      name: 'treats a cloud choice without a profile as following the Cloud API engine',
+      input: { asrEngine: 'cloud', asrProfileId: '', localModelId: '', workMode: 'cloud_api' },
+      expected: { kind: 'cloud', mode: 'cloud_api', explicit: false, profileId: '', localModelId: '' },
+    },
+  ] as const)('$name', ({ input, expected }) => {
+    expect(resolveSubtitleAsrEngine(input)).toEqual(expected)
+  })
+})
+
 describe('system audio subtitle session', () => {
   const frozenAsrProfile = {
     id: 'frozen-asr',
@@ -468,6 +530,322 @@ describe('system audio subtitle session', () => {
     })
     expect(loadActiveAsrProfile).toHaveBeenCalledTimes(1)
     expect(loadRuntimeAiConfig).toHaveBeenCalledTimes(1)
+  })
+
+  describe('chosen recognition engine', () => {
+    const chosenCloudProfile = {
+      ...emptyAsrProfile('openai_transcribe'),
+      id: 'chosen-cloud',
+      apiKey: 'chosen-key',
+      model: 'chosen-model',
+    }
+
+    function allowLocalModels(ids: string[]) {
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation(async (name, args) => (
+        name === 'list_downloaded_models' ? ids.map((id) => ({ id, complete: true })) : original(name, args)
+      ))
+    }
+
+    it('runs a local choice under the Cloud API engine on the chosen model', async () => {
+      native.settings.set('localAsr.modelId', 'dictation-model')
+      allowLocalModels(['dictation-model', 'subtitle-model'])
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+      const sharedStart = vi.spyOn(shared, 'start')
+      const acquire = vi.fn(async () => { leased = true })
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire,
+        release: async () => { leased = false },
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'local', localModelId: 'subtitle-model' })
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+
+      expect(acquire).toHaveBeenCalledWith('local')
+      expect(sharedStart).not.toHaveBeenCalled()
+      expect(native.invoke).toHaveBeenCalledWith('preload_local_model', {
+        modelId: 'subtitle-model',
+        accelerator: 'auto',
+      })
+      expect(native.transcribeArgs).toEqual([expect.objectContaining({ modelId: 'subtitle-model' })])
+    })
+
+    it('keeps the chosen local model across pause and resume', async () => {
+      native.settings.set('localAsr.modelId', 'dictation-model')
+      allowLocalModels(['dictation-model', 'subtitle-model'])
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'local', localModelId: 'subtitle-model' })
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+      await session.pause()
+      await session.resume()
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+
+      expect(native.transcribeArgs).toHaveLength(2)
+      expect(native.transcribeArgs).toEqual([
+        expect.objectContaining({ modelId: 'subtitle-model' }),
+        expect.objectContaining({ modelId: 'subtitle-model' }),
+      ])
+      expect(shared.mode).toBe('cloud_api')
+    })
+
+    it('runs a cloud choice under the Local engine on the chosen profile', async () => {
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'local' }
+      const sharedConnect = vi.spyOn(shared, 'connect')
+      const sharedStart = vi.spyOn(shared, 'start')
+      const loadAsrProfile = vi.fn(async () => chosenCloudProfile)
+      const acquire = vi.fn(async () => { leased = true })
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire,
+        release: async () => { leased = false },
+        loadAsrProfile,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'cloud', asrProfileId: chosenCloudProfile.id })
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+
+      expect(acquire).toHaveBeenCalledWith('cloud_api')
+      expect(sharedStart).not.toHaveBeenCalled()
+      expect(sharedConnect).not.toHaveBeenCalled()
+      const requests = native.invoke.mock.calls
+        .filter(([name]) => name === 'cloud_transcribe')
+        .map(([, args]) => (args as { request: { asr_config: { api_key?: string } } }).request)
+      expect(requests[0]?.asr_config.api_key).toBe('chosen-key')
+    })
+
+    it('unloads the local model after a local session under the Cloud API engine, before release', async () => {
+      native.settings.set('localAsr.modelId', 'dictation-model')
+      allowLocalModels(['dictation-model', 'subtitle-model'])
+      const order: string[] = []
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { order.push('release'); leased = false },
+        unloadLocalModel: async () => { order.push('unload') },
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'local', localModelId: 'subtitle-model' })
+      await session.stop()
+
+      expect(order).toEqual(['unload', 'release'])
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('waits for an in-flight local transcription before unloading the model', async () => {
+      native.settings.set('localAsr.modelId', 'dictation-model')
+      allowLocalModels(['dictation-model', 'subtitle-model'])
+      const order: string[] = []
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+      const transcribeResult = deferred<{ text: string; elapsed_ms: number }>()
+      const baseInvoke = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation(async (name, args) => {
+        if (name === 'local_transcribe') {
+          order.push('transcribe:start')
+          const value = await transcribeResult.promise
+          order.push('transcribe:end')
+          return value
+        }
+        return baseInvoke(name, args)
+      })
+      const unloadLocalModel = vi.fn(async () => { order.push('unload') })
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { order.push('release'); leased = false },
+        unloadLocalModel,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'local', localModelId: 'subtitle-model' })
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+      expect(order).toEqual(['transcribe:start'])
+
+      const stopping = session.stop()
+      await settle()
+      expect(order).toEqual(['transcribe:start'])
+
+      transcribeResult.resolve({ text: '', elapsed_ms: 5 })
+      await stopping
+
+      expect(order).toEqual(['transcribe:start', 'transcribe:end', 'unload', 'release'])
+      expect(unloadLocalModel).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('uses one dedicated cloud provider across pause and resume and disconnects it at the end', async () => {
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'local' }
+      const profile = {
+        ...emptyAsrProfile('deepgram'),
+        id: 'dedicated-cloud',
+        apiKey: 'dedicated-key',
+        model: 'nova-3',
+      }
+      const instances = new Set<CloudAPIProvider>()
+      const disconnected = new Set<CloudAPIProvider>()
+      let disconnectCalls = 0
+      const proto = CloudAPIProvider.prototype
+      const originalConnect = proto.connect
+      const originalDisconnect = proto.disconnect
+      vi.spyOn(proto, 'connect').mockImplementation(function (this: CloudAPIProvider, callbacks) {
+        instances.add(this)
+        return originalConnect.call(this, callbacks)
+      })
+      vi.spyOn(proto, 'disconnect').mockImplementation(function (this: CloudAPIProvider) {
+        disconnected.add(this)
+        disconnectCalls += 1
+        originalDisconnect.call(this)
+      })
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        loadAsrProfile: async () => profile,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'cloud', asrProfileId: profile.id })
+      expect(instances.size).toBe(1)
+      await session.pause()
+      await session.resume()
+      expect(instances.size).toBe(1)
+      const [instance] = [...instances]
+      const disconnectCallsBeforeStop = disconnectCalls
+      await session.stop()
+
+      expect(instance).toBeDefined()
+      expect(disconnected.has(instance)).toBe(true)
+      expect(disconnectCalls).toBeGreaterThan(disconnectCallsBeforeStop)
+      expect(instances.size).toBe(1)
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('keeps the local model loaded when the Voice engine is Local', async () => {
+      allowLocalModels(['sensevoice-small-gguf'])
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'local' }
+      const unloadLocalModel = vi.fn(async () => {})
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        unloadLocalModel,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'local', localModelId: 'sensevoice-small-gguf' })
+      await session.stop()
+
+      expect(unloadLocalModel).not.toHaveBeenCalled()
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('does not unload after a cloud session', async () => {
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'local' }
+      const unloadLocalModel = vi.fn(async () => {})
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        loadAsrProfile: async () => chosenCloudProfile,
+        unloadLocalModel,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'cloud', asrProfileId: chosenCloudProfile.id })
+      await session.stop()
+
+      expect(unloadLocalModel).not.toHaveBeenCalled()
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('still ends in idle when the local model unload fails', async () => {
+      native.settings.set('localAsr.modelId', 'dictation-model')
+      allowLocalModels(['dictation-model', 'subtitle-model'])
+      const release = vi.fn(async () => { leased = false })
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release,
+        unloadLocalModel: async () => { throw new Error('unload failed') },
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrEngine: 'local', localModelId: 'subtitle-model' })
+      await session.stop()
+
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot().state).toBe('idle')
+    })
+
+    it('keeps a legacy saved profile from moving subtitles to the cloud under the Local engine', async () => {
+      native.settings.set('localAsr.modelId', 'sensevoice-small-gguf')
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'local' }
+      const start = vi.spyOn(shared, 'start')
+      const loadAsrProfile = vi.fn(async () => chosenCloudProfile)
+      const acquire = vi.fn(async () => { leased = true })
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire,
+        release: async () => { leased = false },
+        loadAsrProfile,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru', asrProfileId: chosenCloudProfile.id })
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+
+      expect(acquire).toHaveBeenCalledWith('local')
+      expect(loadAsrProfile).not.toHaveBeenCalled()
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(native.invoke).not.toHaveBeenCalledWith('cloud_transcribe', expect.anything())
+    })
+
+    it('keeps following the Cloud API engine on the shared provider instance', async () => {
+      const shared: TranscriptionProvider = { ...createTestProvider(() => {}), mode: 'cloud_api' }
+      const connect = vi.spyOn(shared, 'connect')
+      const start = vi.spyOn(shared, 'start')
+      const loadActiveAsrProfile = vi.fn(async () => chosenCloudProfile)
+      session = new SystemAudioSession({
+        getProvider: () => shared,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        loadActiveAsrProfile,
+        overlay,
+      })
+
+      await session.start({ deviceId: '', targetLanguage: 'ru' })
+      frames(20, 0.9)
+      frames(15, 0)
+      await settle()
+
+      expect(connect).toHaveBeenCalledTimes(1)
+      expect(start.mock.calls[0]?.[0]).toMatchObject({ asrProfile: chosenCloudProfile })
+      expect(native.invoke).not.toHaveBeenCalledWith('cloud_transcribe', expect.anything())
+    })
   })
 
   it('does not load client AI for a managed Server follow and reuses its frozen source after resume', async () => {
