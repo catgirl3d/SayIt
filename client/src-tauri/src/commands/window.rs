@@ -4,11 +4,19 @@ use tauri::{AppHandle, State};
 use crate::storage::Storage;
 use crate::window::WindowState;
 
-/// Re-applies the saved window icon to the main window after the setting changes.
+/// Re-applies the saved icon to the main window and to the app's shortcuts after the setting
+/// changes. Async because the shortcut files must not be read and written on the main thread.
 #[tauri::command]
-pub fn refresh_main_window_icon(app: AppHandle, storage: State<'_, Storage>) -> Result<(), String> {
+pub async fn refresh_main_window_icon(
+    app: AppHandle,
+    storage: State<'_, Storage>,
+) -> Result<(), String> {
     let variant = crate::window_icon::apply_saved_icon(&app, storage.inner())?;
     log::info!("[window-icon] applied {}", variant.as_str());
+    #[cfg(windows)]
+    tokio::task::spawn_blocking(move || crate::shortcut_icon::apply(variant))
+        .await
+        .map_err(|error| format!("shortcut icon task failed: {error}"))??;
     Ok(())
 }
 

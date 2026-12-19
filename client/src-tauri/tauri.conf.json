@@ -39,6 +39,7 @@
     "resources": {
       "resources/*": "resources/",
       "resources/ffmpeg/*": "resources/ffmpeg/",
+      "icons/icon-plain.ico": "resources/icon-plain.ico",
       "transcribe-libs/*": "./"
     },
     "icon": [

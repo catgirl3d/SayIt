@@ -13,6 +13,8 @@ mod models;
 mod net_policy;
 mod path_guard;
 mod providers;
+#[cfg(windows)]
+mod shortcut_icon;
 mod storage;
 mod tray_theme;
 mod window;
@@ -512,6 +514,24 @@ fn main() {
                     );
                 } else {
                     log::info!("[window-icon] startup icon={}", variant.as_str());
+                }
+                // The shortcuts may still have the built-in icon although another one is chosen:
+                // the choice was made in a version that did not change them, or the installer has
+                // created them again.
+                #[cfg(windows)]
+                {
+                    let spawned = std::thread::Builder::new()
+                        .name("shortcut-icon".into())
+                        .spawn(move || {
+                            if let Err(error) = shortcut_icon::apply(variant) {
+                                log::warn!(
+                                    "[window-icon] failed to update the shortcuts at startup: {error}"
+                                );
+                            }
+                        });
+                    if let Err(error) = spawned {
+                        log::warn!("[window-icon] failed to start the shortcut thread: {error}");
+                    }
                 }
 
                 #[cfg(target_os = "windows")]

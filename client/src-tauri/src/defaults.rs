@@ -62,7 +62,7 @@ pub const AUDIO_RETENTION_DAYS: i64 = -1; // -1 = keep forever
 /// Default log retention in days, mirroring `logRetentionDays` in `src/services/defaults.ts`.
 pub const LOG_RETENTION_DAYS: i64 = 30;
 
-/// Default icon of the running main window, mirroring `ui.windowIcon` in
+/// Default icon of the main window and the app's shortcuts, mirroring `ui.windowIcon` in
 /// `src/services/defaults.ts`.
 pub const WINDOW_ICON: &str = "square";
 
