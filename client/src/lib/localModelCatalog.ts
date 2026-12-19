@@ -230,7 +230,7 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     family: CANARY,
     variantLabel: '1B v2',
     isNew: true,
-    recommendedFor: ['ru'],
+    recommendedFor: ['ru', 'uk'],
     display: {
       name: 'localModel.canaryV2.name',
       description: 'localModel.canaryV2.description',

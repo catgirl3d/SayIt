@@ -4,6 +4,12 @@ Release history and notable changes for SayIt.
 Sections are ordered by version, newest first.
 Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
+## v0.4.3 (unreleased)
+
+### Changed
+#### Speech Recognition and Models
+- Canary 1B v2 is now recommended for Ukrainian.
+
 ## v0.4.2 — 2026-12-19
 
 ### Added

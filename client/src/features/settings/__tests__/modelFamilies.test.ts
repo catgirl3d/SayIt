@@ -322,6 +322,7 @@ describe('variant labels and new model metadata', () => {
     expect(isModelRecommendedForLanguage('parakeet-unified-en-0.6b-gguf', 'en')).toBe(true)
     expect(isModelRecommendedForLanguage('parakeet-ultra-gguf', 'de')).toBe(true)
     expect(isModelRecommendedForLanguage('canary-1b-v2-gguf', 'ru')).toBe(true)
+    expect(isModelRecommendedForLanguage('canary-1b-v2-gguf', 'uk')).toBe(true)
   })
 })
 
