@@ -205,6 +205,34 @@ export const IdleConfigured: Story = {
   },
 }
 
+export const SourceDeviceDialog: Story = {
+  parameters: {
+    tauri: {
+      commands: commands(),
+      settings,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const row = await canvas.findByRole('button', { name: /^output device$/i })
+    await waitFor(() => expect(row).toHaveTextContent('Storybook speakers'))
+    await expect(bodyOf(canvasElement).queryByRole('dialog')).toBeNull()
+
+    await userEvent.click(row)
+    const body = bodyOf(canvasElement)
+    const dialog = within(await body.findByRole('dialog', { name: /^output device$/i }))
+    const device = await dialog.findByRole('button', { name: /^output device$/i })
+    await waitFor(() => expect(device).toHaveTextContent('Storybook speakers'))
+    await userEvent.click(device)
+    await userEvent.click(await body.findByRole('button', { name: /^Storybook headphones$/ }))
+    await waitFor(() => expect(device).toHaveTextContent('Storybook headphones'))
+
+    await userEvent.click(dialog.getByRole('button', { name: /^close$/i }))
+    await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
+    await expect(row).toHaveTextContent('Storybook headphones')
+  },
+}
+
 export const ProviderPickers: Story = {
   parameters: {
     systemAudioMode: 'cloud_api',
@@ -222,7 +250,16 @@ export const ProviderPickers: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
-    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
+    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^auto$/i })).toBeChecked())
+    // Following the Voice engine names it in place of the picker.
+    await expect(await canvas.findByText('Deepgram')).toBeVisible()
+
+    const cloud = within(engine).getByRole('radio', { name: /^cloud$/i })
+    await waitFor(() => expect(cloud).toBeEnabled())
+    await userEvent.click(cloud)
+    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
+    await waitFor(() => expect(asr).toHaveTextContent(/Deepgram/))
     await userEvent.click(asr)
     await userEvent.click(await body.findByRole('button', { name: /Doubao ASR/ }))
     await waitFor(() => expect(asr).toHaveTextContent(/Doubao ASR/))
@@ -249,6 +286,8 @@ export const IncompleteSavedRecognitionProfile: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
+    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^cloud$/i })).toBeChecked())
     await expect(await canvas.findByText('This recognition service is incomplete: no API key yet.')).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
   },
@@ -395,12 +434,17 @@ export const LocalModelChoice: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
-    await waitFor(() => expect(asr).toHaveTextContent(/Same as Voice engine \(Deepgram\)/))
-
-    // The groups are offered under the Cloud API engine as well.
-    await userEvent.click(asr)
     const body = bodyOf(canvasElement)
+    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
+    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^auto$/i })).toBeChecked())
+    await expect(await canvas.findByText('Deepgram')).toBeVisible()
+
+    // The Local tab swaps the read-only follow line for the downloaded model list.
+    const local = within(engine).getByRole('radio', { name: /^local$/i })
+    await waitFor(() => expect(local).toBeEnabled())
+    await userEvent.click(local)
+    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
+    await userEvent.click(asr)
     await userEvent.click(await body.findByRole('button', { name: /^SenseVoice Small$/ }))
     await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
 
@@ -434,7 +478,9 @@ export const SavedLocalModelMissing: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
+    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^local$/i })).toBeChecked())
+    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
     await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
     await expect(await canvas.findByText(/This model is not downloaded/)).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
@@ -458,7 +504,9 @@ export const LocalModelsListFailed: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const asr = await canvas.findByRole('button', { name: /^recognition service$/i })
+    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
+    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^local$/i })).toBeChecked())
+    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
     await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
     await expect(await canvas.findByText(/Could not check the downloaded models/)).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()

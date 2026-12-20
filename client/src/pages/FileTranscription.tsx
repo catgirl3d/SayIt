@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Feedback } from '@/components/ui/feedback'
 import { Select } from '@/components/ui/select'
+import { Segmented } from '@/components/ui/segmented'
 import { Tooltip } from '@/components/ui/tooltip'
 import SpeechLanguageSelect from '@/components/SpeechLanguageSelect'
 import AlphaBadge from '@/components/AlphaBadge'
@@ -583,34 +584,22 @@ export default function FileTranscription() {
               <span id="file-engine-label" className="text-xs font-medium text-foreground">
                 {t('files.engineTitle')}
               </span>
-              <div className="flex rounded-lg bg-muted/40 p-1" role="group" aria-labelledby="file-engine-label">
-                <Button
-                  type="button"
-                  variant={engine === 'local' ? 'secondary' : 'ghost'}
-                  className="h-8 flex-1"
-                  aria-pressed={engine === 'local'}
-                  onClick={() => {
-                    setEngine('local')
-                    void rememberSelection({ engine: 'local' })
-                  }}
-                  disabled={jobOptions === null || active || actionBusy}
-                >
-                  {t('files.engineLocal')}
-                </Button>
-                <Button
-                  type="button"
-                  variant={engine === 'cloud' ? 'secondary' : 'ghost'}
-                  className="h-8 flex-1"
-                  aria-pressed={engine === 'cloud'}
-                  onClick={() => {
-                    setEngine('cloud')
-                    void rememberSelection({ engine: 'cloud' })
-                  }}
-                  disabled={jobOptions === null || active || actionBusy}
-                >
-                  {t('files.engineCloud')}
-                </Button>
-              </div>
+              <Segmented<FileTranscriptionEngine>
+                labelledBy="file-engine-label"
+                value={engine}
+                onChange={(next) => {
+                  setEngine(next)
+                  void rememberSelection({ engine: next })
+                }}
+                disabled={jobOptions === null || active || actionBusy}
+                size="md"
+                animated={jobOptions !== null}
+                className="w-full rounded-lg bg-muted/40 p-1 [&>button]:flex-1"
+                options={[
+                  { value: 'local', label: t('files.engineLocal') },
+                  { value: 'cloud', label: t('files.engineCloud') },
+                ]}
+              />
             </div>
             <div className="space-y-1.5">
               <span id="file-language-label" className="text-xs font-medium text-foreground">

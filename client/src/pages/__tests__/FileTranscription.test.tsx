@@ -222,11 +222,11 @@ describe('file transcription page', () => {
     })
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' }).getAttribute('aria-pressed')).toBe('true'))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' }).getAttribute('aria-checked')).toBe('true'))
     expect(screen.getByRole('button', { name: 'Language' }).textContent).toContain('Auto')
     expect(screen.getByRole('button', { name: 'Cloud profile' }).textContent).toContain('whisper-1')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Local' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Local' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Model' }).textContent).toContain('Custom installed'))
   })
 
@@ -472,8 +472,8 @@ describe('file transcription page', () => {
     vi.spyOn(fileTranscriptionService, 'loadJobOptions').mockReturnValue(pendingOptions)
     renderPage()
 
-    const localButton = screen.getByRole('button', { name: 'Local' })
-    const cloudButton = screen.getByRole('button', { name: 'Cloud' })
+    const localButton = screen.getByRole('radio', { name: 'Local' })
+    const cloudButton = screen.getByRole('radio', { name: 'Cloud' })
     const languageButton = screen.getByRole('button', { name: 'Language' })
     expect((localButton as HTMLButtonElement).disabled).toBe(true)
     expect((cloudButton as HTMLButtonElement).disabled).toBe(true)
@@ -495,7 +495,7 @@ describe('file transcription page', () => {
       })
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    await waitFor(() => expect(cloudButton.getAttribute('aria-pressed')).toBe('true'))
+    await waitFor(() => expect(cloudButton.getAttribute('aria-checked')).toBe('true'))
     expect(languageButton.textContent).toContain('Ukrainian')
   })
 
@@ -563,7 +563,7 @@ describe('file transcription page', () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByText('SenseVoice Small')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
 
     const profileSelect = screen.getByRole('button', { name: 'Cloud profile' })
     expect(profileSelect.textContent).toContain('Deepgram')
@@ -582,7 +582,7 @@ describe('file transcription page', () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByText('SenseVoice Small')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
 
     const profileSelect = screen.getByRole('button', { name: 'Cloud profile' })
     expect(profileSelect.textContent).toContain('OpenAI')
@@ -617,8 +617,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI · whisper-1' }))
@@ -687,8 +687,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -763,8 +763,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -829,8 +829,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -881,8 +881,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -927,8 +927,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -966,8 +966,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -1027,8 +1027,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI · whisper-1' }))
@@ -1076,7 +1076,7 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Choose audio or video file' }))
     await waitFor(() => expect(screen.getByText('recording.mp4')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Choose output folder' }))
@@ -1114,8 +1114,8 @@ describe('file transcription page', () => {
     const startSpy = vi.spyOn(fileTranscriptionService, 'startWithCurrentSettings')
     renderPage()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud' })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Cloud' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'Deepgram · nova-3' }))
@@ -1140,7 +1140,7 @@ describe('file transcription page', () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByText('SenseVoice Small')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
 
     expect(screen.getByText('No cloud profiles are configured.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open Cloud API settings' })).toBeTruthy()
@@ -1804,7 +1804,7 @@ describe('file transcription page', () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByText('SenseVoice Small')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
 
     await waitFor(() => expect(screen.getByText('The selected cloud profile is not ready: no API key yet')).toBeTruthy())
 
@@ -1831,7 +1831,7 @@ describe('file transcription page', () => {
     const downloadsBefore = native.invoke.mock.calls.filter(([command]) => command === 'list_downloaded_models').length
     const loadsBefore = cloudProfiles.loadAsrProfiles.mock.calls.length
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloud' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cloud profile' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Cloud profile' }))
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI · whisper-1' }))
@@ -1973,7 +1973,7 @@ describe('file transcription page', () => {
     renderPage()
     await waitFor(() => expect(screen.getByText('SenseVoice Small')).toBeTruthy())
     await waitFor(() => expect(stateListener).not.toBeNull())
-    expect((screen.getByRole('button', { name: 'Cloud' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('radio', { name: 'Cloud' }) as HTMLButtonElement).disabled).toBe(false)
     expect(screen.queryByText('Locked until the run ends.')).toBeNull()
 
     act(() => {
@@ -1987,7 +1987,10 @@ describe('file transcription page', () => {
     })
 
     expect(screen.getByText('Locked until the run ends.')).toBeTruthy()
-    for (const name of ['Local', 'Cloud', 'Language', 'Model', 'Choose output folder', 'Choose audio or video file']) {
+    for (const name of ['Local', 'Cloud']) {
+      expect((screen.getByRole('radio', { name }) as HTMLButtonElement).disabled).toBe(true)
+    }
+    for (const name of ['Language', 'Model', 'Choose output folder', 'Choose audio or video file']) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
     }
 
@@ -2002,7 +2005,7 @@ describe('file transcription page', () => {
     })
 
     expect(screen.queryByText('Locked until the run ends.')).toBeNull()
-    expect((screen.getByRole('button', { name: 'Cloud' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('radio', { name: 'Cloud' }) as HTMLButtonElement).disabled).toBe(false)
     expect((screen.getByRole('button', { name: 'Choose output folder' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
