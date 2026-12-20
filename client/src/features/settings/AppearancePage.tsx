@@ -347,7 +347,7 @@ export default function AppearancePage() {
     } catch (error) {
       setWindowIcon(previous)
       setWindowIconError('save')
-      console.warn('[appearance] failed to save the taskbar icon setting', error)
+      console.warn('[appearance] failed to save the app icon setting', error)
       setWindowIconBusy(false)
       return
     }
@@ -355,7 +355,7 @@ export default function AppearancePage() {
       await bridge.refreshMainWindowIcon()
     } catch (error) {
       setWindowIconError('apply')
-      console.warn('[appearance] failed to apply the taskbar icon', error)
+      console.warn('[appearance] failed to apply the app icon', error)
     }
     setWindowIconBusy(false)
   }

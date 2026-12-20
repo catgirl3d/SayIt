@@ -26,7 +26,7 @@ export function close() {
   getCurrentWindow().close()
 }
 
-/** Re-applies the saved taskbar icon to the running main window. */
+/** Re-applies the saved app icon to the running main window and to the app's shortcuts. */
 export function refreshMainWindowIcon() {
   return invoke<void>('refresh_main_window_icon')
 }

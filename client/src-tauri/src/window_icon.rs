@@ -1,8 +1,9 @@
-//! Icon of the running main window (its taskbar button).
+//! App icon chosen in Appearance, as applied to the running main window.
 //!
-//! The icon embedded in the executable (Start menu, desktop and shortcuts) is fixed at build
-//! time. This setting only switches the icon Windows shows for the running window through
-//! `set_icon`; pinned shortcuts may keep the executable icon.
+//! The icon embedded in the executable is fixed at build time, so the setting switches the icon
+//! of the window through `set_icon`. That is enough only while no shortcut launches the
+//! executable: in an installed build the taskbar shows the shortcut's icon instead, see
+//! `shortcut_icon`.
 
 use crate::storage::Storage;
 

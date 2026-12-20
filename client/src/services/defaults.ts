@@ -225,9 +225,10 @@ export const DEFAULTS: Record<string, unknown> = {
   // running, and the OS reduce-motion setting is not consulted. Options: true | false
   'ui.animations': true,
 
-  // ── Window icon ──
-  // Icon of the running main window on the taskbar. The icon embedded in the executable
-  // (Start menu, desktop and shortcuts) does not change. Options: 'square' | 'plain'
+  // ── App icon ──
+  // Icon of the running main window and of the app's shortcuts (Start menu, desktop, pinned
+  // to the taskbar). The icon embedded in the executable does not change.
+  // Options: 'square' | 'plain'
   'ui.windowIcon': 'square',
 
   // ── Overlay window ──

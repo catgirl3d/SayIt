@@ -154,7 +154,7 @@ describe('AppearancePage interface animations', () => {
   })
 })
 
-describe('AppearancePage taskbar icon', () => {
+describe('AppearancePage app icon', () => {
   it('selects the square variant by default without writing or applying it on mount', async () => {
     render(<AppearancePage />)
 
