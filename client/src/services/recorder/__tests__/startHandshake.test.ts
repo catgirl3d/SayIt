@@ -23,6 +23,16 @@ describe('start handshake', () => {
     expect(handshake.release()).toBe(false)
   })
 
+  it('exposes a latched stop request without releasing the start', () => {
+    const handshake = new StartHandshake()
+    handshake.begin()
+
+    expect(handshake.isStopRequested()).toBe(false)
+    expect(handshake.requestStop()).toBe(true)
+    expect(handshake.isStopRequested()).toBe(true)
+    expect(handshake.isStarting()).toBe(true)
+  })
+
   it('releases without a stop request', () => {
     const handshake = new StartHandshake()
     handshake.begin()

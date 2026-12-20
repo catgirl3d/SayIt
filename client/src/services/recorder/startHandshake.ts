@@ -17,6 +17,11 @@ export class StartHandshake {
     return this.starting
   }
 
+  /** A PTT release latched during the start; the orchestrator drops post-release audio. */
+  isStopRequested() {
+    return this.stopRequested
+  }
+
   requestStop() {
     if (!this.starting) return false
     this.stopRequested = true

@@ -269,6 +269,7 @@ describe('recording start admission and failure handling', () => {
 
       expect(harness.provider.connect).toHaveBeenCalled()
       expect(harness.invoke.mock.calls.some(([command]) => command === 'get_recording_context')).toBe(false)
+      expect(harness.startCapture).not.toHaveBeenCalled()
       expect(testSeam(recorder).activeRunId).toBe(0)
       expect(presentedOverlayErrors()).toContainEqual(
         expect.objectContaining({ errorMessage: t('recorder.serverDisconnected') }),
@@ -281,36 +282,53 @@ describe('recording start admission and failure handling', () => {
 
 describe('provider session of a start that does not reach recording', () => {
   // The state cannot change during a start today; the orchestrator still guards that transition.
-  const leaveIdle = (recorder: RecorderOrchestrator) => {
+  const leaveIdle = async (recorder: RecorderOrchestrator) => {
     testSeam(recorder).state = 'processing'
-    return true
   }
 
   it('reopens the server connection when the recorder leaves idle during the start', async () => {
     useServerSocket()
     const recorder = await createRecorder()
-    harness.provider.start.mockImplementationOnce(() => leaveIdle(recorder))
+    harness.provider.connect.mockImplementationOnce(() => leaveIdle(recorder))
     try {
       await recorder.startRecording()
 
       expect(harness.provider.cancel).toHaveBeenCalledTimes(1)
       expect(harness.provider.isReady()).toBe(true)
+      expect(harness.provider.start).not.toHaveBeenCalled()
+      expect(harness.stopCapture).toHaveBeenCalledTimes(1)
       expect(recorder.getState()).toBe('idle')
     } finally {
       recorder.cleanup()
     }
   })
 
-  it.each([
-    { name: 'the start command is rejected', fail: () => false },
-    { name: 'the recorder leaves idle', fail: leaveIdle },
-  ])('retires the provider of the run, not the newly selected one, when $name', async ({ fail }) => {
+  it('retires the provider of the run, not the newly selected one', async () => {
     const runProvider = harness.provider
     const selectedProvider = { ...runProvider, cancel: vi.fn() }
     const recorder = await createRecorder()
     runProvider.start.mockImplementationOnce(() => {
       harness.provider = selectedProvider
-      return fail(recorder)
+      return false
+    })
+    try {
+      await recorder.startRecording()
+
+      expect(runProvider.cancel).toHaveBeenCalledTimes(1)
+      expect(selectedProvider.cancel).not.toHaveBeenCalled()
+    } finally {
+      harness.provider = runProvider
+      recorder.cleanup()
+    }
+  })
+
+  it('retires the provider of the run, not the newly selected one, when the recorder leaves idle', async () => {
+    const runProvider = harness.provider
+    const selectedProvider = { ...runProvider, cancel: vi.fn() }
+    const recorder = await createRecorder()
+    runProvider.connect.mockImplementationOnce(() => {
+      harness.provider = selectedProvider
+      return leaveIdle(recorder)
     })
     try {
       await recorder.startRecording()

@@ -140,6 +140,8 @@ function prepareRun(
   const seam = testSeam(recorder)
   seam.state = state
   seam.activeRunId = runId
+  // A prepared run models a recording whose provider.start already succeeded.
+  seam.runAcceptingAudio = true
   if (seam.activeRunAiConfig === null) seam.freezeRunAiConfig()
   seam.audioSentSamples = Math.round(audioDurationSec * 16_000)
   seam.wallTimeAtStopSec = audioDurationSec
@@ -3821,7 +3823,7 @@ describe('start handshake', () => {
 
     expect(harness.stopCapture).toHaveBeenCalledTimes(1)
     expect(harness.runtimeEvents.mock.calls.filter(([, , message]) => (
-      message === 'PTT released during initialization; stopping immediately'
+      message === 'PTT released before the recording started; stopping after start'
     ))).toHaveLength(1)
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(stop).not.toHaveBeenCalled()
@@ -3845,7 +3847,7 @@ describe('start handshake', () => {
     await flushMicrotasks()
 
     expect(harness.runtimeEvents.mock.calls.some(([, , message]) => (
-      message === 'PTT released during initialization; stopping immediately'
+      message === 'PTT released before the recording started; stopping after start'
     ))).toBe(false)
     expect(recorder.getState()).toBe('idle')
     expect(testSeam(recorder).startRecordingLock).toBe(false)

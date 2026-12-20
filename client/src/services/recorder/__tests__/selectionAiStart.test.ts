@@ -222,21 +222,23 @@ describe('selection-edit service freeze at recording start', () => {
     expect(harness.provider.start.mock.calls[0][0]).toMatchObject({ selectionAiConfig: null })
   })
 
-  it('never starts the provider when the run is invalidated while the snapshot loads', async () => {
+  it('never starts the provider when the run is canceled while the snapshot loads', async () => {
     const pending = deferred<typeof snapshot | null>()
     harness.loadSelectionAiConfig.mockImplementation(() => pending.promise)
     const recorder = await createRecorder()
     const starting = recorder.startRecording()
     await vi.waitFor(() => expect(harness.loadSelectionAiConfig).toHaveBeenCalledTimes(1))
 
-    testSeam(recorder).activeRunId = 9001
+    await testSeam(recorder).cancelRecording(testSeam(recorder).activeRunId)
+    expect(recorder.getState()).toBe('idle')
     pending.resolve(snapshot)
     await starting
 
     expect(harness.provider.start).not.toHaveBeenCalled()
-    expect(harness.startCapture).not.toHaveBeenCalled()
+    expect(harness.startCapture).toHaveBeenCalledTimes(1)
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
 
-    // A subsequent recording must start normally after the previous run was invalidated.
+    // A subsequent recording must start normally after the previous run was canceled.
     harness.loadSelectionAiConfig.mockResolvedValue(snapshot)
     const recovered = await createRecorder()
     await recovered.startRecording()

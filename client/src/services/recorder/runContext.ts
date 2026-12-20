@@ -16,11 +16,19 @@ export interface RunContext {
    *  final has not, and onDone finishes that run silently. */
   completion: RunCompletion
   asrWarning: AsrWarningCode | null
-  /** Audio callbacks are ignored until provider.start succeeds. */
+  /** provider.start succeeded: captured audio is sent live instead of being held for start. */
   acceptingAudio: boolean
+  /** This run's final capture is open; audio callbacks are recorded while provider.start pends. */
+  captureReady: boolean
+  /**
+   * PTT was released before provider.start. The value is the performance.now() moment of the
+   * release; 0 means the release was latched before listening started, so no hold time is known.
+   * Later audio is dropped and the run stops after provider.start.
+   */
+  earlyReleaseAtPerf: number | null
   appContext: ActiveAppContext | null
   promptResolution: PromptResolution | null
-  /** Probe result captured at startRecording time (before audio capture begins).
+  /** Probe result captured while the microphone opens.
    *  The insertion uses it to paste into the window that was focused when the user
    *  started speaking, not whatever happens to be focused later. */
   probeResult: ProbeResult | null
@@ -51,6 +59,8 @@ export function createRunContext(mode: WorkMode | null = null): RunContext {
     completion: 'open',
     asrWarning: null,
     acceptingAudio: false,
+    captureReady: false,
+    earlyReleaseAtPerf: null,
     appContext: null,
     promptResolution: null,
     probeResult: null,

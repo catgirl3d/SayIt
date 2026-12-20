@@ -16,6 +16,8 @@ export function testSeam(recorder: RecorderOrchestrator) {
     set activeRunAiConfig(value) { recorder['run'].aiConfig = value },
     get audioSentSamples() { return recorder['recording'].sentSamples },
     set audioSentSamples(value) { recorder['recording'].sentSamples = value },
+    get runAcceptingAudio() { return recorder['run'].acceptingAudio },
+    set runAcceptingAudio(value) { recorder['run'].acceptingAudio = value },
     get wallTimeAtStopSec() { return recorder['recording'].wallTimeAtStopSec },
     set wallTimeAtStopSec(value) { recorder['recording'].wallTimeAtStopSec = value },
     get recordedChunks() { return recorder['recording'].chunks },

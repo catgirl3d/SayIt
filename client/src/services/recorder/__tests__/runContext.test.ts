@@ -9,6 +9,8 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   completion: 'open',
   asrWarning: null,
   acceptingAudio: false,
+  captureReady: false,
+  earlyReleaseAtPerf: null,
   appContext: null,
   promptResolution: null,
   probeResult: null,
