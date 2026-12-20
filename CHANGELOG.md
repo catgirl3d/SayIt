@@ -20,6 +20,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Fixed
 #### Desktop Client
 - The icon chosen in Appearance now also works in the installed app: before, the taskbar kept showing the icon with the dark square. The choice applies to the Start menu, desktop and pinned taskbar shortcuts too.
+- The recording overlay now appears right away when you press the dictation key, even if the app you dictate into is busy.
 
 ## v0.4.2 — 2026-12-19
 

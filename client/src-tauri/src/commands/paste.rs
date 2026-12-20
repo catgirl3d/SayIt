@@ -1,4 +1,4 @@
-use crate::context::{AppContext, ContextDetector};
+use crate::context::AppContext;
 use crate::inject;
 use crate::window::WindowState;
 use serde::Serialize;
@@ -74,25 +74,36 @@ pub fn paste_text(
 }
 
 #[tauri::command]
-pub fn get_probe_result(detector: State<ContextDetector>) -> Result<Value, String> {
+pub async fn get_probe_result() -> Result<Value, String> {
     let started_at = chrono::Utc::now().timestamp_millis();
-    let ctx = detector.capture("probe");
+    let ctx = capture_off_main_thread(|| crate::context::capture_context("probe")).await?;
     let completed_at = chrono::Utc::now().timestamp_millis();
 
     Ok(probe_result_for_context(&ctx, started_at, completed_at))
 }
 
-/// 录音启动只捕获一次前台窗口，同时返回提示词路由所需的完整上下文与插字探测结果。
-/// 过去前端连续调用 get_active_app_context + get_probe_result，底层 UI Automation 会
-/// 对同一个窗口完整扫描两遍，既增加热键延迟，也给两次捕获之间的焦点变化留下竞态。
+/// The recording start captures the foreground window once and returns both the full context
+/// needed for prompt routing and the insertion probe. The frontend used to call
+/// get_active_app_context and then get_probe_result, so UI Automation scanned the same window
+/// twice: more hotkey latency, plus a window for focus changes between the two captures.
+///
+/// The capture runs off the main thread because UI Automation waits on the target application.
+/// Inline in the WebView2 IPC callback that wait would freeze the overlay and the microphone
+/// permission callback.
 #[tauri::command]
-pub fn get_recording_context(
-    include_text_context: Option<bool>,
-    detector: State<ContextDetector>,
-) -> Result<Value, String> {
+pub async fn get_recording_context(include_text_context: Option<bool>) -> Result<Value, String> {
     let started_at = chrono::Utc::now().timestamp_millis();
-    let ctx = detector.capture_recording("recording_start", include_text_context.unwrap_or(false));
+    let include_text_context = include_text_context.unwrap_or(false);
+    let ctx = capture_off_main_thread(move || {
+        crate::context::capture_context_with_text("recording_start", include_text_context)
+    })
+    .await?;
     let completed_at = chrono::Utc::now().timestamp_millis();
+    crate::logging::write_log_line(&recording_context_log_line(
+        completed_at - started_at,
+        &ctx.process_name,
+        include_text_context,
+    ));
     let app_context = serde_json::to_value(&ctx).map_err(|e| e.to_string())?;
     let probe = probe_result_for_context(&ctx, started_at, completed_at);
 
@@ -151,8 +162,8 @@ fn probe_result_for_context(ctx: &AppContext, started_at: i64, completed_at: i64
 }
 
 #[tauri::command]
-pub fn get_active_app_context(detector: State<ContextDetector>) -> Result<Option<Value>, String> {
-    let ctx = detector.capture("query");
+pub async fn get_active_app_context() -> Result<Option<Value>, String> {
+    let ctx = capture_off_main_thread(|| crate::context::capture_context("query")).await?;
     let val = serde_json::to_value(&ctx).map_err(|e| e.to_string())?;
     Ok(Some(val))
 }
@@ -177,5 +188,102 @@ fn inject_to_clipboard(text: &str) -> Result<(), String> {
     {
         let _ = text;
         Err("not implemented on this platform".to_string())
+    }
+}
+
+/// Runs a blocking capture on the blocking pool, off the main thread and off the async workers.
+///
+/// The capture waits on the target application through UI Automation, so it must not run inline
+/// in a WebView2 IPC callback: the main thread also drives the overlay and the microphone
+/// permission callback. Async commands such as present_overlay share the async workers, so a
+/// multi-second capture must not pin one of those either.
+async fn capture_off_main_thread<T, F>(capture: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(capture)
+        .await
+        .map_err(|error| format!("context capture task failed: {error}"))
+}
+
+fn recording_context_log_line(
+    elapsed_ms: i64,
+    process_name: &str,
+    include_text_context: bool,
+) -> String {
+    format!(
+        "[context] recording_start ms={} process={} text={}",
+        elapsed_ms, process_name, include_text_context
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocking_capture_runs_off_the_calling_thread_and_returns_its_value() {
+        let caller_thread = std::thread::current().id();
+        let result = tauri::async_runtime::block_on(capture_off_main_thread(move || {
+            (std::thread::current().id(), 41u32)
+        }))
+        .expect("the capture task must succeed");
+
+        assert_ne!(
+            result.0, caller_thread,
+            "the capture closure must not run on the calling thread"
+        );
+        assert_eq!(result.1, 41);
+    }
+
+    #[test]
+    fn blocking_capture_turns_a_panic_into_an_error() {
+        let result = tauri::async_runtime::block_on(capture_off_main_thread(|| {
+            panic!("UI Automation capture failed");
+        }));
+
+        assert!(
+            result.is_err(),
+            "a panicking capture must return an error instead of panicking the caller"
+        );
+    }
+
+    #[test]
+    fn recording_context_commands_are_async_and_share_the_blocking_capture_helper() {
+        const SOURCE: &str = include_str!("paste.rs");
+        for command in [
+            "get_recording_context",
+            "get_probe_result",
+            "get_active_app_context",
+        ] {
+            let marker = format!("pub async fn {command}(");
+            let start = SOURCE.find(&marker).unwrap_or_else(|| {
+                panic!(
+                    "{command} must be declared `pub async fn`; a sync command runs on the main thread"
+                )
+            });
+            let body = SOURCE[start..]
+                .split("#[tauri::command]")
+                .next()
+                .expect("the command body must exist");
+
+            assert!(
+                body.contains("capture_off_main_thread"),
+                "{command} must run its capture through capture_off_main_thread"
+            );
+        }
+    }
+
+    #[test]
+    fn recording_context_log_line_reports_timing_process_and_text_flag_only() {
+        assert_eq!(
+            recording_context_log_line(123, "T3 Code (Beta).exe", true),
+            "[context] recording_start ms=123 process=T3 Code (Beta).exe text=true"
+        );
+        assert_eq!(
+            recording_context_log_line(0, "", false),
+            "[context] recording_start ms=0 process= text=false"
+        );
     }
 }

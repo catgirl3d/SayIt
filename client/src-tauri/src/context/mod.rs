@@ -138,19 +138,6 @@ impl ContextDetector {
         }
     }
 
-    /// Capture the current foreground window context
-    pub fn capture(&self, reason: &str) -> AppContext {
-        capture_context_with_text(reason, false)
-    }
-
-    /// Capture the recording target, optionally including a bounded slice of editor text.
-    /// This separate entry point is intentional: editor text is read only when the caller asks
-    /// for it here, never by `capture` or `capture_context`, and never merely because the
-    /// feature exists.
-    pub fn capture_recording(&self, reason: &str, include_text_context: bool) -> AppContext {
-        capture_context_with_text(reason, include_text_context)
-    }
-
     /// Start the WinEvent hook that watches foreground window changes and, while the overlay is
     /// visible, re-raises it above the new foreground window. The hook does not capture or
     /// publish any application context.
@@ -239,8 +226,10 @@ pub fn capture_context(reason: &str) -> AppContext {
     capture_context_with_text(reason, false)
 }
 
+/// Capture the foreground window context. Editor text is read only when the caller asks for it;
+/// ordinary foreground tracking and diagnostics always pass `false`.
 #[cfg(windows)]
-fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
+pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
     let mut ctx = AppContext {
         reason: reason.to_string(),
         timestamp: chrono::Utc::now().timestamp_millis(),
@@ -340,7 +329,11 @@ unsafe fn populate_uia_fields(ctx: &mut AppContext, include_text_context: bool) 
         UIA_IsTextPattern2AvailablePropertyId, UIA_IsTextPatternAvailablePropertyId,
         UIA_IsValuePatternAvailablePropertyId, UIA_ValueIsReadOnlyPropertyId,
     };
-    // CoInitialize for this thread (may already be initialized — that's ok)
+    // CoInitialize for this thread (may already be initialized — that's ok).
+    // This runs on Tauri's reused blocking-pool threads. The pairing below stays safe there:
+    // only an init that succeeded is balanced, while RPC_E_CHANGED_MODE means another owner
+    // already left the thread in the MTA, which UI Automation supports, and nothing is
+    // uninitialized.
     let co_init_result = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let need_co_uninit = co_init_result.is_ok();
 
@@ -815,6 +808,11 @@ fn uia_control_type_name(id: i32) -> String {
 
 #[cfg(not(windows))]
 pub fn capture_context(reason: &str) -> AppContext {
+    capture_context_with_text(reason, false)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_context_with_text(reason: &str, _include_text_context: bool) -> AppContext {
     AppContext {
         reason: reason.to_string(),
         timestamp: chrono::Utc::now().timestamp_millis(),
