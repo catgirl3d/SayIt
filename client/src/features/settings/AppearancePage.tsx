@@ -394,6 +394,7 @@ export default function AppearancePage() {
           <CardContent className="p-6">
             <h2 id="window-icon-heading" className="text-lg font-semibold">{t('appearance.windowIcon')}</h2>
             <p className="mt-1 text-xs text-muted-foreground">{t('appearance.windowIconDesc')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('appearance.windowIconPinnedNote')}</p>
             <div
               role="radiogroup"
               aria-labelledby="window-icon-heading"

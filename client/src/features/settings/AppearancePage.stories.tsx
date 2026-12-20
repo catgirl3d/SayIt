@@ -37,7 +37,14 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-export const Configured: Story = {}
+export const Configured: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(
+      "Pinned apps keep the pin's icon; unpin SayIt to switch it. If the icon does not update, pin and unpin SayIt again.",
+    )).toBeVisible()
+  },
+}
 
 export const ToggleAnimations: Story = {
   play: async ({ canvasElement }) => {
