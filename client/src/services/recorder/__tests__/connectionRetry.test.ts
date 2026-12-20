@@ -172,7 +172,7 @@ describe('recorder connection ownership', () => {
     const recorder = new RecorderOrchestrator()
     recorder.reconnectProvider()
     await vi.advanceTimersByTimeAsync(0)
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio(harness.provider.mode)
     harness.provider.connect.mockClear()
     harness.provider.disconnect.mockClear()
 
@@ -194,7 +194,7 @@ describe('recorder connection ownership', () => {
     await vi.advanceTimersByTimeAsync(0)
     harness.provider.disconnect.mockClear()
 
-    const acquiring = recorder.acquireSystemAudio()
+    const acquiring = recorder.acquireSystemAudio(harness.provider.mode)
     await vi.advanceTimersByTimeAsync(0)
     expect(harness.provider.disconnect).not.toHaveBeenCalled()
 

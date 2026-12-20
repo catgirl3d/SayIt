@@ -38,6 +38,7 @@ import {
   type LiveAsrSession,
   type StartOptions,
   type TranscriptionProvider,
+  type WorkMode,
 } from './transcription/types'
 import {
   beginRun,
@@ -61,6 +62,9 @@ import {
   updateSubtitleOverlay,
 } from './recorder'
 import { getProvider } from './transcription'
+import { CloudAPIProvider } from './transcription/CloudAPIProvider'
+import { LocalProvider } from './transcription/LocalProvider'
+import { listInstalledLocalModels, type InstalledLocalModel } from './localModelStatus'
 import { describeAsrMissing, findAsrProvider, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
 import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
@@ -77,6 +81,68 @@ import type { TextContext } from '@/types/appContext'
 // Targets are owned by the builtin translate_* presets in store/prompts.ts; sessions validate them by preset id lookup.
 export type SubtitleTargetLanguage = string
 export type SystemAudioState = 'idle' | 'starting' | 'listening' | 'paused' | 'stopping' | 'error'
+
+/** Stored per-page recognition engine: '' follows the Voice engine. */
+export type SubtitleAsrEngineChoice = '' | 'local' | 'cloud'
+
+/** Engine computer subtitles actually run on after the stored choice is resolved. */
+export type SubtitleAsrKind = 'cloud' | 'local' | 'server'
+
+/** What computer subtitles will actually run on, resolved once per session. */
+export interface SubtitleAsrResolution {
+  /** Engine the session runs on: the Voice engine's mode when following. */
+  kind: SubtitleAsrKind
+  /** Mode to claim recorder admission with; it is the provider mode the session uses. */
+  mode: WorkMode
+  /**
+   * True for a saved local choice (with or without a model) and for a cloud choice with
+   * a profile id. False while following the Voice engine, including 'cloud' with no profile.
+   */
+  explicit: boolean
+  /** Cloud profile id; '' means the active profile. Only meaningful for kind 'cloud'. */
+  profileId: string
+  /**
+   * '' while following Local means the dictation model. '' on an explicit local choice
+   * means no model was saved, and the session refuses to start.
+   */
+  localModelId: string
+}
+
+/**
+ * The one place that turns the stored per-page choice and the Voice engine into the
+ * engine subtitles use. The page reads it for the selected option, the mode badge and
+ * every gate; the session reads it to pick the provider and the admission mode, so the
+ * two can never drift apart.
+ */
+export function resolveSubtitleAsrEngine(input: {
+  asrEngine: string
+  asrProfileId: string
+  localModelId: string
+  workMode: WorkMode
+}): SubtitleAsrResolution {
+  const asrEngine = input.asrEngine.trim()
+  const savedProfileId = input.asrProfileId.trim()
+  // A saved local choice is always a choice, even without a model, so a missing model
+  // blocks Start instead of following a Voice engine that may be the cloud. A cloud
+  // choice counts only with a profile id; without one it follows the Voice engine.
+  if (asrEngine === 'local') {
+    return { kind: 'local', mode: 'local', explicit: true, profileId: '', localModelId: input.localModelId.trim() }
+  }
+  if (asrEngine === 'cloud' && savedProfileId) {
+    return { kind: 'cloud', mode: 'cloud_api', explicit: true, profileId: savedProfileId, localModelId: '' }
+  }
+  // Following the Voice engine. A legacy saved profile keeps applying only under Cloud API,
+  // where it has always meant "use this profile"; under Local and Server it never moves
+  // computer audio to the cloud.
+  switch (input.workMode) {
+    case 'cloud_api':
+      return { kind: 'cloud', mode: 'cloud_api', explicit: false, profileId: savedProfileId, localModelId: '' }
+    case 'local':
+      return { kind: 'local', mode: 'local', explicit: false, profileId: '', localModelId: '' }
+    case 'server':
+      return { kind: 'server', mode: 'server', explicit: false, profileId: '', localModelId: '' }
+  }
+}
 
 export interface SystemAudioSnapshot {
   state: SystemAudioState
@@ -118,8 +184,17 @@ export interface SystemAudioStartOptions {
   targetLanguage: SubtitleTargetLanguage
   asrOnly?: boolean
   /**
-   * Saved recognition service for this page's sessions. Empty or absent follows the
-   * active Voice engine profile, exactly as before this option existed.
+   * Saved recognition engine for this page's sessions: '' follows the Voice engine,
+   * 'local' or 'cloud' run subtitles on the saved local model or cloud profile.
+   */
+  asrEngine?: string
+  /**
+   * Saved local model for this page's sessions when asrEngine is 'local'.
+   */
+  localModelId?: string
+  /**
+   * Saved cloud profile for this page's sessions: the profile of a cloud choice and
+   * of a Cloud API follow. Ignored when following Local or Server.
    */
   asrProfileId?: string
   /**
@@ -130,7 +205,8 @@ export interface SystemAudioStartOptions {
 }
 
 interface SessionDependencies {
-  acquire: () => Promise<void>
+  /** Claims the recorder for a subtitle session running on the given engine mode. */
+  acquire: (mode: WorkMode) => Promise<void>
   release: () => Promise<void>
   getProvider: () => TranscriptionProvider
   loadAsrProfile?: (id: string) => Promise<AsrProfile | null>
@@ -138,6 +214,8 @@ interface SessionDependencies {
   loadAiProfile?: (id: string) => Promise<AiProfile | null>
   loadRuntimeAiConfig?: () => Promise<RuntimeAiConfig>
   assertLocalAdmission?: () => void
+  /** Releases the resident local model after a subtitle session that used it outside Local mode. */
+  unloadLocalModel?: () => Promise<void>
   overlay: {
     present: (payload: SubtitleOverlayPayload) => Promise<number>
     update: (payload: SubtitleOverlayPayload) => Promise<void>
@@ -280,6 +358,11 @@ export function listSystemAudioDevices() {
   return bridge.invoke<SystemAudioDevice[]>('list_system_audio_devices')
 }
 
+/** Downloaded local models the subtitles picker can offer, with display names. */
+export function listSubtitleLocalModels(): Promise<InstalledLocalModel[]> {
+  return listInstalledLocalModels(bridge.invoke)
+}
+
 /** Owns a passive listening session; it never runs dictation insertion or microphone policies. */
 export class SystemAudioSession {
   constructor(private readonly dependencies: SessionDependencies) {}
@@ -290,6 +373,18 @@ export class SystemAudioSession {
   private leased = false
   private provider: TranscriptionProvider | null = null
   private localModelId = ''
+  /**
+   * The engine choice resolved once for this session: the Voice engine mode at the
+   * start plus the stored per-page choice. Pause, resume and live recovery reuse it,
+   * so a session never switches engines halfway.
+   */
+  private asrResolution: SubtitleAsrResolution | null = null
+  private voiceWorkMode: WorkMode | null = null
+  /**
+   * A provider this session created for itself (local choice anywhere, cloud choice
+   * outside Cloud API). It is reused across resume and disconnected when the session ends.
+   */
+  private dedicatedProvider: TranscriptionProvider | null = null
   private options: (SystemAudioStartOptions & { asrOnly: boolean }) | null = null
   private startOptions: Omit<StartOptions, 'runId'> | null = null
   /**
@@ -603,12 +698,61 @@ export class SystemAudioSession {
   }
 
   /**
-   * Resolve the page's recognition service once for this session. An empty id
-   * freezes the currently active Voice engine profile; both paths reuse the same
-   * snapshot through pause/resume and live recovery.
+   * The stored per-page choice plus the Voice engine mode, resolved once for the
+   * session. Pause, resume and live recovery reuse this resolution, so a session uses
+   * the engine it was started with for its whole life.
    */
-  private async resolveAsrProfileSnapshot(): Promise<AsrProfile | null> {
-    const id = this.options?.asrProfileId?.trim() ?? ''
+  private resolveAsrResolution(): SubtitleAsrResolution {
+    if (!this.asrResolution) {
+      const workMode = this.dependencies.getProvider().mode
+      this.voiceWorkMode = workMode
+      this.asrResolution = resolveSubtitleAsrEngine({
+        asrEngine: this.options?.asrEngine ?? '',
+        asrProfileId: this.options?.asrProfileId ?? '',
+        localModelId: this.options?.localModelId ?? '',
+        workMode,
+      })
+    }
+    return this.asrResolution
+  }
+
+  /**
+   * Which provider instance serves this session. Follow keeps the shared instance, a
+   * local choice always gets a dedicated LocalProvider, and a cloud choice outside
+   * Cloud API gets a dedicated CloudAPIProvider. A dedicated instance is reused across
+   * resume, so a resume never leaves the previous one behind.
+   */
+  private sessionProvider(resolution: SubtitleAsrResolution): TranscriptionProvider {
+    if (resolution.kind === 'local') {
+      if (resolution.localModelId) {
+        this.dedicatedProvider ??= new LocalProvider(resolution.localModelId)
+        return this.dedicatedProvider
+      }
+      // An explicit local choice with no model must never fall back to the dictation model.
+      if (resolution.explicit) throw new Error(t('systemAudio.notReady'))
+      return this.dependencies.getProvider()
+    }
+    if (resolution.kind === 'cloud' && this.voiceWorkMode !== 'cloud_api') {
+      this.dedicatedProvider ??= new CloudAPIProvider()
+      return this.dedicatedProvider
+    }
+    return this.dependencies.getProvider()
+  }
+
+  private releaseLocalModel(): Promise<void> {
+    return this.dependencies.unloadLocalModel
+      ? this.dependencies.unloadLocalModel()
+      : bridge.invoke<void>('unload_local_model')
+  }
+
+  /**
+   * Resolve the page's recognition service once for this session from the resolved
+   * engine, so a cloud choice that resolved as follow never loads a cloud profile.
+   * An empty profile id freezes the currently active Voice engine profile; both paths
+   * reuse the same snapshot through pause/resume and live recovery.
+   */
+  private async resolveAsrProfileSnapshot(resolution: SubtitleAsrResolution): Promise<AsrProfile | null> {
+    const id = resolution.profileId
     if (!id) {
       const loadActive = this.dependencies.loadActiveAsrProfile
       return loadActive ? await loadActive() : null
@@ -651,9 +795,12 @@ export class SystemAudioSession {
   async start(options: SystemAudioStartOptions): Promise<void> {
     if (this.snapshot.state !== 'idle') return
     this.options = { ...options, asrOnly: options.asrOnly ?? false }
-    // A new session must not inherit snapshots from the previous one.
+    // A new session must not inherit snapshots or the engine choice of the previous one.
     this.asrProfileSnapshot = undefined
     this.aiConfigSnapshot = undefined
+    this.asrResolution = null
+    this.voiceWorkMode = null
+    this.dedicatedProvider = null
     this.liveRequired = false
     // A user start opens the optional transcript journal; pause, resume, and recovery keep it.
     this.freshStart = true
@@ -714,14 +861,15 @@ export class SystemAudioSession {
 
   private async open(generation: number, reuseSnapshot = false) {
     try {
+      const resolution = this.resolveAsrResolution()
       if (!this.leased) {
-        await this.dependencies.acquire()
+        await this.dependencies.acquire(resolution.mode)
         this.leased = true
       }
       if (generation !== this.generation) return
       const asrOnly = this.options!.asrOnly
       if (!reuseSnapshot) {
-        const provider = this.dependencies.getProvider()
+        const provider = this.sessionProvider(resolution)
         const chosen = Boolean(this.options?.aiProfileId?.trim())
         const serverAiSource = provider.mode === 'server' && !asrOnly && !chosen
           ? this.startOptions?.serverAiSource ?? await readStoredServerAiSource()
@@ -730,7 +878,7 @@ export class SystemAudioSession {
         // their own engine and must not fail because the cloud profile list is unavailable.
         if (this.asrProfileSnapshot === undefined) {
           this.asrProfileSnapshot = provider.mode === 'cloud_api'
-            ? await this.resolveAsrProfileSnapshot()
+            ? await this.resolveAsrProfileSnapshot(resolution)
             : null
         }
         const shouldLoadAi = !asrOnly && (
@@ -791,7 +939,11 @@ export class SystemAudioSession {
           this.startOptions = { systemPrompt: buildSubtitlePrompt(subtitleLanguageName(targetLanguage)), language, hotwords: [...hotwords], disableAi: false, aiMinDurationSec: 0, requireTranslation: true, disableStreaming: true, aiOutcomeLog: false, ...frozenProviders }
         }
         this.provider = provider
-        this.localModelId = this.provider.mode === 'local' ? await getSetting<string>('localAsr.modelId') : ''
+        // The model recorded for the trace must be the one the engine actually uses:
+        // a saved local choice, or the dictation model when following Local.
+        this.localModelId = provider.mode === 'local'
+          ? (resolution.localModelId || await getSetting<string>('localAsr.modelId'))
+          : ''
         this.liveRequired = isLiveOnlyAsrProvider(this.asrProfileSnapshot?.provider ?? '')
         const asrProvider = this.asrProfileSnapshot?.provider ?? ''
         const liveSourceLanguageError = validateLiveSourceLanguage(asrProvider, language)
@@ -2019,6 +2171,22 @@ export class SystemAudioSession {
       this.liveRequested = false
       this.liveRequired = false
       this.clearWork()
+      // A model loaded for subtitles must not stay resident when dictation will not load
+      // it back. In Local mode the dictation reconnect in releaseSystemAudio owns the model,
+      // so unloading here would only force it to load again. Admission is still held here.
+      const localProvider = this.provider instanceof LocalProvider ? this.provider : null
+      if (localProvider && this.voiceWorkMode !== 'local') {
+        // Stop cancels the callbacks, not the native transcription. Unloading before it
+        // finishes lets the canceled call load the model back after the unload.
+        await localProvider.whenIdle()
+        try {
+          await this.releaseLocalModel()
+        } catch (error) {
+          addRuntimeEvent('warn', 'system-audio', 'Failed to unload the local model after subtitles', {
+            error: String(error),
+          })
+        }
+      }
       const journal = this.journal
       this.journal = null
       if (journal) {
@@ -2045,6 +2213,9 @@ export class SystemAudioSession {
       // The session is over: drop the frozen credentials with it.
       this.asrProfileSnapshot = undefined
       this.aiConfigSnapshot = undefined
+      this.asrResolution = null
+      this.voiceWorkMode = null
+      this.dedicatedProvider = null
       this.startOptions = null
       this.publish({ state: 'idle', ...NO_CAPTION, liveRecognition: false, error: '', warning: '' })
     } catch (error) {
@@ -2063,6 +2234,7 @@ export const systemAudioSession = new SystemAudioSession({
   loadAiProfile: loadAiProfileById,
   loadRuntimeAiConfig,
   assertLocalAdmission: assertLocalSystemAudioAdmission,
+  unloadLocalModel: () => bridge.invoke<void>('unload_local_model'),
   overlay: {
     present: presentSubtitleOverlay,
     update: updateSubtitleOverlay,

@@ -6,7 +6,14 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 ## v0.4.3 (unreleased)
 
+### Added
+#### Computer subtitles
+- Computer subtitles can use their own speech recognition, separate from dictation: choose Auto (follow the Voice engine), a downloaded local model, or a cloud service in the new Recognition engine selector. Auto shows the engine that subtitles will follow.
+
 ### Changed
+#### Computer subtitles
+- The output device for computer subtitles is now chosen in the page's Settings card instead of the main start row.
+
 #### Speech Recognition and Models
 - Canary 1B v2 is now recommended for Ukrainian.
 

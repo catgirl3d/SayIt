@@ -127,6 +127,47 @@ describe('LocalProvider 的就绪判定', () => {
     expect(invokeMock).toHaveBeenCalledWith('preload_local_model', { modelId: 'qwen3-asr-1.7b-gguf', accelerator: 'auto' })
   })
 
+  it('preloads an explicit model instead of the dictation selection', async () => {
+    settings('a-dictation-model')
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_downloaded_models') {
+        return Promise.resolve([
+          { id: 'a-dictation-model', complete: true },
+          { id: 'b-subtitle-model', complete: true },
+        ])
+      }
+      if (cmd === 'local_transcribe') return Promise.resolve({ text: '', elapsed_ms: 5 })
+      return Promise.resolve('')
+    })
+
+    const provider = new LocalProvider('b-subtitle-model')
+    await provider.connect({})
+    expect(provider.isReady()).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith('preload_local_model', {
+      modelId: 'b-subtitle-model',
+      accelerator: 'auto',
+    })
+
+    provider.start({ runId: 1 })
+    provider.sendAudio(new Uint8Array(16_000).buffer)
+    provider.stop()
+
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('local_transcribe', expect.objectContaining({ modelId: 'b-subtitle-model' }))
+    })
+  })
+
+  it('checks the explicit model for readiness, not the dictation selection', async () => {
+    settings('a-dictation-model')
+    invokeMock.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === 'list_downloaded_models' ? [{ id: 'a-dictation-model', complete: true }] : ''),
+    )
+
+    const provider = new LocalProvider('b-subtitle-model')
+    await provider.connect({})
+    expect(provider.isReady()).toBe(false)
+  })
+
   it('transcribes with the same normalized id it checked when the stored id is empty', async () => {
     settings('')
     invokeMock.mockImplementation((cmd: string) => {

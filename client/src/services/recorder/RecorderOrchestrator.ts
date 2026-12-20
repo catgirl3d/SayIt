@@ -212,9 +212,9 @@ export class RecorderOrchestrator {
     return this.overlayService.hideSubtitles()
   }
 
-  async acquireSystemAudio(): Promise<void> {
+  async acquireSystemAudio(mode: WorkMode): Promise<void> {
     // Claim the provider and the overlay before any IPC can let a hotkey through.
-    this.admission.claimForSubtitles()
+    this.admission.claimForSubtitles(mode)
     await this.overlayService.hide()
     await this.connection.settled()
     this.provider.disconnect()

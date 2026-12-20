@@ -106,6 +106,11 @@ export const DEFAULTS: Record<string, unknown> = {
   // Empty = follow the active Voice engine profile / AI service, as before these per-page choices existed.
   'systemAudio.asrProfileId': '',
   'systemAudio.aiProfileId': '',
+  // '' follows the Voice engine; 'local' or 'cloud' force computer subtitles onto the saved
+  // local model or cloud profile. Kept separate from asrProfileId so an old saved profile
+  // never moves Local/Server users to the cloud on its own.
+  'systemAudio.asrEngine': '',
+  'systemAudio.localModelId': '',
   // systemAudio.targetLanguage intentionally has no static default: it follows the interface locale (see SystemAudio.tsx).
 
   // ── Text insertion ──

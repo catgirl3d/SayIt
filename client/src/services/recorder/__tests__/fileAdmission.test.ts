@@ -188,20 +188,20 @@ describe('computer subtitles and the local engine', () => {
 
   it('refuses local subtitles until the file service has restored its state', async () => {
     const recorder = new RecorderOrchestrator()
-    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('filesUnavailable'))
+    await expect(recorder.acquireSystemAudio('local')).rejects.toThrow(t('filesUnavailable'))
 
     recorder.admission.setFileTranscriptionAdmissionReady(true)
-    await expect(recorder.acquireSystemAudio()).resolves.toBeUndefined()
+    await expect(recorder.acquireSystemAudio('local')).resolves.toBeUndefined()
   })
 
   it('refuses local subtitles while a file uses the local engine', async () => {
     const recorder = new RecorderOrchestrator()
     recorder.admission.setFileTranscriptionAdmissionReady(true)
     recorder.admission.reserveFileTranscription()
-    await expect(recorder.acquireSystemAudio()).rejects.toThrow(t('filesBusy'))
+    await expect(recorder.acquireSystemAudio('local')).rejects.toThrow(t('filesBusy'))
 
     recorder.admission.releaseFileTranscription()
-    await expect(recorder.acquireSystemAudio()).resolves.toBeUndefined()
+    await expect(recorder.acquireSystemAudio('local')).resolves.toBeUndefined()
   })
 
   it('lets cloud subtitles run whatever the file service does', async () => {
@@ -209,13 +209,31 @@ describe('computer subtitles and the local engine', () => {
     const recorder = new RecorderOrchestrator()
     recorder.admission.reserveFileTranscription()
 
-    await expect(recorder.acquireSystemAudio()).resolves.toBeUndefined()
+    await expect(recorder.acquireSystemAudio('cloud_api')).resolves.toBeUndefined()
+  })
+
+  it('judges local subtitles by their own engine under a cloud dictation mode', async () => {
+    state.provider.mode = 'cloud_api'
+    const recorder = new RecorderOrchestrator()
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
+    await recorder.acquireSystemAudio('local')
+    expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
+  })
+
+  it('lets cloud subtitles keep the local dictation mode and a new file', async () => {
+    const recorder = new RecorderOrchestrator()
+    recorder.admission.setFileTranscriptionAdmissionReady(true)
+    recorder.admission.reserveFileTranscription()
+
+    await expect(recorder.acquireSystemAudio('cloud_api')).resolves.toBeUndefined()
+    recorder.admission.releaseFileTranscription()
+    expect(() => recorder.admission.reserveFileTranscription()).not.toThrow()
   })
 
   it('refuses a file during local subtitles and admits it after they end', async () => {
     const recorder = new RecorderOrchestrator()
     recorder.admission.setFileTranscriptionAdmissionReady(true)
-    await recorder.acquireSystemAudio()
+    await recorder.acquireSystemAudio('local')
     expect(() => recorder.admission.reserveFileTranscription()).toThrow(t('filesBusy'))
 
     await recorder.releaseSystemAudio()
@@ -223,17 +241,15 @@ describe('computer subtitles and the local engine', () => {
   })
 
   it.each([
-    { name: 'cloud subtitles turned out to be local', subtitles: true, selected: 'local', refused: true },
-    { name: 'subtitles stay in the cloud', subtitles: true, selected: 'cloud_api', refused: false },
-    { name: 'there is no subtitle session', subtitles: false, selected: 'local', refused: false },
+    { name: 'a local provider was confirmed', subtitles: true, refused: true },
+    { name: 'there is no subtitle session', subtitles: false, refused: false },
   ] as const)(
     'the local check decides whether a file is refused when $name: $refused',
-    async ({ subtitles, selected, refused }) => {
+    async ({ subtitles, refused }) => {
       state.provider.mode = 'cloud_api'
       const recorder = new RecorderOrchestrator()
       recorder.admission.setFileTranscriptionAdmissionReady(true)
-      if (subtitles) await recorder.acquireSystemAudio()
-      state.provider.mode = selected
+      if (subtitles) await recorder.acquireSystemAudio('cloud_api')
 
       recorder.admission.assertLocalSystemAudioAdmission()
 

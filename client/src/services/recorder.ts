@@ -1,6 +1,7 @@
 import { RecorderOrchestrator } from './recorder/RecorderOrchestrator'
 import type { RecorderState, SubtitleOverlayPayload } from './recorder/types'
 import type { PromptPreset } from './store'
+import type { WorkMode } from './transcription'
 
 const orchestrator = new RecorderOrchestrator()
 
@@ -94,8 +95,8 @@ export function setPttSuppressed(suppressed: boolean) {
   orchestrator.hotkeys.setSuppressed(suppressed)
 }
 
-export function acquireSystemAudio() {
-  return orchestrator.acquireSystemAudio()
+export function acquireSystemAudio(mode: WorkMode) {
+  return orchestrator.acquireSystemAudio(mode)
 }
 
 export function releaseSystemAudio() {
