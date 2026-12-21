@@ -18,6 +18,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Canary 1B v2 is now recommended for Ukrainian.
 
 ### Fixed
+#### Self-hosted Server
+- A server with an empty AI provider setting now reports AI as unavailable instead of enabling it from API keys found in the server environment. An explicitly disabled AI setting stays disabled.
+
 #### Desktop Client
 - The icon chosen in Appearance now also works in the installed app: before, the taskbar kept showing the icon with the dark square. The choice applies to the Start menu, desktop and pinned taskbar shortcuts too.
 - Dictation no longer stalls when the app you dictate into is busy: the overlay, the ready tone and recognition start right away, and your first words are kept.

@@ -353,6 +353,10 @@ def _load_llm_profile(
 
 def _auto_infer_llm(profile: LLMProfile) -> LLMProfile:
     """Auto-infer provider from API keys; disable LLM if no keys are set."""
+    # An explicitly disabled profile (empty desktop/web_demo, or legacy enabled: false)
+    # must not be re-enabled by API keys found in the environment.
+    if not profile.enabled:
+        return profile
     provider = profile.provider.lower().strip()
     has_key = {
         "openai": bool(profile.openai_api_key),
@@ -476,7 +480,9 @@ def load_config(config_path: str | None = None, env_path: str | None = None) -> 
             groq = providers_raw.get("groq") or {}
             ollama = providers_raw.get("ollama") or {}
             base = LLMProfile(prompt_dir=prompt_dir, debug_llm=debug_llm)
-            resolved_provider = _env_str(_env_name(env_prefix, "LLM_PROVIDER"), provider_name or base.provider)
+            # An empty desktop/web_demo value means AI is off (see config.example.yaml);
+            # only the explicit provider environment override may name a provider here.
+            resolved_provider = _env_str(_env_name(env_prefix, "LLM_PROVIDER"), provider_name)
             return LLMProfile(
                 enabled=bool(resolved_provider),
                 provider=resolved_provider,
