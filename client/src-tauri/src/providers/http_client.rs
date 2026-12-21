@@ -240,6 +240,9 @@ pub(crate) mod test_support {
     }
 
     pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+        // On Windows an accepted socket inherits the listener's non-blocking mode. Without this
+        // reset, a request that has not arrived yet fails the read with `WouldBlock`.
+        stream.set_nonblocking(false)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut request = Vec::new();
         let mut buffer = [0u8; 4096];
