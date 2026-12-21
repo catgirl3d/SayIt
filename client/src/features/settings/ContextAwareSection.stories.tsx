@@ -53,6 +53,8 @@ const emptyUsageSummary: UsageSummary = {
 const nativeCommands = {
   usage_summary: () => emptyUsageSummary,
   set_tray_ai_enabled: () => null,
+  // Saving refreshes the recorder settings, which also re-plans the default microphone route.
+  list_capture_endpoints: () => [],
 }
 
 /**

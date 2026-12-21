@@ -8,7 +8,6 @@ import pcmProcessorSource from '../../../server/web/pcm-processor.js?raw'
 import { addRuntimeEvent } from './debugLog'
 import { resolveMicBoost, type MicBoostConfig } from './defaults'
 import { PCM_BYTES_PER_SECOND, PCM_SAMPLE_RATE } from './pcmFormat'
-import { getSettingOrDefault } from './store'
 
 let audioCtx: AudioContext | null = null
 let workletNode: AudioWorkletNode | null = null
@@ -413,22 +412,31 @@ export function buildMicAudioConstraints(
 /** Awaited steps of startCapture that the recording start-timing record reports. */
 export type CaptureStartStep =
   | 'captureTeardownDone'
-  | 'micBoostRead'
   | 'gumRequested'
   | 'gumResolved'
   | 'audioContextCreated'
   | 'workletLoaded'
   | 'audioContextResumed'
 
+export interface StartCaptureOptions {
+  /** The stored `micBoost` setting, as the recorder cached it; resolved here, never read from the
+   *  store: a store read is an IPC answer, which comes back through the busy main thread and
+   *  would stand between the key press and getUserMedia. */
+  micBoost: unknown
+  /** Default on. */
+  noiseSuppression?: boolean
+  /** Called at each step named by CaptureStartStep; timing diagnostics only. */
+  onStep?: (step: CaptureStartStep) => void
+}
+
 export async function startCapture(
   deviceId: string | undefined,
   onData: (buffer: ArrayBuffer) => void,
-  onVolume?: (volume: number) => void,
-  onFrame?: (pcm: Int16Array) => void,
-  noiseSuppression: boolean = true,
-  /** Called at each step named by CaptureStartStep; timing diagnostics only. */
-  onStep?: (step: CaptureStartStep) => void,
+  onVolume: ((volume: number) => void) | undefined,
+  onFrame: ((pcm: Int16Array) => void) | undefined,
+  options: StartCaptureOptions,
 ) {
+  const { micBoost, noiseSuppression = true, onStep } = options
   const generation = ++captureGeneration
   let openedStream: MediaStream | null = null
 
@@ -458,9 +466,7 @@ export async function startCapture(
   onStep?.('captureTeardownDone')
   ensureCurrent()
 
-  const boostConfig = resolveMicBoost(await getSettingOrDefault<unknown>('micBoost'))
-  onStep?.('micBoostRead')
-  ensureCurrent()
+  const boostConfig = resolveMicBoost(micBoost)
 
   onAudioData = onData
   onVolumeChange = onVolume ?? null

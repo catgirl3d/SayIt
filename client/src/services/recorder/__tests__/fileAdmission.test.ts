@@ -88,7 +88,9 @@ describe('file transcription recorder admission', () => {
     await Promise.resolve()
 
     expect(() => recorder.admission.reserveFileTranscription()).toThrow()
-    expect(state.startCapture).not.toHaveBeenCalled()
+    // Nothing on the microphone path waits for a native answer, so it is already open while the
+    // start context is pending.
+    expect(state.startCapture).toHaveBeenCalledTimes(1)
 
     const ipc = {
       listen: vi.fn(async <T>(_event: string, _handler: (event: { payload: T }) => void) => () => undefined),

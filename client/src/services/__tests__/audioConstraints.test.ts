@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const saved = vi.hoisted(() => ({ micBoost: '' }))
-
-vi.mock('@/services/store', () => ({ getSettingOrDefault: async () => saved.micBoost }))
+// The recorder passes the boost in: reading it from the store would put an IPC answer, which
+// comes back through the busy main thread, between the key press and getUserMedia.
+vi.mock('@/services/store', () => ({
+  getSettingOrDefault: async () => { throw new Error('startCapture must not read the settings store') },
+}))
 vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: vi.fn() }))
 
 import { startCapture } from '@/services/audio'
@@ -35,13 +37,12 @@ describe('dictation microphone constraints', () => {
       deviceId: undefined,
       audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: false },
     },
-  ])('requests the saved input settings: $name', async ({ micBoost, noiseSuppression, deviceId, audio }) => {
-    saved.micBoost = micBoost
+  ])('requests the input settings the caller passes: $name', async ({ micBoost, noiseSuppression, deviceId, audio }) => {
     // Reject right away: the constraints are all this test needs, and no AudioContext is involved.
     const getUserMedia = vi.fn().mockRejectedValue(new Error('constraints captured'))
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
 
-    await expect(startCapture(deviceId, vi.fn(), undefined, undefined, noiseSuppression))
+    await expect(startCapture(deviceId, vi.fn(), undefined, undefined, { micBoost, noiseSuppression }))
       .rejects.toThrow('constraints captured')
 
     expect(getUserMedia).toHaveBeenCalledWith({ audio })

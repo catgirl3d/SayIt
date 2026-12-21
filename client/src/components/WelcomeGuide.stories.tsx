@@ -40,6 +40,9 @@ const meta = {
       commands: {
         shortcuts_changed: () => undefined,
         append_debug_log: () => undefined,
+        // Switching the mode refreshes the recorder settings, which also re-plans the default
+        // microphone route.
+        list_capture_endpoints: () => [],
         unload_local_model: () => undefined,
         wait_for_backend_tls_ready: () => undefined,
         doubao_stream_close: () => undefined,

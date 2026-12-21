@@ -394,32 +394,46 @@ describe('recording microphone routing', () => {
   const physical = { name: 'USB Microphone', enumerator: 'USB', isVirtual: false, isDefault: false, isDefaultCommunications: true }
   const virtual = { name: cable, enumerator: 'ROOT', isVirtual: true, isDefault: true, isDefaultCommunications: false }
 
-  it('does not open a microphone while cleaning up a failed provider connection', async () => {
+  it('does not open a second microphone while cleaning up a failed provider connection', async () => {
+    harness.captureEndpoints.mockResolvedValue([virtual, physical])
+    harness.startCapture.mockResolvedValue({ label: virtual.name, deviceId: 'default', groupId: 'cable' })
+    // The web inputs show up only after the first stream, so the route verified afterwards wants
+    // the physical microphone instead of the virtual default that opened.
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        enumerateDevices: async () => harness.startCapture.mock.calls.length === 0 ? [] : [{
+          deviceId: 'usb-mic', groupId: 'usb', kind: 'audioinput', label: physical.name,
+        }],
+      },
+    })
+    const recorder = await createRecorder()
     const endpoints = deferred<CaptureEndpoint[]>()
     const cleanup = deferred<void>()
     harness.captureEndpoints.mockReturnValueOnce(endpoints.promise)
     harness.provider.connect.mockRejectedValueOnce(new Error('provider offline'))
     harness.stopCapture.mockReturnValueOnce(cleanup.promise)
 
-    const recorder = await createRecorder()
     const starting = recorder.startRecording()
     await vi.waitFor(() => expect(harness.stopCapture).toHaveBeenCalledTimes(1))
-    endpoints.resolve([])
-    // Drain the IPC continuation before releasing the pending stop.
+    expect(harness.startCapture).toHaveBeenCalledTimes(1)
+    endpoints.resolve([virtual, physical])
+    // Drain the IPC continuation and the route verification before releasing the pending stop.
     await new Promise<void>((done) => setTimeout(done, 0))
     cleanup.resolve(undefined)
     await starting
 
-    expect(harness.startCapture).not.toHaveBeenCalled()
+    expect(harness.startCapture, 'the verification must not replace a capture whose run has ended').toHaveBeenCalledTimes(1)
+    expect(harness.stopCapture).toHaveBeenCalledTimes(1)
     expect(harness.provider.start).not.toHaveBeenCalled()
   })
 
   it('queues PTT release while the input is being resolved', async () => {
-    const endpoints = deferred<CaptureEndpoint[]>()
-    harness.captureEndpoints.mockReturnValueOnce(endpoints.promise)
-
     const recorder = await createRecorder()
     await recorder.init()
+    // Set up after init: the recorder's own background refreshes of the default route also ask for
+    // the endpoint list, and the start under test must be the one that waits for it.
+    const endpoints = deferred<CaptureEndpoint[]>()
+    harness.captureEndpoints.mockClear().mockReturnValueOnce(endpoints.promise)
     harness.events.get('ptt-down')!({ payload: null })
     await vi.waitFor(() => expect(harness.captureEndpoints).toHaveBeenCalledTimes(1))
     harness.events.get('ptt-up')!({ payload: null })
@@ -484,8 +498,11 @@ describe('recording microphone routing', () => {
     const recorder = await createRecorder()
     try {
       await recorder.startRecording()
+      // The recorder's background refresh already named the physical microphone, so the first open
+      // is the replacement.
       expect(harness.startCapture).toHaveBeenCalledWith(
-        'usb-mic', expect.any(Function), undefined, expect.any(Function), true, expect.any(Function),
+        'usb-mic', expect.any(Function), undefined, expect.any(Function),
+        { micBoost: getDefault('micBoost'), noiseSuppression: true, onStep: expect.any(Function) },
       )
       const onFrame: (frame: Int16Array) => void = harness.startCapture.mock.calls[0][3]
       onFrame(new Int16Array(4800))

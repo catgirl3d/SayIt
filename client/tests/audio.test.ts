@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 import { constants, Script } from 'node:vm'
 import { getActualSampleRate, startCapture, stopCapture } from '../src/services/audio'
+import { DEFAULT_MIC_BOOST } from '../src/services/defaults'
 import { PCM_BYTES_PER_SECOND } from '../src/services/pcmFormat'
 
 // Only the native IPC boundary is replaced; capture and conversion run unchanged.
@@ -133,7 +134,13 @@ async function capture() {
   const buffers: ArrayBuffer[] = []
   const frames: Int16Array[] = []
   const volumes: number[] = []
-  await startCapture(undefined, (buffer) => buffers.push(buffer), (rms) => volumes.push(rms), (pcm) => frames.push(pcm))
+  await startCapture(
+    undefined,
+    (buffer) => buffers.push(buffer),
+    (rms) => volumes.push(rms),
+    (pcm) => frames.push(pcm),
+    { micBoost: DEFAULT_MIC_BOOST },
+  )
   return { buffers, frames, volumes, ctx: contexts[contexts.length - 1] }
 }
 
