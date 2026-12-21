@@ -381,7 +381,7 @@ describe('pipeline trace', () => {
       createRun({ id: 4, status: 'ok', closeReason: 'dropout' }),
     ]
 
-    expect(trace.countCloseReasons(runs)).toEqual({ silence: 1, pause: 0, cap: 2, gap: 0, dropout: 1 })
-    expect(trace.countCloseReasons([])).toEqual({ silence: 0, pause: 0, cap: 0, gap: 0, dropout: 0 })
+    expect(trace.countCloseReasons(runs)).toEqual({ silence: 1, pause: 0, cap: 2, gap: 0, dropout: 1, discontinuity: 0 })
+    expect(trace.countCloseReasons([])).toEqual({ silence: 0, pause: 0, cap: 0, gap: 0, dropout: 0, discontinuity: 0 })
   })
 })

@@ -1191,9 +1191,7 @@ export class SystemAudioSession {
         this.recoverLiveAfterDiscontinuity()
         return
       }
-      this.resetSegment()
-      this.publish({ ...NO_CAPTION, warning: t('systemAudio.discontinuity') })
-      addRuntimeEvent('warn', 'system-audio', 'Audio gap; unfinished speech discarded, listening continues')
+      this.closeSpeechAtDiscontinuity()
     }
 
     const now = Date.now()
@@ -1961,6 +1959,17 @@ export class SystemAudioSession {
       job.journalSequence === undefined ? undefined : { sequence: job.journalSequence, span: job.sourceSpan })) return
     if (!this.activeJob) setPipelineActivity({ phase: 'listening', stageStartedAt: null })
     this.pumpTranslation()
+  }
+
+  // A real captured audio gap ends the utterance. The speech heard before it is submitted like any
+  // other closed piece, the settled caption and its hold stay untouched, and the marked frame opens
+  // the next segment. Clearing the receive timer keeps it from sealing that next segment.
+  private closeSpeechAtDiscontinuity() {
+    if (this.gapTimer) clearTimeout(this.gapTimer)
+    this.gapTimer = null
+    const sealed = this.segmenter.closeDiscontinuity()
+    if (sealed) this.enqueueSegment(sealed)
+    this.lastFrameAt = 0
   }
 
   private resetSegment() {

@@ -1573,12 +1573,16 @@ describe('system audio subtitle session', () => {
     })
 
     it('still shows a warning while listening', async () => {
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'local_transcribe'
+        ? Promise.reject(new Error('ASR unavailable')) : original(name, args))
       await session.start({ deviceId: '', targetLanguage: 'ru' })
-      frames(1, 0, 0, undefined, true)
+      frames(20, 0.9)
+      frames(15, 0)
       await settle()
 
       expect(session.getSnapshot().state).toBe('listening')
-      expect(lastStatus()).toContain('listening continues')
+      expect(lastStatus()).toContain('Fragment skipped')
     })
   })
 
@@ -3166,7 +3170,52 @@ describe('system audio subtitle session', () => {
     expect(native.captured).toHaveLength(1)
   })
 
-  it('continues after a valid gap without joining old speech, losing the marked frame, or firing the old inactivity timer', async () => {
+  it('keeps a settled caption and its notice when a marked frame reports an audio gap', async () => {
+    await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+    frames(20, 0.9, 11)
+    frames(15, 0, 0)
+    await settle()
+    expect(session.getSnapshot().caption).toBe('Translated speech')
+    const settled = session.getSnapshot()
+    overlayCalls = []
+
+    frames(1, 0.9, 88, undefined, true)
+    await settle()
+
+    expect(session.getSnapshot()).toMatchObject({
+      state: 'listening',
+      caption: settled.caption,
+      captionNotice: settled.captionNotice,
+      source: settled.source,
+      warning: '',
+    })
+    const updates = overlayCalls.filter((call) => call.method === 'update')
+    expect(updates).toHaveLength(0)
+    expect(updates.some((call) => call.payload.subtitleStatus.includes(t('systemAudio.discontinuity')))).toBe(false)
+  })
+
+  it('submits the open speech at a marked gap as its own piece and starts the next piece at the marked frame', async () => {
+    const trace = enablePipelineDebug()
+    await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+    frames(20, 0.9, 11)
+    await vi.advanceTimersByTimeAsync(300)
+    frames(1, 0.9, 88, undefined, true)
+    frames(20, 0.9, 77)
+    frames(15, 0, 0)
+    await settle()
+
+    expect(native.captured).toHaveLength(2)
+    const beforeGap = new Int16Array(native.captured[0].buffer).subarray(LEAD_BYTES / 2)
+    expect(beforeGap).toHaveLength(20 * 512)
+    expect(beforeGap.every((sample) => sample === 11)).toBe(true)
+    const afterGap = new Int16Array(native.captured[1].buffer).subarray(LEAD_BYTES / 2)
+    expect(afterGap).toHaveLength(36 * 512)
+    expect(afterGap.slice(0, 512)).toEqual(new Int16Array(512).fill(88))
+    expect([...afterGap].includes(11)).toBe(false)
+    expect(trace.getPipelineSnapshot().runs.map((run) => run.closeReason)).toEqual(['discontinuity', 'silence'])
+  })
+
+  it('continues after a valid gap without joining old speech or firing the old inactivity timer', async () => {
     await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
     frames(20, 0.9, 11)
     await vi.advanceTimersByTimeAsync(400)
@@ -3176,15 +3225,19 @@ describe('system audio subtitle session', () => {
 
     expect(session.getSnapshot().state).toBe('listening')
     expect(session.getSnapshot().error).toBe('')
-    expect(session.getSnapshot().warning).toContain('listening continues')
+    expect(session.getSnapshot().warning).toBe('')
     expect(overlayCalls.some((call) => call.method === 'update'
-      && call.payload.subtitleStatus.includes('listening continues'))).toBe(true)
+      && call.payload.subtitleStatus.includes('listening continues'))).toBe(false)
+    expect(native.captured).toHaveLength(1)
+    const beforeGap = new Int16Array(native.captured[0].buffer).subarray(LEAD_BYTES / 2)
+    expect(beforeGap).toHaveLength(20 * 512)
+    expect(beforeGap.every((sample) => sample === 11)).toBe(true)
     await vi.advanceTimersByTimeAsync(120)
-    expect(native.captured).toHaveLength(0)
+    expect(native.captured).toHaveLength(1)
     frames(15, 0, 0)
     await settle()
 
-    const samples = new Int16Array(native.captured[0].buffer).subarray(LEAD_BYTES / 2)
+    const samples = new Int16Array(native.captured[1].buffer).subarray(LEAD_BYTES / 2)
     expect(samples).toHaveLength(36 * 512)
     expect(samples.slice(0, 512)).toEqual(new Int16Array(512).fill(88))
     expect([...samples].filter((sample) => sample === 77)).toHaveLength(20 * 512)
@@ -3194,7 +3247,7 @@ describe('system audio subtitle session', () => {
     expect(leased).toBe(true)
   })
 
-  it('preserves active and queued sealed jobs in order while discarding only the unfinished phrase at a gap', async () => {
+  it('preserves active and queued sealed jobs in order while sending the unfinished phrase at a gap', async () => {
     const jobs: ReturnType<typeof deferred<{ text: string; elapsed_ms: number }>>[] = []
     const original = native.invoke.getMockImplementation()!
     native.invoke.mockImplementation((name, args) => {
@@ -3219,7 +3272,7 @@ describe('system audio subtitle session', () => {
     expect(session.getSnapshot().state).toBe('listening')
     expect(jobs).toHaveLength(1)
 
-    for (const [index, text] of ['A', 'B', 'D'].entries()) {
+    for (const [index, text] of ['A', 'B', 'C', 'D'].entries()) {
       expect(jobs).toHaveLength(index + 1)
       jobs[index].resolve({ text, elapsed_ms: 5 })
       await settle()
@@ -3227,10 +3280,9 @@ describe('system audio subtitle session', () => {
     }
     const submitted = native.invoke.mock.calls.filter(([name]) => name === 'local_transcribe')
       .map(([, args]) => new Int16Array(Uint8Array.from(atob(args.audioB64), (char) => char.charCodeAt(0)).buffer, LEAD_BYTES))
-    expect(submitted).toHaveLength(3)
-    expect(submitted.map((samples) => samples[0])).toEqual([11, 22, 88])
-    expect(submitted.every((samples) => ![...samples].includes(33))).toBe(true)
-    expect([...submitted[2]].filter((sample) => sample === 44)).toHaveLength(20 * 512)
+    expect(submitted).toHaveLength(4)
+    expect(submitted.map((samples) => samples[0])).toEqual([11, 22, 33, 88])
+    expect([...submitted[3]].filter((sample) => sample === 44)).toHaveLength(20 * 512)
   })
 
   it('does not carry forced-split speech eligibility across a gap into subthreshold noise', async () => {
@@ -3245,7 +3297,10 @@ describe('system audio subtitle session', () => {
     await vi.advanceTimersByTimeAsync(600)
 
     expect(session.getSnapshot().state).toBe('listening')
-    expect(native.captured).toHaveLength(1)
+    expect(native.captured).toHaveLength(2)
+    const continuation = new Int16Array(native.captured[1].buffer).subarray(LEAD_BYTES / 2)
+    expect(continuation.slice(0, 3 * 512).every((sample) => sample === 33)).toBe(true)
+    expect(continuation.includes(66)).toBe(false)
     await session.pause()
     expect(session.getSnapshot().warning).toBe('')
   })
@@ -3280,21 +3335,28 @@ describe('system audio subtitle session', () => {
     expect(session.getSnapshot().captionNotice).toContain('not translated')
   })
 
-  it('keeps the gap notice through an empty ASR final until a translated caption succeeds', async () => {
+  it('a gap shows no notice and keeps the settled caption', async () => {
     const original = native.invoke.getMockImplementation()!
-    let speech = false
+    let speech = true
     native.invoke.mockImplementation((name, args) => name === 'local_transcribe' && !speech
       ? Promise.resolve({ text: '', elapsed_ms: 5 }) : original(name, args))
     await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+    frames(20, 0.9, 11)
+    frames(15, 0, 0)
+    await settle()
+    expect(session.getSnapshot().caption).toBe('Translated speech')
+    expect(polishRequests()).toHaveLength(1)
+
+    speech = false
     frames(1, 0.9, 88, undefined, true)
     frames(20, 0.9, 77)
     frames(15, 0, 0)
     await settle()
 
     expect(session.getSnapshot().state).toBe('listening')
-    expect(session.getSnapshot().caption).toBe('')
-    expect(session.getSnapshot().warning).toContain('listening continues')
-    expect(native.invoke.mock.calls.some(([name]) => name === 'cloud_polish')).toBe(false)
+    expect(session.getSnapshot().caption).toBe('Translated speech')
+    expect(session.getSnapshot().warning).toBe('')
+    expect(polishRequests()).toHaveLength(1)
     speech = true
     frames(20, 0.9, 99)
     frames(15, 0, 0)
@@ -5292,6 +5354,19 @@ describe('system audio subtitle session', () => {
       expect(oldId).toBe('live-1')
       expect(session.getSnapshot().liveOriginal).toBe('Current original')
       expect(harness.provider.openLive).toHaveBeenCalledTimes(2)
+    })
+
+    it('treats an unmarked short source gap as timing jitter without reopening the live stream', async () => {
+      const harness = createLiveProviderHarness()
+      await useLiveSession(harness)
+      frames(1, 0.9, 1)
+      sourceCaptureEndUnixUs += 25_000
+      frames(1, 0.9, 1)
+      await settle()
+
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot().state).toBe('listening')
+      expect(harness.sessions[0]?.finalize).not.toHaveBeenCalled()
     })
 
     it('fences a discontinuous capture before opening a clean successor stream', async () => {

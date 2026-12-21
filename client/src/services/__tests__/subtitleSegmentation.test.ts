@@ -348,3 +348,58 @@ describe('leading context', () => {
     expect(withoutLeadingContext(composed, offsetMs)).toEqual(piece)
   })
 })
+
+describe('audio gap close', () => {
+  it('seals eligible speech with the discontinuity reason and drops the chain afterwards', () => {
+    const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 })
+    pushFrames(segmenter, 20, 0.9, 11)
+    const sealed = segmenter.closeDiscontinuity()
+
+    expect(sealed).toMatchObject({ closeReason: 'discontinuity', continuesPrevious: false, contextAudio: null })
+    expect(spoken(sealed!.audio)).toHaveLength(20 * 512)
+    expect(spoken(sealed!.audio).every((sample) => sample === 11)).toBe(true)
+
+    pushFrames(segmenter, 10, 0.9, 22)
+    expect(segmenter.closeGap()).toMatchObject({ closeReason: 'dropout', continuesPrevious: false, contextAudio: null })
+  })
+
+  it('returns null for speech below the eligibility threshold and keeps the chain broken', () => {
+    const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 })
+    pushFrames(segmenter, 3, 0.9, 11)
+    expect(segmenter.closeDiscontinuity()).toBeNull()
+
+    pushFrames(segmenter, 8, 0.9, 22)
+    const next = segmenter.closeGap()
+
+    expect(next).toMatchObject({ closeReason: 'dropout', continuesPrevious: false, contextAudio: null })
+    expect(spoken(next!.audio)).toHaveLength(8 * 512)
+    expect([...spoken(next!.audio)].includes(11)).toBe(false)
+  })
+
+  it('closes an open continuation with its continuation metadata and breaks the chain', () => {
+    const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 })
+    pushFrames(segmenter, 188, 0.9, 11)
+    pushFrames(segmenter, 3, 0.9, 22)
+    const sealed = segmenter.closeDiscontinuity()
+
+    expect(sealed).toMatchObject({ closeReason: 'discontinuity', continuesPrevious: true })
+    expect(sealed!.contextAudio).not.toBeNull()
+
+    pushFrames(segmenter, 8, 0.9, 33)
+    const next = segmenter.closeGap()
+    expect(next).toMatchObject({ closeReason: 'dropout', continuesPrevious: false, contextAudio: null })
+    expect(spoken(next!.audio)).toHaveLength(8 * 512)
+  })
+
+  it('clears the pre-roll so pre-gap silence does not lead the next piece', () => {
+    const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 })
+    pushFrames(segmenter, 8, 0, 0)
+    expect(segmenter.closeDiscontinuity()).toBeNull()
+
+    pushFrames(segmenter, 10, 0.9, 22)
+    const next = segmenter.closeGap()
+
+    expect(next).toMatchObject({ closeReason: 'dropout', continuesPrevious: false })
+    expect(spoken(next!.audio)).toHaveLength(10 * 512)
+  })
+})

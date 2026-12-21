@@ -203,6 +203,17 @@ export class SubtitleSegmenter {
     return sealed
   }
 
+  /**
+   * Closes the open speech because the native side reported a real audio gap. The piece is submitted like
+   * any other when it passes the eligibility rule; the gap ends the utterance, so the next piece neither
+   * continues it nor carries its leading context, and stale pre-roll silence is dropped.
+   */
+  closeDiscontinuity(): SealedSubtitleSegment | null {
+    const sealed = this.finishSegment('discontinuity')
+    this.preRoll = []
+    return sealed
+  }
+
   reset(): void {
     this.frames = []
     this.preRoll = []

@@ -18,6 +18,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Canary 1B v2 is now recommended for Ukrainian.
 
 ### Fixed
+#### Computer subtitles
+- Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.
+
 #### Self-hosted Server
 - A server with an empty AI provider setting now reports AI as unavailable instead of enabling it from API keys found in the server environment. An explicitly disabled AI setting stays disabled.
 
