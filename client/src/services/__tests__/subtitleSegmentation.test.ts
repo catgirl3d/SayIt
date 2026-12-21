@@ -349,6 +349,31 @@ describe('leading context', () => {
   })
 })
 
+describe('open speech and short speech accounting', () => {
+  it('does not treat silence carried after a pause split as open or short speech', () => {
+    const short: number[] = []
+    const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 }, (ms) => short.push(ms))
+    pushFrames(segmenter, 150, 0.9, 11)
+    const sealed = pushFrames(segmenter, 5, 0, 0)
+    expect(sealed).toMatchObject({ closeReason: 'pause' })
+    expect(segmenter.speechOpenMs()).toBe(0)
+
+    pushFrames(segmenter, 12, 0, 0)
+    expect(segmenter.speechOpenMs()).toBe(0)
+    expect(short).toEqual([])
+  })
+
+  it('still reports short speech that contains a voiced frame', () => {
+    const short: number[] = []
+    const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 }, (ms) => short.push(ms))
+    pushFrames(segmenter, 3, 0.9, 11)
+    expect(segmenter.speechOpenMs()).toBe(96)
+
+    pushFrames(segmenter, 15, 0, 0)
+    expect(short).toEqual([18 * 32])
+  })
+})
+
 describe('audio gap close', () => {
   it('seals eligible speech with the discontinuity reason and drops the chain afterwards', () => {
     const segmenter = new SubtitleSegmenter({ softFrames: 150, hardFrames: 188 })

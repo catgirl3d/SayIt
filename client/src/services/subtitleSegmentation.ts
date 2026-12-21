@@ -163,10 +163,20 @@ export class SubtitleSegmenter {
   // The kept frames of the last submitted piece, as PCM; the context of a continuation piece.
   private submittedTail = new Uint8Array(0)
 
-  constructor(private readonly plan: SegmentPlan) {}
+  // onShortSpeech receives the captured duration of each closed segment dropped as below the eligibility rule,
+  // only when the segment contains voiced speech; a silence-only carry after a pause split is not lost speech.
+  constructor(
+    private readonly plan: SegmentPlan,
+    private readonly onShortSpeech?: (speechMs: number) => void,
+  ) {}
 
   isSpeechOpen(): boolean {
     return this.frames.length > 0 || this.continuation
+  }
+
+  /** Captured duration of the speech open right now; 0 when nothing is open or no frame in it is voiced. */
+  speechOpenMs(): number {
+    return this.voicedFrames > 0 ? this.frames.length * FRAME_MS : 0
   }
 
   push(frame: SubtitleFrame): SubtitleSegmenterPushResult {
@@ -251,6 +261,9 @@ export class SubtitleSegmenter {
     this.continuation = (reason === 'pause' || reason === 'cap') && eligible
     if (!eligible || !frames.length) {
       this.submittedTail = new Uint8Array(0)
+      if (!eligible && frames.some(isVoiced)) {
+        this.onShortSpeech?.(frames.length * FRAME_MS)
+      }
       return null
     }
 

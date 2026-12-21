@@ -320,6 +320,7 @@ beforeEach(async () => {
   overlayCalls = []
   overlay = createOverlayPort()
   leased = false
+  vi.mocked(addRuntimeEvent).mockClear()
   native.invoke.mockReset().mockImplementation(async (name: string, args: Record<string, unknown>) => {
     if (name === 'store_get') return native.settings.get(args.key as string) ?? null
     if (name === 'store_set') { native.settings.set(args.key as string, args.value); return }
@@ -3191,7 +3192,55 @@ describe('system audio subtitle session', () => {
     })
     const updates = overlayCalls.filter((call) => call.method === 'update')
     expect(updates).toHaveLength(0)
-    expect(updates.some((call) => call.payload.subtitleStatus.includes(t('systemAudio.discontinuity')))).toBe(false)
+  })
+
+  it('keeps the dual original and a settled caption across a real gap', async () => {
+    native.settings.set('systemAudio.dualSubtitles', true)
+    await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+    frames(20, 0.9, 11)
+    frames(15, 0, 0)
+    await settle()
+    expect(session.getSnapshot()).toMatchObject({ caption: 'Translated speech', source: 'Original speech' })
+    const settled = session.getSnapshot()
+    overlayCalls = []
+
+    frames(1, 0, 0, undefined, true)
+    await settle()
+
+    expect(session.getSnapshot()).toMatchObject({
+      caption: settled.caption,
+      captionNotice: settled.captionNotice,
+      source: settled.source,
+      warning: '',
+    })
+    expect(overlayCalls.filter((call) => call.method === 'update')).toHaveLength(0)
+  })
+
+  it('keeps an untranslated notice across a real gap', async () => {
+    const original = native.invoke.getMockImplementation()!
+    native.invoke.mockImplementation((name, args) => name === 'cloud_polish'
+      ? Promise.resolve({ text: 'Original speech', elapsed_ms: 5 }) : original(name, args))
+    await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+    frames(20, 0.9, 11)
+    frames(15, 0, 0)
+    await settle()
+    const settled = session.getSnapshot()
+    expect(settled.captionNotice).toBe(t('systemAudio.untranslated'))
+    overlayCalls = []
+
+    frames(1, 0, 0, undefined, true)
+    await settle()
+
+    expect(session.getSnapshot()).toMatchObject({
+      caption: settled.caption,
+      captionNotice: settled.captionNotice,
+      source: settled.source,
+      warning: '',
+    })
+    expect(overlayCalls.filter((call) => call.method === 'update')).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(session.getSnapshot().caption).toBe('')
   })
 
   it('submits the open speech at a marked gap as its own piece and starts the next piece at the marked frame', async () => {
@@ -3363,6 +3412,514 @@ describe('system audio subtitle session', () => {
     await settle()
     expect(session.getSnapshot().caption).toBe('Translated speech')
     expect(session.getSnapshot().warning).toBe('')
+  })
+
+  describe('subtitle drop diagnostics', () => {
+    const eventCalls = (message: string) =>
+      vi.mocked(addRuntimeEvent).mock.calls.filter((call) => call[2] === message)
+
+    it('logs the open speech sent at a real audio gap once', async () => {
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      frames(20, 0.9, 11)
+      frames(1, 0.9, 88, undefined, true)
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle audio gap',
+        { speechMs: 640, sent: true },
+      )
+      expect(eventCalls('Subtitle audio gap')).toHaveLength(1)
+    })
+
+    it('logs translation backlog drop totals once per drop', async () => {
+      const pendings: Array<ReturnType<typeof deferred<{ text: string; elapsed_ms: number }>>> = []
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => {
+        if (name === 'cloud_polish') {
+          const pending = deferred<{ text: string; elapsed_ms: number }>()
+          pendings.push(pending)
+          return pending.promise
+        }
+        return original(name, args)
+      })
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      await settle()
+      frames(188, 0.9, 11)
+      await settle()
+      frames(188, 0.9, 11)
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle speech dropped',
+        { reason: 'translation_behind', pieces: 1, speechMs: 6_016 },
+      )
+      expect(eventCalls('Subtitle speech dropped')).toHaveLength(1)
+      expect(pendings).toHaveLength(1)
+    })
+
+    it('logs an abandoned fragment as timed out', async () => {
+      const pending = deferred<{ text: string; elapsed_ms: number }>()
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'local_transcribe' ? pending.promise : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      await vi.advanceTimersByTimeAsync(30_000)
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle fragment skipped',
+        { reason: 'timeout', speechMs: 1_120 },
+      )
+    })
+
+    it('logs a failed fragment with its provider code', async () => {
+      const failure = 'sayit_error:provider_bad_key:Provider rejected the key'
+      let callbacks: TranscriptionCallbacks | undefined
+      session = new SystemAudioSession({
+        getProvider: () => createTestProvider((value) => { callbacks = value }),
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      callbacks?.onError?.(failure)
+      await settle()
+
+      const calls = eventCalls('Subtitle fragment skipped')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.[0]).toBe('warn')
+      expect(calls[0]?.[1]).toBe('system-audio')
+      expect(calls[0]?.[3]).toEqual({
+        reason: 'recognition_error',
+        speechMs: 1_120,
+        code: describeProviderError(failure).code,
+      })
+    })
+
+    it('separates a recognizer that returned nothing from a cut-marker-only result', async () => {
+      const original = native.invoke.getMockImplementation()!
+      let text = ''
+      native.invoke.mockImplementation((name, args) => name === 'local_transcribe'
+        ? Promise.resolve({ text, elapsed_ms: 5 }) : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      await settle()
+      text = '...'
+      frames(188, 0.9, 11)
+      await settle()
+
+      const calls = eventCalls('Subtitle fragment empty')
+      expect(calls).toHaveLength(2)
+      expect(calls[0]?.[0]).toBe('info')
+      expect(calls[0]?.[3]).toEqual({ reason: 'no_text', speechMs: 1_120 })
+      expect(calls[1]?.[0]).toBe('info')
+      expect(calls[1]?.[3]).toEqual({ reason: 'cut_marker_only', speechMs: 6_016 })
+    })
+
+    it('logs an untranslated caption when the AI failed', async () => {
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'cloud_polish'
+        ? Promise.reject(new Error('AI unavailable')) : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'info',
+        'system-audio',
+        'Subtitle shown untranslated',
+        { reason: 'failed', asrChars: 'Original speech'.length },
+      )
+    })
+
+    it('logs an untranslated caption when the translation repeats the original', async () => {
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'cloud_polish'
+        ? Promise.resolve({ text: 'Original speech', elapsed_ms: 5 }) : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'info',
+        'system-audio',
+        'Subtitle shown untranslated',
+        { reason: 'identical', asrChars: 'Original speech'.length },
+      )
+    })
+
+    it('logs an untranslated caption when an applied translation is empty', async () => {
+      let callbacks: TranscriptionCallbacks | undefined
+      const provider: TranscriptionProvider = { ...createTestProvider((value) => { callbacks = value }), mode: 'server' }
+      session = new SystemAudioSession({
+        getProvider: () => provider,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      await session.start({ deviceId: '', targetLanguage: 'ru' })
+      frames(20, 0.9)
+      frames(15, 0)
+      callbacks?.onFinal?.({
+        asrText: 'Original speech',
+        llmText: '',
+        asrMs: 5,
+        llmMs: 5,
+        durationSec: 0.64,
+        aiStatus: 'applied',
+      })
+      callbacks?.onDone?.()
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'info',
+        'system-audio',
+        'Subtitle shown untranslated',
+        { reason: 'empty_translation', asrChars: 'Original speech'.length },
+      )
+    })
+
+    it('names a missing AI status instead of writing an empty reason', async () => {
+      let callbacks: TranscriptionCallbacks | undefined
+      const provider: TranscriptionProvider = { ...createTestProvider((value) => { callbacks = value }), mode: 'server' }
+      session = new SystemAudioSession({
+        getProvider: () => provider,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      await session.start({ deviceId: '', targetLanguage: 'ru' })
+      frames(20, 0.9)
+      frames(15, 0)
+      callbacks?.onFinal?.({ asrText: 'Original speech', llmText: '', asrMs: 5, llmMs: 5, durationSec: 0.64 })
+      callbacks?.onDone?.()
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'info',
+        'system-audio',
+        'Subtitle shown untranslated',
+        { reason: 'unavailable', asrChars: 'Original speech'.length },
+      )
+    })
+
+    it('counts below-threshold noise in the summary without a line per piece', async () => {
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      for (let index = 0; index < 50; index++) {
+        frames(1, 0.9, 11)
+        frames(15, 0, 0)
+      }
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).not.toHaveBeenCalled()
+      await session.stop()
+
+      const summaries = eventCalls('Subtitle listening summary')
+      expect(summaries).toHaveLength(1)
+      expect(summaries[0]?.[3]).toEqual({
+        listenedSec: 0,
+        sent: 0,
+        shortSpeech: 50,
+        shortSpeechMs: 25_600,
+        stallCuts: 0,
+        cancelled: 0,
+      })
+    })
+
+    it('counts the gap piece as submitted even while it waits behind an active job', async () => {
+      const pending = deferred<{ text: string; elapsed_ms: number }>()
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'local_transcribe' ? pending.promise : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      frames(20, 0.9, 11)
+      frames(1, 0.9, 88, undefined, true)
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle audio gap',
+        { speechMs: 640, sent: true },
+      )
+      await session.pause()
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ sent: 2, cancelled: 2 })
+    })
+
+    it('logs a shown untranslated caption only when one is actually published', async () => {
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'cloud_polish'
+        ? Promise.reject(new Error('AI unavailable')) : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      for (let attempt = 0; attempt < 3; attempt++) {
+        speak()
+        await settle()
+      }
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(eventCalls('Subtitle shown untranslated')).toHaveLength(2)
+    })
+
+    it('writes one summary when the run fails before the first frame', async () => {
+      let callbacks: TranscriptionCallbacks | undefined
+      session = new SystemAudioSession({
+        getProvider: () => createTestProvider((value) => { callbacks = value }),
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      let release!: () => void
+      const captureStart = new Promise<void>((resolve) => { release = resolve })
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'start_system_audio_capture'
+        ? captureStart.then(() => undefined) : original(name, args))
+      const starting = session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      await settle()
+      callbacks?.onError?.('sayit_error:provider_bad_key:Provider rejected the key')
+      await settle()
+      expect(session.getSnapshot().state).toBe('error')
+      release()
+      await starting
+      await session.stop()
+
+      expect(eventCalls('Subtitle listening summary')).toHaveLength(1)
+    })
+
+    it('writes no listening summary when the provider is not ready before capture starts', async () => {
+      session = new SystemAudioSession({
+        getProvider: () => ({ ...createTestProvider(() => {}), isReady: () => false }),
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      await settle()
+
+      expect(session.getSnapshot().state).toBe('error')
+      expect(eventCalls('Subtitle listening summary')).toHaveLength(0)
+    })
+
+    it('reports no open speech when a gap closes silence carried after a pause split', async () => {
+      native.settings.set('systemAudio.maxSegmentSec', 3)
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      frames(63, 0.9, 11)
+      frames(5, 0, 0)
+      frames(3, 0, 0)
+      frames(1, 0, 0, undefined, true)
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle audio gap',
+        { speechMs: 0, sent: false },
+      )
+      expect(eventCalls('Subtitle audio gap')).toHaveLength(1)
+    })
+
+    it('does not count silence carried after a pause split as short speech', async () => {
+      native.settings.set('systemAudio.maxSegmentSec', 3)
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      frames(63, 0.9, 11)
+      frames(5, 0, 0)
+      frames(12, 0, 0)
+      await settle()
+      await session.stop()
+
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ sent: 1, shortSpeech: 0, shortSpeechMs: 0 })
+    })
+
+    it('does not count the skipped fragment as cancelled when recognition errors end the run', async () => {
+      const failure = 'sayit_error:provider_bad_key:Provider rejected the key'
+      let callbacks: TranscriptionCallbacks | undefined
+      session = new SystemAudioSession({
+        getProvider: () => createTestProvider((value) => { callbacks = value }),
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      for (let attempt = 0; attempt < 3; attempt++) {
+        speak()
+        await settle()
+        callbacks?.onError?.(failure)
+        await settle()
+      }
+
+      expect(session.getSnapshot().state).toBe('error')
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ sent: 3, cancelled: 0 })
+    })
+
+    it('does not claim sending when nothing was open at the gap', async () => {
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      frames(1, 0, 0, undefined, true)
+      await settle()
+
+      expect(vi.mocked(addRuntimeEvent)).toHaveBeenCalledWith(
+        'warn',
+        'system-audio',
+        'Subtitle audio gap',
+        { speechMs: 0, sent: false },
+      )
+    })
+
+    it('counts queued translations when the run ends', async () => {
+      const pending = deferred<{ text: string; elapsed_ms: number }>()
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'cloud_polish' ? pending.promise : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      await settle()
+      frames(20, 0.9, 11)
+      frames(15, 0, 0)
+      await settle()
+      frames(20, 0.9, 11)
+      frames(15, 0, 0)
+      await settle()
+      await session.stop()
+
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ sent: 3, cancelled: 3 })
+    })
+
+    it('counts speech that arrives before the capture start resolves', async () => {
+      let release!: () => void
+      const captureStart = new Promise<void>((resolve) => { release = resolve })
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'start_system_audio_capture'
+        ? captureStart.then(() => undefined) : original(name, args))
+      const starting = session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      await settle()
+      expect(native.listeners.has('system-audio-frame')).toBe(true)
+      frames(1, 0.9, 11)
+      frames(15, 0, 0)
+      release()
+      await starting
+      await settle()
+      await session.stop()
+
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ sent: 0, shortSpeech: 1, shortSpeechMs: 512 })
+    })
+
+    it('counts a real receive timeout and the time spent listening', async () => {
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      frames(20, 0.9, 11)
+      await vi.advanceTimersByTimeAsync(600)
+      await settle()
+      await session.stop()
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ stallCuts: 1, sent: 1 })
+
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await session.stop()
+      const idle = eventCalls('Subtitle listening summary')[1]
+      expect(idle?.[3]).toMatchObject({ listenedSec: 2, sent: 0, cancelled: 0 })
+    })
+
+    it('totals every piece dropped by one backlog decision', async () => {
+      const pending = deferred<{ text: string; elapsed_ms: number }>()
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'local_transcribe' ? pending.promise : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      for (let piece = 0; piece < 8; piece++) {
+        frames(20, 0.9, 11)
+        frames(15, 0, 0)
+      }
+      frames(188, 0.9, 11)
+      await settle()
+
+      const calls = eventCalls('Subtitle speech dropped')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.[3]).toEqual({ reason: 'recognition_behind', pieces: 4, speechMs: 4_480 })
+    })
+
+    it('does not count a stall that closed no buffered speech', async () => {
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      frames(188, 0.9, 11)
+      await settle()
+      await vi.advanceTimersByTimeAsync(600)
+      await settle()
+      await session.stop()
+
+      const summary = eventCalls('Subtitle listening summary')[0]
+      expect(summary?.[3]).toMatchObject({ sent: 1, shortSpeech: 0, stallCuts: 0 })
+    })
+
+    it('writes the summary when a failure ends the run and counts unfinished pieces', async () => {
+      const pending = deferred<{ text: string; elapsed_ms: number }>()
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation((name, args) => name === 'local_transcribe' ? pending.promise : original(name, args))
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      speak()
+      frames(20, 0.9, 11)
+      frames(15, 0, 0)
+      const id = native.invoke.mock.calls.find(([name]) => name === 'start_system_audio_capture')?.[1].sessionId
+      native.listeners.get('system-audio-frame')?.({ payload: { sessionId: id, audioB64: '!', speechProbability: 0.9 } })
+      await settle()
+
+      expect(eventCalls('Subtitle listening summary')).toHaveLength(1)
+      expect(eventCalls('Subtitle listening summary')[0]?.[3]).toMatchObject({ sent: 2, cancelled: 2 })
+      await session.stop()
+      expect(eventCalls('Subtitle listening summary')).toHaveLength(1)
+    })
+
+    it('writes one summary per listening run across pause and resume', async () => {
+      await session.start({ deviceId: 'headphones', targetLanguage: 'ru' })
+      await session.pause()
+      await session.resume()
+      await session.stop()
+
+      expect(eventCalls('Subtitle listening summary')).toHaveLength(2)
+    })
+
+    it('never writes recognized or translated text into the drop diagnostics', async () => {
+      let callbacks: TranscriptionCallbacks | undefined
+      const provider: TranscriptionProvider = { ...createTestProvider((value) => { callbacks = value }), mode: 'server' }
+      session = new SystemAudioSession({
+        getProvider: () => provider,
+        acquire: async () => { leased = true },
+        release: async () => { leased = false },
+        overlay,
+      })
+      await session.start({ deviceId: '', targetLanguage: 'ru' })
+      frames(20, 0.9)
+      frames(15, 0)
+      callbacks?.onFinal?.({
+        asrText: 'Zebra quasar',
+        llmText: 'Vermilion falcon',
+        asrMs: 5,
+        llmMs: 5,
+        durationSec: 0.64,
+        aiStatus: 'skipped',
+      })
+      callbacks?.onDone?.()
+      await settle()
+      await session.stop()
+
+      const calls = vi.mocked(addRuntimeEvent).mock.calls
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls.map((call) => call[2])).toEqual(expect.arrayContaining([
+        'Subtitle shown untranslated',
+        'Subtitle listening summary',
+      ]))
+      for (const call of calls) {
+        expect(JSON.stringify([call[1], call[2], call[3]])).not.toMatch(/Zebra|Vermilion/)
+      }
+    })
   })
 
   describe('two-lane translation pipeline', () => {

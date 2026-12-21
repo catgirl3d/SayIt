@@ -66,6 +66,27 @@ describe('runtime event allowlist', () => {
 
     expect(getRuntimeEvents()).toHaveLength(1)
   })
+
+  it('keeps and mirrors only the named subtitle drop diagnostics written by system-audio', () => {
+    addRuntimeEvent('info', 'system-audio', 'Subtitle shown untranslated', { reason: 'identical', asrChars: 15 })
+    addRuntimeEvent('info', 'system-audio', 'Subtitle fragment empty', { reason: 'no_text', speechMs: 640 })
+    addRuntimeEvent('info', 'system-audio', 'Subtitle listening summary', { shortSpeech: 3 })
+    addRuntimeEvent('info', 'system-audio', 'Live ASR reconnected', { sessionId: 9 })
+
+    expect(getRuntimeEvents()).toHaveLength(3)
+    expect(getRuntimeEvents().map((event) => event.message)).toEqual([
+      'Subtitle listening summary',
+      'Subtitle fragment empty',
+      'Subtitle shown untranslated',
+    ])
+    expect(appendDebugLog).toHaveBeenCalledTimes(3)
+    expect(appendDebugLog).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'runtime',
+      source: 'system-audio',
+      message: 'Subtitle listening summary',
+      detail: { shortSpeech: 3 },
+    }))
+  })
 })
 
 describe('session audio blob', () => {
