@@ -14,6 +14,7 @@ import {
   setPromptPresetsCache,
 } from '@/services/recorder'
 import * as bridge from '@/services/bridge'
+import { sameAccelerator } from '@/lib/shortcutKeys'
 import { useActivePreset } from '@/hooks/useActivePreset'
 import { refreshActivePreset, setActivePresetKnown } from '@/stores/activePreset'
 import {
@@ -88,14 +89,17 @@ export default function AIInstructionsPage() {
     }
   }
 
-  // 预设切换快捷键不能和录音热键（免提 / 按住说话）相同，否则一次按键触发两个功能。
-  // 预设之间的重复不在这里拦：handleSetPresetShortcut 会自动把旧的清掉（后设的赢）。
+  // A preset shortcut must not match the push-to-talk, hands-free or Ask AI shortcut, otherwise
+  // one keypress triggers two features. Duplicate preset assignments are intentionally left alone:
+  // handleSetPresetShortcut clears the previous preset so the latest assignment wins.
   const validatePresetShortcut = async (value: string): Promise<string | null> => {
     if (!value) return null
     const ptt = await getSetting<string>('shortcutPTT')
     const handsFree = await getSetting<string>('shortcutHandsFree')
+    const ask = await getSetting<string>('shortcutAsk')
     if (value === ptt) return t('aiInstructions.conflictPtt')
     if (value === handsFree) return t('aiInstructions.conflictHandsFree')
+    if (sameAccelerator(value, ask)) return t('aiInstructions.conflictAsk')
     return null
   }
 

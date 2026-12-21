@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
@@ -96,5 +96,29 @@ describe('AIProofreadToggle minimum duration', () => {
 
     expect(mocks.setSetting).toHaveBeenCalledWith('aiMinDurationSec', 3)
     expect(input.value).toBe('3')
+  })
+})
+
+describe('AIProofreadToggle shortcut conflicts', () => {
+  beforeEach(() => {
+    mocks.getSetting.mockReset().mockImplementation(async (key: string, fallback?: unknown) => {
+      if (key === 'shortcutToggleAi') return ''
+      if (key === 'aiMinDurationSec') return 0
+      if (key === 'shortcutAsk') return 'CommandOrControl+K'
+      return getDefault(key, fallback)
+    })
+    mocks.setSetting.mockReset().mockResolvedValue(undefined)
+    mocks.refreshRecorderSettings.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('rejects a combination assigned to Ask AI', async () => {
+    render(<AIProofreadToggle />)
+
+    fireEvent.click(screen.getByRole('button', { name: t('shortcut.notSet') }))
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true })
+    fireEvent.keyUp(window, { key: 'k', code: 'KeyK', ctrlKey: true })
+
+    await waitFor(() => expect(screen.getByText(t('aiProofread.shortcutConflictAsk'))).toBeTruthy())
+    expect(mocks.setSetting).not.toHaveBeenCalledWith('shortcutToggleAi', expect.anything())
   })
 })

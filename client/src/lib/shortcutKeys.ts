@@ -487,6 +487,12 @@ function normalizeAccelerator(accelerator: string): string {
     .join('+')
 }
 
+/** Compare two accelerators after resolving aliases and modifier order. */
+export function sameAccelerator(a: string, b: string): boolean {
+  if (!a || !b) return false
+  return normalizeAccelerator(a) === normalizeAccelerator(b)
+}
+
 /** 比较 PTT 物理组合与免提/预设 accelerator 是否会触发同一组合。 */
 export function pttShortcutConflictsWithAccelerator(
   pttSetting: string,

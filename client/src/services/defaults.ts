@@ -82,6 +82,8 @@ export const DEFAULTS: Record<string, unknown> = {
   // AI-cleanup master shortcut. Empty = not registered, so an upgrade never silently
   // grabs a global combo the user already owns.
   shortcutToggleAi: '',
+  // Ask AI shortcut. Empty = feature off; only key combinations are accepted.
+  shortcutAsk: '',
 
   // ── Microphone ──
   selectedMic: '', // Device ID; empty string = system default

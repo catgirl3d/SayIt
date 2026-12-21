@@ -8,7 +8,8 @@ import {
   PTTShortcutInput,
   ComboShortcutInput,
 } from './ShortcutInputs'
-import { pttShortcutConflictsWithAccelerator } from '@/lib/shortcutKeys'
+import AskShortcutCard from './AskShortcutCard'
+import { pttShortcutConflictsWithAccelerator, sameAccelerator } from '@/lib/shortcutKeys'
 import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
 import { getDefault } from '@/services/defaults'
 import { refreshRecorderSettings } from '@/services/recorder'
@@ -34,11 +35,13 @@ export default function ShortcutsSettingsPage() {
   const [pttKey, setPttKey] = useState(() => getDefault<string>('shortcutPTT', ''))
   const [handsFreeKey, setHandsFreeKey] = useState('AltRight')
   const [aiToggleKey, setAiToggleKey] = useState('')
+  const [askKey, setAskKey] = useState('')
 
   useEffect(() => {
     getSetting<string>('shortcutPTT').then((value) => setPttKey(value)).catch(() => { })
     getSetting<string>('shortcutHandsFree').then((value) => setHandsFreeKey(value)).catch(() => { })
     getSetting<string>('shortcutToggleAi').then((value) => setAiToggleKey(value)).catch(() => { })
+    getSetting<string>('shortcutAsk').then((value) => setAskKey(value)).catch(() => { })
   }, [])
 
   const handlePTTChange = async (key: string) => {
@@ -57,6 +60,12 @@ export default function ShortcutsSettingsPage() {
     bridge.notifyShortcutsChanged()
   }
 
+  const handleAskChange = async (key: string) => {
+    setAskKey(key)
+    await setSetting('shortcutAsk', key)
+    bridge.notifyShortcutsChanged()
+  }
+
   const validatePTT = useCallback(async (value: string) => {
     if (!value) return null
     if (pttShortcutConflictsWithAccelerator(value, handsFreeKey)) {
@@ -65,12 +74,15 @@ export default function ShortcutsSettingsPage() {
     if (pttShortcutConflictsWithAccelerator(value, aiToggleKey)) {
       return t('settings.shortcuts.conflictAiToggle')
     }
+    if (pttShortcutConflictsWithAccelerator(value, askKey)) {
+      return t('settings.shortcuts.conflictAsk')
+    }
     const presetShortcuts = await getPresetShortcuts()
     if (Object.values(presetShortcuts).some(
       (shortcut) => pttShortcutConflictsWithAccelerator(value, shortcut),
     )) return t('settings.shortcuts.conflictPreset')
     return null
-  }, [handsFreeKey, aiToggleKey, t])
+  }, [handsFreeKey, aiToggleKey, askKey, t])
 
   const validateHandsFree = useCallback(async (value: string) => {
     if (!value) return null
@@ -78,10 +90,11 @@ export default function ShortcutsSettingsPage() {
       return t('settings.shortcuts.conflictPtt')
     }
     if (value === aiToggleKey) return t('settings.shortcuts.conflictAiToggle')
+    if (sameAccelerator(value, askKey)) return t('settings.shortcuts.conflictAsk')
     const presetShortcuts = await getPresetShortcuts()
     if (Object.values(presetShortcuts).includes(value)) return t('settings.shortcuts.conflictPreset')
     return null
-  }, [pttKey, aiToggleKey, t])
+  }, [pttKey, aiToggleKey, askKey, t])
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -111,6 +124,12 @@ export default function ShortcutsSettingsPage() {
             </div>
           </CardContent>
         </Card>
+        <AskShortcutCard
+          value={askKey}
+          onChange={handleAskChange}
+          ptt={pttKey}
+          handsFree={handsFreeKey}
+        />
       </div>
     </div>
   )
