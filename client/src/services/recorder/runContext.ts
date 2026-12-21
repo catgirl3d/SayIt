@@ -3,8 +3,27 @@ import type { AsrWarningCode } from '../transcription/types'
 import type { ActiveAppContext } from '../../types/appContext'
 import type { PromptResolution } from '../personalization/types'
 import type { ProbeResult } from './PasteService'
+import type { StartTimeline } from './startTimeline'
+import type { StartTrigger } from './types'
 
 export type RunCompletion = 'open' | 'asr_text' | 'settled'
+
+/**
+ * The start-timing record of one run: its marks and the rest of what the record says about the
+ * start. The steps of a start close over this run's timeline, so a late step of an older run
+ * cannot write into the marks of a newer one.
+ */
+export interface RunStartTiming {
+  timeline: StartTimeline
+  trigger: StartTrigger['source'] | 'other'
+  /** Key event to listener, in ms; null when the event carried no key timestamp. */
+  keyToJsMs: number | null
+  providerMode: WorkMode
+  needsUiaBeforeStart: boolean
+  micKeepReady: boolean
+  /** The record was written; no other path writes a second one. */
+  logged: boolean
+}
 
 export interface RunContext {
   mode: WorkMode | null
@@ -39,6 +58,8 @@ export interface RunContext {
    *  after the recording ends; an undecided insertion waits for it here. Never rejects. */
   probeReady: Promise<ProbeResult | null>
   startPerf: number
+  /** Null until the start of the run has begun. */
+  startTiming: RunStartTiming | null
 }
 
 /** A stopped run as its result needs it: copied from the run and the recording, so nothing that
@@ -75,5 +96,6 @@ export function createRunContext(mode: WorkMode | null = null): RunContext {
     // No full capture is pending until the recording start requests one.
     probeReady: Promise.resolve(null),
     startPerf: 0,
+    startTiming: null,
   }
 }

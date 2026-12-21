@@ -178,12 +178,21 @@ async function snapshotWebInputs(): Promise<MicEndpoint[]> {
   }
 }
 
+/** Awaited steps of resolveMicPlan that the recording start-timing record reports. */
+export type MicPlanStep = 'endpointsListed' | 'webDevicesListed'
+
 /** Resolve the input without requesting permission or opening a media stream. */
 export async function resolveMicPlan(
   selectedMicId: string,
-  options: { webDevices?: MicEndpoint[]; openedDefaultLabel?: string } = {},
+  options: {
+    webDevices?: MicEndpoint[]
+    openedDefaultLabel?: string
+    /** Called after each awaited step; the web devices step exists only on the virtual-default branch. */
+    onStep?: (step: MicPlanStep) => void
+  } = {},
 ): Promise<{ plan: MicPlan; endpoints: CaptureEndpoint[] }> {
   const endpoints = await listCaptureEndpoints()
+  options.onStep?.('endpointsListed')
   if (selectedMicId) {
     return {
       plan: planMicDevice({ selectedMicId, webDevices: [], endpoints: [], lastGoodKey: '' }),
@@ -200,6 +209,7 @@ export async function resolveMicPlan(
     options.webDevices ?? snapshotWebInputs(),
     getSettingOrDefault<string>(LAST_GOOD_MIC_KEY, ''),
   ])
+  options.onStep?.('webDevicesListed')
 
   return {
     plan: planMicDevice({

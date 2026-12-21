@@ -63,7 +63,7 @@ describe('openRunCapture', () => {
 
     const result = await opening.opened
 
-    expect(harness.startCapture).toHaveBeenCalledWith('device-1', onData, onVolume, onFrame, false)
+    expect(harness.startCapture).toHaveBeenCalledWith('device-1', onData, onVolume, onFrame, false, undefined)
     expect(result).toEqual({
       captureResult: { label: 'Microphone', deviceId: 'device-1', groupId: 'group-1' },
       plan: plan(),
@@ -82,7 +82,9 @@ describe('openRunCapture', () => {
 
     await opening.opened
 
-    expect(harness.startCapture).toHaveBeenCalledWith(undefined, expect.any(Function), expect.any(Function), expect.any(Function), true)
+    expect(harness.startCapture).toHaveBeenCalledWith(
+      undefined, expect.any(Function), expect.any(Function), expect.any(Function), true, undefined,
+    )
   })
 
   it('does not open when the run is already stale', async () => {
@@ -248,6 +250,94 @@ describe('openRunCapture', () => {
 
     await expect(opening.opened).resolves.toBeNull()
     expect(harness.startCapture).toHaveBeenCalledTimes(1)
+  })
+
+  describe('step reports', () => {
+    it('reports the resolved plan after it resolves and before the capture opens', async () => {
+      const route = deferred<{ plan: MicPlan; endpoints: CaptureEndpoint[] }>()
+      const trace: string[] = []
+      harness.resolveMicPlan.mockReturnValueOnce(route.promise)
+      harness.startCapture.mockImplementationOnce(async () => {
+        trace.push('startCapture')
+        return { label: 'Microphone', deviceId: 'device-1', groupId: 'group-1' }
+      })
+      const opening = openRunCapture({
+        selectedMicId: 'device-1',
+        isCurrent: () => true,
+        callbacks: callbacks(),
+        noiseSuppression: () => true,
+        onStep: (step) => trace.push(step),
+      })
+
+      await Promise.resolve()
+      expect(trace).toEqual([])
+      route.resolve({ plan: plan(), endpoints })
+      await opening.opened
+
+      expect(trace).toEqual(['micPlanResolved', 'startCapture'])
+    })
+
+    it('forwards the callback to the route lookup and to the capture, on the retry too', async () => {
+      const trace: string[] = []
+      harness.resolveMicPlan
+        .mockImplementationOnce(async (_id: string, options: { onStep?: (step: string) => void }) => {
+          options.onStep?.('endpointsListed')
+          return { plan: plan('unmapped', ''), endpoints }
+        })
+        .mockImplementationOnce(async (_id: string, options: { onStep?: (step: string) => void }) => {
+          options.onStep?.('webDevicesListed')
+          return { plan: plan('virtual_avoided', 'usb-mic'), endpoints }
+        })
+      harness.startCapture
+        .mockImplementationOnce(async (...args: unknown[]) => {
+          (args[5] as (step: string) => void)('gumResolved')
+          return { label: 'CABLE Output', deviceId: 'default', groupId: 'cable' }
+        })
+        .mockImplementationOnce(async (...args: unknown[]) => {
+          (args[5] as (step: string) => void)('workletLoaded')
+          return { label: 'USB Microphone', deviceId: 'usb-mic', groupId: 'usb' }
+        })
+      harness.stopCapture.mockImplementationOnce(async () => { trace.push('stopCapture') })
+      const opening = openRunCapture({
+        selectedMicId: '',
+        isCurrent: () => true,
+        callbacks: callbacks(),
+        noiseSuppression: () => true,
+        onStep: (step) => trace.push(step),
+      })
+
+      await opening.opened
+
+      expect(trace).toEqual([
+        'endpointsListed',
+        'micPlanResolved',
+        'gumResolved',
+        'webDevicesListed',
+        'captureRetryStarted',
+        'stopCapture',
+        'workletLoaded',
+      ])
+    })
+
+    it.each([
+      { name: 'the route is not unmapped', first: plan('explicit', 'device-1'), retry: null },
+      { name: 'the retry route is not virtual', first: plan('unmapped', ''), retry: plan('default', '') },
+    ])('does not report a retry when $name', async ({ first, retry }) => {
+      const trace: string[] = []
+      harness.resolveMicPlan.mockResolvedValueOnce({ plan: first, endpoints })
+      if (retry) harness.resolveMicPlan.mockResolvedValueOnce({ plan: retry, endpoints })
+      const opening = openRunCapture({
+        selectedMicId: '',
+        isCurrent: () => true,
+        callbacks: callbacks(),
+        noiseSuppression: () => true,
+        onStep: (step) => trace.push(step),
+      })
+
+      await opening.opened
+
+      expect(trace).toEqual(['micPlanResolved'])
+    })
   })
 
   it('reports the latest opening or stopping operation in flight', async () => {

@@ -1,5 +1,8 @@
-import { startCapture, stopCapture } from '../audio'
-import { resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
+import { startCapture, stopCapture, type CaptureStartStep } from '../audio'
+import { resolveMicPlan, type CaptureEndpoint, type MicPlan, type MicPlanStep } from '../micRouting'
+
+/** Awaited steps of opening a run's microphone that the recording start-timing record reports. */
+export type RunCaptureStep = MicPlanStep | CaptureStartStep | 'micPlanResolved' | 'captureRetryStarted'
 
 export interface OpenedRunCapture {
   captureResult: Awaited<ReturnType<typeof startCapture>>
@@ -24,8 +27,10 @@ export function openRunCapture(input: {
     onFrame?: (pcm: Int16Array) => void
   }
   noiseSuppression: () => boolean
+  /** Called at each step named by RunCaptureStep; timing diagnostics only. A retry reports the same steps again. */
+  onStep?: (step: RunCaptureStep) => void
 }): RunCaptureOpening {
-  const { selectedMicId, isCurrent, callbacks, noiseSuppression } = input
+  const { selectedMicId, isCurrent, callbacks, noiseSuppression, onStep } = input
   let captureOperation: Promise<unknown> | undefined
 
   const openCapture = async (plan: MicPlan, endpoints: CaptureEndpoint[]) => {
@@ -36,6 +41,7 @@ export function openRunCapture(input: {
       callbacks.onVolume,
       callbacks.onFrame,
       noiseSuppression(),
+      onStep,
     )
     captureOperation = opening
     const captureResult = await opening
@@ -45,7 +51,8 @@ export function openRunCapture(input: {
   // Resolve the route before opening gUM; provider connection and native/WebView metadata
   // remain parallel, but neither branch owns the other branch's cleanup.
   const task = (async () => {
-    const initial = await resolveMicPlan(selectedMicId)
+    const initial = await resolveMicPlan(selectedMicId, { onStep })
+    onStep?.('micPlanResolved')
     let opened = await openCapture(initial.plan, initial.endpoints)
     if (!opened || !isCurrent()) return opened
 
@@ -54,8 +61,10 @@ export function openRunCapture(input: {
     if (initial.plan.reason === 'unmapped') {
       const retry = await resolveMicPlan('', {
         openedDefaultLabel: opened.captureResult.label,
+        onStep,
       })
       if (retry.plan.reason === 'virtual_avoided' && retry.plan.deviceId && isCurrent()) {
+        onStep?.('captureRetryStarted')
         captureOperation = stopCapture()
         await captureOperation
         if (!isCurrent()) return null

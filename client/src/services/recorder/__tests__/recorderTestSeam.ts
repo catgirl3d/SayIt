@@ -41,6 +41,7 @@ export function testSeam(recorder: RecorderOrchestrator) {
     set finalizingLateRunId(value) { recorder['processingTimeout'].finalizingLateRunId = value },
     get timedOutProcessingContext() { return recorder['processingTimeout'].timedOutContext },
     set timedOutProcessingContext(value) { recorder['processingTimeout'].timedOutContext = value },
+    get startTiming() { return recorder['run'].startTiming },
     get recordStartPerf() { return recorder['run'].startPerf },
     set recordStartPerf(value) { recorder['run'].startPerf = value },
     get startRecordingLock() { return recorder['startHandshake'].isStarting() },

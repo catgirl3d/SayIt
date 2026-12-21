@@ -16,6 +16,7 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   probeResult: null,
   probeReady: expect.any(Promise),
   startPerf: 0,
+  startTiming: null,
 }
 
 describe('createRunContext', () => {

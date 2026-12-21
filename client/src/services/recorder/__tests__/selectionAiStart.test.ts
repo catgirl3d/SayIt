@@ -484,7 +484,9 @@ describe('recording microphone routing', () => {
     const recorder = await createRecorder()
     try {
       await recorder.startRecording()
-      expect(harness.startCapture).toHaveBeenCalledWith('usb-mic', expect.any(Function), undefined, expect.any(Function), true)
+      expect(harness.startCapture).toHaveBeenCalledWith(
+        'usb-mic', expect.any(Function), undefined, expect.any(Function), true, expect.any(Function),
+      )
       const onFrame: (frame: Int16Array) => void = harness.startCapture.mock.calls[0][3]
       onFrame(new Int16Array(4800))
       expect(harness.invoke.mock.calls).not.toContainEqual([

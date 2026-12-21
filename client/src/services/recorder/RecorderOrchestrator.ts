@@ -27,7 +27,7 @@ import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
 import type { PromptResolution } from '../personalization/types'
 import { appRulesNeedUia } from '../personalization/promptRouter'
-import type { RecorderState, SubtitleOverlayPayload } from './types'
+import type { RecorderState, StartTrigger, SubtitleOverlayPayload } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
   computeProcessingTimeoutMs as _computeProcessingTimeoutMs,
@@ -55,7 +55,8 @@ import {
   type TimedOutProcessingContext,
 } from './processingTimeout'
 import { RecorderSettings } from './recorderSettings'
-import { createRunContext, type RunContext, type RunSnapshot } from './runContext'
+import { createRunContext, type RunContext, type RunSnapshot, type RunStartTiming } from './runContext'
+import { createStartTimeline, type StartTimeline } from './startTimeline'
 import {
   buildStartOptions,
   normalizeRecordingContext,
@@ -118,6 +119,8 @@ export class RecorderOrchestrator {
   private onStateChange: ((s: RecorderState) => void) | null = null
   private initialized = false
   private runSequence = 0
+  /** Whether a start-timing record was written since this recorder was created. */
+  private startTimingRecorded = false
   private activeRunId = 0
   private run: RunContext = createRunContext()
   private readonly recording = new RecordingAccumulator()
@@ -170,7 +173,7 @@ export class RecorderOrchestrator {
   readonly hotkeys = new DictationHotkeys(this.startHandshake, {
     recorderState: () => this.state,
     areSubtitlesActive: () => this.admission.subtitlesActive,
-    startRecording: () => { void this.startRecording() },
+    startRecording: (trigger) => { void this.startRecording(trigger) },
     stopRecording: () => { void this.stopRecording() },
     showTimeoutWarning: () => this.overlayService.showTimeoutWarning(),
   })
@@ -468,6 +471,8 @@ export class RecorderOrchestrator {
       return
     }
 
+    // A run canceled before its first audio buffer still gets its start-timing record.
+    this.logStartTiming(this.run.startTiming, { requireFirstAudio: false })
     const canceledRunId = this.activeRunId
     // Leave recording and invalidate the run before any await: a PTT up arriving at the same
     // moment must not enter the normal stopRecording, and the provider's late partial/error is
@@ -866,9 +871,9 @@ export class RecorderOrchestrator {
    * `void this.startRecording()` and leave the start handshake set forever, so every later PTT
    * press was ignored until restart. Release it and return to idle for any setup failure.
    */
-  async startRecording() {
+  async startRecording(trigger?: StartTrigger) {
     try {
-      await this.startRecordingInner()
+      await this.startRecordingInner(trigger)
     } catch (error) {
       const runId = this.activeRunId
       addRuntimeEvent('error', 'recorder', 'Failed to start recording', {
@@ -1003,10 +1008,13 @@ export class RecorderOrchestrator {
     return runAi
   }
 
-  private async startRecordingInner() {
+  private async startRecordingInner(trigger?: StartTrigger) {
     const provider = this.provider
     const providerMode = provider.mode
+    // The key event is the origin when it is known; a start without one counts from its entry.
+    const timeline = createStartTimeline(trigger?.receivedAtPerf ?? performance.now())
     if (!this.admitStart(provider, providerMode)) return
+    timeline.mark('startEntered')
 
     // Before the new run is created, retire the old provider generation left over from the
     // timeout grace period; the existing connect flow below sets up a new socket for
@@ -1033,6 +1041,7 @@ export class RecorderOrchestrator {
     // native context capture still targets the original window.
     // The first WebView was prewarmed during idle, so normally only a light show + emit remains.
     this.overlayService.showWaiting()
+    timeline.mark('overlayRequested')
     // Watches the system mute state early, before the microphone stream opens.
     this.microphone.begin(runId, this.settings.current.micId)
 
@@ -1047,6 +1056,16 @@ export class RecorderOrchestrator {
     // capture has without UI Automation. Only editor text, the selection lookup that depends on it
     // and a rule that matches on an automationId need UI Automation before provider.start.
     const needsUiaBeforeStart = includeTextContext || appRulesNeedUia(this.settings.current.appPromptRules)
+    const timing: RunStartTiming = {
+      timeline,
+      trigger: trigger?.source ?? 'other',
+      keyToJsMs: trigger?.keyTimestampMs === undefined ? null : trigger.receivedAtMs - trigger.keyTimestampMs,
+      providerMode,
+      needsUiaBeforeStart,
+      micKeepReady: this.settings.current.micKeepReady,
+      logged: false,
+    }
+    this.run.startTiming = timing
 
     // The accumulator must be clean before the microphone opens: audio captured before
     // provider.start belongs to this recording, and a later reset would wipe it.
@@ -1059,7 +1078,7 @@ export class RecorderOrchestrator {
     // for the window capture alone unless needsUiaBeforeStart: UI Automation waits on the target
     // application, so a busy app would otherwise hold recognition back for seconds. connect() waits
     // for neither.
-    const captures = this.beginRecordingCaptures(runId, includeTextContext)
+    const captures = this.beginRecordingCaptures(runId, includeTextContext, timeline)
     const contextSetup = this.prepareStartContext({ runId, needsUiaBeforeStart, ...captures }).then(
       (value) => ({ ok: true as const, value }),
       (error) => ({ ok: false as const, error }),
@@ -1071,6 +1090,10 @@ export class RecorderOrchestrator {
         onData: (buffer: ArrayBuffer) => {
           if (!this.isRunCurrent(runId) || !this.run.captureReady) return
           if (this.audioAfterEarlyRelease()) return
+          // Every accepted buffer marks, but only the first one counts. Before provider.start there
+          // is nothing to write yet; the providerStarted mark checks again.
+          timeline.mark('firstAudio')
+          if (this.run.acceptingAudio) this.logStartTiming(timing, { requireFirstAudio: true })
           if (this.recording.sentSamples === 0) {
             console.log('[ptt-diag] first onData buffer', {
               byteLength: buffer.byteLength,
@@ -1104,19 +1127,25 @@ export class RecorderOrchestrator {
         isCurrent: () => this.isRunCurrent(runId),
         callbacks: captureCallbacks,
         noiseSuppression: () => this.settings.current.noiseSuppression,
+        onStep: (step) => timeline.mark(step),
       })
       startSession.capture = capture
       // Audio is accepted only once the final capture is open; the first stream of an
       // unmapped default route is abandoned and must never reach the provider or History.
       const captureOpened = capture.opened.then((result) => {
-        if (result && this.isRunCurrent(runId)) this.run.captureReady = true
+        if (result && this.isRunCurrent(runId)) {
+          this.run.captureReady = true
+          timeline.mark('captureOpened')
+        }
         return result
       })
 
       // Any of these can fail; Promise.all does not cancel the other branch. The catch below
       // invalidates this run before stopping capture so a late resolver cannot open its route.
       const [, captureResult] = await Promise.all([
-        provider.connect(this.buildProviderCallbacks()),
+        Promise.resolve(provider.connect(this.buildProviderCallbacks())).then(() => {
+          timeline.mark('providerConnected')
+        }),
         captureOpened,
       ])
       if (!this.isRunCurrent(runId)) {
@@ -1147,6 +1176,7 @@ export class RecorderOrchestrator {
         return
       }
       this.overlayService.startListeningTicker(runId)
+      timeline.mark('listening')
       this.microphone.captureOpened(captureResult, selectedMicId)
       // If this run streams live text, show the bubble placeholder as soon as recording starts,
       // so it does not pop up and resize mid-recording. Read the provider/WorkspaceId live:
@@ -1173,6 +1203,7 @@ export class RecorderOrchestrator {
         return
       }
       if (!prepared.ok) throw prepared.error
+      timeline.mark('startContextReady')
 
       const { activeAppContext, normalizedContext, promptResolution, selectionAiConfig } = prepared.value
       const textContext = normalizedContext.textContext
@@ -1202,6 +1233,8 @@ export class RecorderOrchestrator {
       if (!started) {
         throw new Error('sendStart failed')
       }
+      timeline.mark('providerStarted')
+      this.logStartTiming(timing, { requireFirstAudio: true })
       if (this.run.aiConfig) {
         // Freeze the provider-reported AI capability after its route is frozen for this run.
         this.run.aiConfig = {
@@ -1245,15 +1278,21 @@ export class RecorderOrchestrator {
    * the full probe when it lands. `run.probeReady` resolves with the full probe, or null when the
    * full capture fails.
    */
-  private beginRecordingCaptures(runId: number, includeTextContext: boolean) {
+  private beginRecordingCaptures(runId: number, includeTextContext: boolean, timeline: StartTimeline) {
     const windowCapture = bridge.getRecordingWindow()
     const fullCapture = bridge.getRecordingContext(includeTextContext)
     void windowCapture.then(
-      (capture) => this.cacheWindowProbe(runId, capture),
+      (capture) => {
+        timeline.mark('windowContextReady')
+        this.cacheWindowProbe(runId, capture)
+      },
       () => undefined,
     )
     this.run.probeReady = fullCapture.then(
-      (capture) => this.cacheFullProbe(runId, capture),
+      (capture) => {
+        timeline.mark('fullContextReady')
+        return this.cacheFullProbe(runId, capture)
+      },
       () => null,
     )
     return { windowCapture, fullCapture }
@@ -1371,6 +1410,29 @@ export class RecorderOrchestrator {
     }
   }
 
+  /**
+   * Writes the start-timing record of a run once, after provider.start: when the first audio buffer
+   * has arrived, or when the run ends first (`requireFirstAudio: false`, at a stop or a cancel).
+   * A run that never reached provider.start writes none.
+   */
+  private logStartTiming(timing: RunStartTiming | null, options: { requireFirstAudio: boolean }) {
+    if (!timing || timing.logged) return
+    const marks = timing.timeline.marks()
+    if (marks.providerStarted === undefined) return
+    if (options.requireFirstAudio && marks.firstAudio === undefined) return
+    timing.logged = true
+    addRuntimeEvent('info', 'recorder', 'Recording start timing', {
+      trigger: timing.trigger,
+      keyToJsMs: timing.keyToJsMs,
+      firstStartInSession: !this.startTimingRecorded,
+      providerMode: timing.providerMode,
+      needsUiaBeforeStart: timing.needsUiaBeforeStart,
+      micKeepReady: timing.micKeepReady,
+      marks,
+    })
+    this.startTimingRecorded = true
+  }
+
   /** True while this run must drop audio because PTT was released before provider.start. */
   private audioAfterEarlyRelease() {
     return this.run.earlyReleaseAtPerf !== null || this.startHandshake.isStopRequested()
@@ -1384,6 +1446,11 @@ export class RecorderOrchestrator {
 
     const runId = this.activeRunId
     if (!this.isRunCurrent(runId)) return
+
+    // A run stopped before its first audio buffer still gets its start-timing record. A release
+    // before provider.start writes nothing here: the stop that the start continuation makes right
+    // after provider.start writes it.
+    this.logStartTiming(this.run.startTiming, { requireFirstAudio: false })
 
     // Listening starts before provider.start. A release in that gap must not stop a provider
     // that has not started: freeze the hold time and the overlay timer at the release, drop

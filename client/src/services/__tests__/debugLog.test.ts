@@ -45,6 +45,22 @@ describe('runtime event allowlist', () => {
     },
   )
 
+  it('keeps and mirrors the recording start timing record of the recorder', () => {
+    const detail = { trigger: 'ptt', keyToJsMs: 4, marks: { startEntered: 0, providerStarted: 180 } }
+
+    addRuntimeEvent('info', 'recorder', 'Recording start timing', detail)
+
+    expect(getRuntimeEvents()).toHaveLength(1)
+    expect(getRuntimeEvents()[0]).toMatchObject({ source: 'recorder', message: 'Recording start timing', detail })
+    expect(appendDebugLog).toHaveBeenCalledTimes(1)
+    expect(appendDebugLog).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'runtime',
+      source: 'recorder',
+      message: 'Recording start timing',
+      detail,
+    }))
+  })
+
   it('keeps warnings from any source', () => {
     addRuntimeEvent('warn', 'server', 'Anything went wrong')
 

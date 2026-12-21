@@ -193,6 +193,78 @@ describe('key events', () => {
   })
 })
 
+describe('start trigger', () => {
+  const clocks = { perf: 0, ms: 0 }
+
+  beforeEach(() => {
+    clocks.perf = 5_000
+    clocks.ms = NOW
+    vi.spyOn(performance, 'now').mockImplementation(() => clocks.perf)
+    vi.spyOn(Date, 'now').mockImplementation(() => clocks.ms)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('hands the press of the hold key to the start with the moment it arrived', () => {
+    const { startRecording } = createHotkeys()
+    emit('down', { timestamp: NOW - 12 })
+    expect(startRecording).toHaveBeenCalledTimes(1)
+    expect(startRecording).toHaveBeenCalledWith({
+      source: 'ptt',
+      keyTimestampMs: NOW - 12,
+      receivedAtPerf: 5_000,
+      receivedAtMs: NOW,
+    })
+  })
+
+  it('marks a hands-free start as such', () => {
+    const { startRecording } = createHotkeys()
+    emit('hands_free', { timestamp: NOW - 7 })
+    expect(startRecording).toHaveBeenCalledWith({
+      source: 'hands_free',
+      keyTimestampMs: NOW - 7,
+      receivedAtPerf: 5_000,
+      receivedAtMs: NOW,
+    })
+  })
+
+  it.each([
+    { name: 'no timestamp', payload: {} },
+    { name: 'a timestamp that is not a number', payload: { timestamp: Number.NaN } },
+    { name: 'an infinite timestamp', payload: { timestamp: Number.POSITIVE_INFINITY } },
+  ])('leaves the key timestamp out for $name', ({ payload }) => {
+    const { startRecording } = createHotkeys()
+    emit('down', payload)
+    expect(startRecording).toHaveBeenCalledTimes(1)
+    const [trigger] = startRecording.mock.calls[0] as unknown as [Record<string, unknown>]
+    expect(trigger).toEqual({ source: 'ptt', receivedAtPerf: 5_000, receivedAtMs: NOW })
+    expect(trigger).not.toHaveProperty('keyTimestampMs')
+  })
+
+  it('takes the arrival moment before the subtitle check and the logging', () => {
+    const { recorder, startRecording } = createHotkeys()
+    Object.defineProperty(recorder, 'subtitlesActive', {
+      get() {
+        clocks.perf += 40
+        clocks.ms += 40
+        return false
+      },
+    })
+    harness.runtimeEvents.mockImplementation(() => {
+      clocks.perf += 40
+      clocks.ms += 40
+    })
+
+    emit('down', { timestamp: NOW - 3 })
+
+    expect(startRecording).toHaveBeenCalledWith(
+      expect.objectContaining({ receivedAtPerf: 5_000, receivedAtMs: NOW }),
+    )
+  })
+})
+
 describe('hands-free mode', () => {
   it('ignores the hold key until the next hands-free press stops the recording', () => {
     const { hotkeys, startRecording, stopRecording } = startHandsFreeRecording()
