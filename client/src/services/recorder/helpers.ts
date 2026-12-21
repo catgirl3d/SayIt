@@ -158,8 +158,9 @@ export function computeProcessingTimeoutMs(
 
 /**
  * The reason to explain when the client-side AI stage failed. Only a custom provider
- * reports a concrete cause; a managed server AI only says "not applied" (llmMs 0), so it
- * gets no overlay toast — History still marks the record through aiStatus.
+ * reports a concrete cause. A managed server AI reports none, so this returns undefined
+ * for it: History marks the record through aiStatus, and a server that provides no AI
+ * gets its own toast in ResultDelivery.
  */
 export function resolveAiCleanupFailure(
   result: Pick<FinalResult, 'aiSource' | 'aiStatus' | 'aiFailureReason'>,

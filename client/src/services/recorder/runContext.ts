@@ -81,6 +81,8 @@ export interface RunSnapshot {
   probeResult: ProbeResult | null
   /** The run's own `probeReady`: it keeps resolving for this run after a new one has started. */
   probeReady: Promise<ProbeResult | null>
+  /** Frozen `providerAiExpected` of this run: false when a server run started without server AI. */
+  providerAiExpected?: boolean
 }
 
 export function createRunContext(mode: WorkMode | null = null, intent: RunIntent = 'dictate'): RunContext {

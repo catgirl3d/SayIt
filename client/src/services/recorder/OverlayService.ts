@@ -845,6 +845,18 @@ export class OverlayService {
   }
 
   /**
+   * Explain once that the server provides no AI processing. `inserted` says what was pasted: the
+   * unprocessed text, or the untouched selection when a selected-text edit could not be applied.
+   */
+  showServerAiUnavailable(inserted: 'raw_text' | 'original_selection') {
+    addRuntimeEvent('warn', 'recorder', 'Showing server AI unavailable toast')
+    const key = inserted === 'raw_text'
+      ? 'overlay.toastServerAiUnavailable'
+      : 'overlay.toastServerAiSelectionUnchanged'
+    this.showToast(t(key), 'warn', 4000)
+  }
+
+  /**
    * Show the empty-recognition (no valid sound detected) notice.
    *
    * The caller supplies cause context through `diagnostic`. Logging intentionally lives here

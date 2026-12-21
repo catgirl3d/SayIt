@@ -267,6 +267,8 @@
   "overlay.toastAiCleanupError": "AI processing: provider returned an error — text inserted unprocessed",
   "overlay.toastAiCleanupEmpty": "AI processing: provider returned an empty result — text inserted unprocessed",
   "overlay.toastAiCleanupProfile": "AI processing: provider profile is incomplete — text inserted unprocessed",
+  "overlay.toastServerAiUnavailable": "AI processing: this server doesn't provide it — text inserted unprocessed",
+  "overlay.toastServerAiSelectionUnchanged": "AI processing: this server doesn't provide it — selected text left unchanged",
   "overlay.micSourceAuto": "Auto-select",
   "overlay.micSourceFixed": "Selected device",
   "home.title": "Home",

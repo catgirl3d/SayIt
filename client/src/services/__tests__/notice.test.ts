@@ -6,7 +6,7 @@ const setSetting = vi.hoisted(() => vi.fn())
 vi.mock('../runtimeConfig', () => ({ getBackendBaseUrl }))
 vi.mock('../store', () => ({ getSetting, setSetting }))
 
-import { dismissNotice, fetchActiveNotice, normalizeRemoteNotice } from '../notice'
+import { dismissNotice, fetchActiveNotice, isNoticeDismissed, normalizeRemoteNotice } from '../notice'
 
 const base = { id: 'notice-1', level: 'info' as const }
 
@@ -108,6 +108,44 @@ describe('notice loading', () => {
     await dismissNotice('notice-1')
 
     expect(setSetting).toHaveBeenCalledWith('dismissedNoticeIds', ['notice-1'])
+  })
+})
+
+describe('notice dismissal state', () => {
+  it('reports a saved notice id as dismissed', async () => {
+    getSetting.mockResolvedValue(['notice-1', 'notice-2'])
+
+    await expect(isNoticeDismissed('notice-1')).resolves.toBe(true)
+  })
+
+  it('reports an id that was never saved as not dismissed', async () => {
+    getSetting.mockResolvedValue(['notice-2'])
+
+    await expect(isNoticeDismissed('notice-1')).resolves.toBe(false)
+  })
+
+  it('reports a missing dismissed list as not dismissed', async () => {
+    getSetting.mockResolvedValue(undefined)
+
+    await expect(isNoticeDismissed('notice-1')).resolves.toBe(false)
+  })
+
+  it('propagates a failed settings read', async () => {
+    getSetting.mockRejectedValue(new Error('settings unavailable'))
+
+    await expect(isNoticeDismissed('notice-1')).rejects.toThrow('settings unavailable')
+  })
+
+  it('keeps hiding a dismissed active notice', async () => {
+    getBackendBaseUrl.mockReturnValue('https://server.example')
+    getSetting.mockResolvedValue(['notice-1'])
+    const fetchSpy = vi.fn(async (_input: string, _init?: RequestInit) => ({
+      ok: true,
+      json: async () => ({ ...base, title: 'Maintenance notice' }),
+    }))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    await expect(fetchActiveNotice('0.0.0', 'en')).resolves.toBeNull()
   })
 })
 

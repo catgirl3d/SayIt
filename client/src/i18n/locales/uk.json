@@ -267,6 +267,8 @@
   "overlay.toastAiCleanupError": "AI-обробка: помилка провайдера — вставлено необроблений текст",
   "overlay.toastAiCleanupEmpty": "AI-обробка: провайдер повернув порожній результат — вставлено необроблений текст",
   "overlay.toastAiCleanupProfile": "AI-обробка: профіль провайдера заповнено не повністю — вставлено необроблений текст",
+  "overlay.toastServerAiUnavailable": "AI-обробка: цей сервер її не надає — вставлено необроблений текст",
+  "overlay.toastServerAiSelectionUnchanged": "AI-обробка: цей сервер її не надає — виділений текст не змінено",
   "overlay.micSourceAuto": "Автовибір",
   "overlay.micSourceFixed": "Вибраний пристрій",
   "home.title": "Головна",

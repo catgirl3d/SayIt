@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }))
+const runtimeEvents = vi.hoisted(() => ({ addRuntimeEvent: vi.fn() }))
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => native.invoke(...args),
@@ -10,7 +11,9 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
 }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
-vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: vi.fn() }))
+vi.mock('@/services/debugLog', () => ({
+  addRuntimeEvent: (...args: unknown[]) => runtimeEvents.addRuntimeEvent(...args),
+}))
 
 import { setLocale, t } from '@/i18n'
 import { OVERLAY_EXIT_HIDE_DELAY_MS, OVERLAY_WINDOW_WIDTH, OverlayService } from '../OverlayService'
@@ -35,6 +38,7 @@ describe('overlay toasts', () => {
     vi.useFakeTimers()
     setLocale('en')
     native.invoke.mockReset().mockResolvedValue(undefined)
+    runtimeEvents.addRuntimeEvent.mockReset()
   })
 
   afterEach(() => {
@@ -101,6 +105,33 @@ describe('overlay toasts', () => {
       toastText: `${t('overlay.toastAiCleanupTimeout')} · ${t('asr.deepgramKeytermLimitToast')}`,
       toastTone: 'warn',
     })
+
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(hideCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(hideCount()).toBe(0)
+    expect(latestPayload('update_overlay_state')).toMatchObject({ state: 'toast', exit: true })
+    await vi.advanceTimersByTimeAsync(OVERLAY_EXIT_HIDE_DELAY_MS)
+    expect(hideCount()).toBe(1)
+  })
+
+  it.each([
+    { inserted: 'raw_text' as const, key: 'overlay.toastServerAiUnavailable' as const },
+    { inserted: 'original_selection' as const, key: 'overlay.toastServerAiSelectionUnchanged' as const },
+  ])('shows the server AI unavailable toast for $inserted and hides it after 4000ms', async ({ inserted, key }) => {
+    const overlay = new OverlayService(() => 0)
+    overlay.showServerAiUnavailable(inserted)
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: t(key),
+      toastTone: 'warn',
+    })
+    expect(runtimeEvents.addRuntimeEvent).toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      'Showing server AI unavailable toast',
+    )
 
     await vi.advanceTimersByTimeAsync(3999)
     expect(hideCount()).toBe(0)

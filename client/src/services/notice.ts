@@ -155,7 +155,14 @@ async function loadRaw(): Promise<unknown> {
   return await resp.json()
 }
 
-/** 拉取当前应展示的公告；无公告/不适用当前版本/不在时间窗/已被用户关闭 → 返回 null。 */
+/** Returns whether the notice id is in the user's dismissed list. A failed settings read propagates. */
+export async function isNoticeDismissed(id: string): Promise<boolean> {
+  const dismissed = await getSetting<string[]>(DISMISSED_KEY)
+  return Array.isArray(dismissed) && dismissed.includes(id)
+}
+
+/** Fetches the notice that should show now; returns null when there is none, it does not apply to this
+ *  version, it is outside its time window, or the user dismissed it. */
 export async function fetchActiveNotice(
   currentVersion: string,
   locale: Locale = getLocale(),
@@ -166,10 +173,7 @@ export async function fetchActiveNotice(
     if (!notice) return null
     if (!matchesVersion(notice, currentVersion)) return null
     if (!withinTimeWindow(notice)) return null
-    if (notice.dismissible !== false) {
-      const dismissed = await getSetting<string[]>(DISMISSED_KEY)
-      if (Array.isArray(dismissed) && dismissed.includes(notice.id)) return null
-    }
+    if (notice.dismissible !== false && await isNoticeDismissed(notice.id)) return null
     return notice
   } catch {
     return null

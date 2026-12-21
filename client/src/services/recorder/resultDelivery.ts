@@ -6,6 +6,7 @@ import { applyTextTransforms } from '../textPostProcess'
 import { pickVoiceDurationSec } from '../timeModel'
 import type { FinalResult } from '../transcription'
 import { DEEPGRAM_KEYTERM_LIMIT, type AsrWarningCode } from '../transcription/types'
+import { getServerAiNoticeState } from '../transcription/serverAiNotice'
 import { insertFinalText, type InsertionOutcome, type TextInsertionPorts } from './finalTextInsertion'
 import { finalFailReason, resolveAiCleanupFailure } from './helpers'
 import type { OverlayService } from './OverlayService'
@@ -56,6 +57,9 @@ interface Delivery extends Omit<ResultDeliveryOptions, 'asrWarning'> {
  * run and the recorder state.
  */
 export class ResultDelivery {
+  /** The server AI unavailable toast is shown at most once per app launch (until a new instance). */
+  private serverAiUnavailableToastShown = false
+
   constructor(
     private readonly services: ResultDeliveryServices,
     private readonly ports: ResultDeliveryPorts,
@@ -153,7 +157,7 @@ export class ResultDelivery {
       this.ports.settleRun(runId, { keepOverlay: true })
       return
     }
-    await this.insertText(delivery, text)
+    await this.insertText(delivery, text, selectedEditWasApplied)
   }
 
   /**
@@ -265,7 +269,11 @@ export class ResultDelivery {
   }
 
   /** Records usage for a final with text and inserts it; a failed insertion falls back to the card. */
-  private async insertText(delivery: Delivery, text: string): Promise<void> {
+  private async insertText(
+    delivery: Delivery,
+    text: string,
+    selectedEditWasApplied: boolean,
+  ): Promise<void> {
     const { result, run, warning } = delivery
     const { runId } = run
     // The single usage write point: the run is current, the text is non-empty,
@@ -300,18 +308,31 @@ export class ResultDelivery {
       return
     }
 
-    // A failed AI cleanup is reported only after the text is actually inserted; when the
-    // Deepgram dictionary notice is also due, it rides along on the same single-line toast.
+    // Post-insertion notices are reported only after the text is actually inserted; when the
+    // Deepgram dictionary notice is also due, it rides along on the AI cleanup failure toast.
     const { overlay } = this.services
     const aiCleanupFailure = resolveAiCleanupFailure(result)
+    const serverAiToast = this.shouldShowServerAiUnavailableToast(result, run)
+    if (serverAiToast) this.serverAiUnavailableToastShown = true
     if (warning && !aiCleanupFailure) overlay.showAsrWarning()
-    this.ports.settleRun(runId, { keepOverlay: Boolean(warning) || Boolean(aiCleanupFailure) })
+    this.ports.settleRun(runId, {
+      keepOverlay: Boolean(warning) || Boolean(aiCleanupFailure) || serverAiToast,
+    })
     if (aiCleanupFailure) {
       overlay.showAiCleanupFailed(
         aiCleanupFailure,
         warning ? t('asr.deepgramKeytermLimitToast') : undefined,
       )
+    } else if (serverAiToast) {
+      overlay.showServerAiUnavailable(selectedEditWasApplied ? 'raw_text' : 'original_selection')
     }
+  }
+
+  private shouldShowServerAiUnavailableToast(result: FinalResult, run: RunSnapshot): boolean {
+    if (this.serverAiUnavailableToastShown) return false
+    if (run.providerAiExpected !== false) return false
+    if (result.aiSource !== 'server' || result.aiStatus !== 'unavailable') return false
+    return getServerAiNoticeState().dismissed === false
   }
 
   /** Shows the text on the fallback card and settles the run, keeping the card on screen. */
