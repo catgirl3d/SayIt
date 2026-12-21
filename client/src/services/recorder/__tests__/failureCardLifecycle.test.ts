@@ -105,6 +105,7 @@ import { describeProviderError, TAGGED_SERVER_ERRORS } from '@/lib/errorMessages
 import * as textPostProcess from '@/services/textPostProcess'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { testSeam, type RecorderTestSeam } from './recorderTestSeam'
+import { recordingWindowAnswer } from './recordingWindowAnswer'
 import { OverlayService } from '../OverlayService'
 import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, type PTTEventPayload } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
@@ -308,6 +309,7 @@ beforeEach(async () => {
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'paste_text') return { ok: true, strategy: 'sendinput' }
     if (command === 'get_recording_context') return harness.recordingContext
+    if (command === 'get_recording_window') return recordingWindowAnswer(harness.recordingContext)
     if (command === 'get_probe_result') {
       return { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' }
     }
@@ -2186,6 +2188,7 @@ describe('exclusive system-audio ownership', () => {
           appContext: null,
           audioChunks: [],
           probeResult: null,
+          probeReady: Promise.resolve(null),
         }
       },
     },
@@ -3225,6 +3228,7 @@ describe('microphone volume warnings', () => {
       }
       if (command === 'paste_text') return { ok: true, strategy: 'sendinput' }
       if (command === 'get_recording_context') return harness.recordingContext
+      if (command === 'get_recording_window') return recordingWindowAnswer(harness.recordingContext)
       if (command === 'get_probe_result') {
         return { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' }
       }

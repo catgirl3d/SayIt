@@ -19,6 +19,10 @@ const state = vi.hoisted(() => ({
       appContext: null,
       probe: { probeId: 1, editable: false, verdict: 'not_editable' },
     }
+    if (command === 'get_recording_window') return {
+      appContext: null,
+      probe: { probeId: 1, editable: false, verdict: 'not_editable', decisive: false },
+    }
     return undefined
   }),
   startCapture: vi.fn(async () => ({ label: 'Test microphone' })),
@@ -70,6 +74,10 @@ describe('file transcription recorder admission', () => {
     const contextPromise = new Promise((resolve) => { resolveContext = resolve })
     state.invoke.mockImplementation(async (command: string) => {
       if (command === 'get_recording_context') return contextPromise
+      if (command === 'get_recording_window') return {
+        appContext: null,
+        probe: { probeId: 1, editable: false, verdict: 'not_editable', decisive: false },
+      }
       if (command === 'present_overlay') return 1
       if (command === 'get_mic_mute_state') return { matched: false, muted: false }
       return undefined
@@ -124,6 +132,7 @@ describe('file transcription recorder admission', () => {
           appContext: null,
           audioChunks: [],
           probeResult: null,
+          probeReady: Promise.resolve(null),
         }
       },
     },

@@ -16,6 +16,7 @@ function makeContext(runId = 1, timedOutAt = Date.now()): TimedOutProcessingCont
     appContext: null,
     audioChunks: [],
     probeResult: null,
+    probeReady: Promise.resolve(null),
     workMode: 'cloud_api',
   }
 }

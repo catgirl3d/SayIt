@@ -90,6 +90,7 @@ vi.mock('@/services/transcription/selectionAi', () => ({
 
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { testSeam } from './recorderTestSeam'
+import { recordingWindowAnswer } from './recordingWindowAnswer'
 import { OverlayService } from '../OverlayService'
 import type { CaptureEndpoint } from '@/services/micRouting'
 import { getDefault } from '@/services/defaults'
@@ -133,6 +134,7 @@ beforeEach(() => {
   harness.runtimeEvents.length = 0
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'get_recording_context') return harness.recordingContext
+    if (command === 'get_recording_window') return recordingWindowAnswer(harness.recordingContext)
     if (command === 'get_mic_mute_state') return { matched: false, muted: false }
     if (command === 'list_capture_endpoints') return harness.captureEndpoints()
     return 1

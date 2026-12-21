@@ -272,7 +272,7 @@ export class ResultDelivery {
     let outcome: InsertionOutcome
     try {
       outcome = await insertFinalText(
-        { runId, text, probe: run.probeResult, receivedAt: delivery.receivedAt },
+        { runId, text, probe: run.probeResult, probeReady: run.probeReady, receivedAt: delivery.receivedAt },
         this.services,
         this.ports,
       )

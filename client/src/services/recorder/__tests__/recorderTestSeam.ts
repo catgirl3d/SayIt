@@ -28,6 +28,7 @@ export function testSeam(recorder: RecorderOrchestrator) {
     set processingTimeoutId(value) { recorder['processingTimeout'].timerId = value },
     get cachedProbeResult() { return recorder['run'].probeResult },
     set cachedProbeResult(value) { recorder['run'].probeResult = value },
+    get probeReady() { return recorder['run'].probeReady },
     get currentActiveAppContext() { return recorder['run'].appContext },
     set currentActiveAppContext(value) { recorder['run'].appContext = value },
     get currentPromptResolution() { return recorder['run'].promptResolution },

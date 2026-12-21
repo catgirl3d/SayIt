@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
     appContext: null,
     probe: { editable: true, hwnd: '0x1', process: 'Editor', detail: 'editable' },
   },
+  appPromptRules: [] as unknown[],
 }))
 
 vi.mock('@/services/store', () => {
@@ -53,7 +54,7 @@ vi.mock('@/services/audio', () => ({
 }))
 vi.mock('@/services/audioFileService', () => ({ saveRecordingAudio: vi.fn() }))
 vi.mock('@/services/personalization/store', () => ({
-  getAppPromptRules: vi.fn(async () => []),
+  getAppPromptRules: vi.fn(async () => harness.appPromptRules),
   getUserStats: vi.fn(async () => ({ totalWords: 0, totalSessions: 0, domainWords: {}, appUsageCount: {} })),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => harness.invoke(...args) }))
@@ -76,6 +77,7 @@ import { getDefault } from '@/services/defaults'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { OverlayService } from '../OverlayService'
 import { testSeam } from './recorderTestSeam'
+import { recordingWindowAnswer } from './recordingWindowAnswer'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -120,11 +122,13 @@ function overlayPayloads(command: 'present_overlay' | 'update_overlay_state') {
 
 beforeEach(() => {
   harness.settings.clear()
+  harness.appPromptRules = []
   harness.events.clear()
   harness.addRuntimeEvent.mockClear()
   harness.addHistory.mockClear()
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'get_recording_context') return harness.recordingContext
+    if (command === 'get_recording_window') return recordingWindowAnswer(harness.recordingContext)
     if (command === 'get_mic_mute_state') return { matched: false, muted: false }
     if (command === 'list_capture_endpoints') return harness.listCaptureEndpoints()
     return 1
@@ -141,7 +145,15 @@ beforeEach(() => {
   harness.loadSelectionAiConfig.mockReset().mockResolvedValue(null)
 })
 
-describe('recording start without waiting for the recording context', () => {
+// Text context needs UI Automation, so with AI cleanup and context-aware writing both on,
+// provider.start still waits for the full capture. These tests cover the pre-start buffering, the
+// early release and Esc before start that stay reachable in that mode.
+describe('listening before provider.start while it waits for the full recording capture', () => {
+  beforeEach(() => {
+    harness.settings.set('aiEnabled', true)
+    harness.settings.set('contextAwareWritingEnabled', true)
+  })
+
   it('opens the microphone and connects while the context is still pending', async () => {
     const pending = holdRecordingContext()
     const recorder = await createRecorder()
@@ -413,6 +425,253 @@ describe('recording start without waiting for the recording context', () => {
       tickerStopped.mockRestore()
       listening.mockRestore()
       perf.mockRestore()
+      recorder.cleanup()
+    }
+  })
+})
+
+const WINDOW_CAPTURE = {
+  appContext: { hwnd: '42', processName: 'Notes.exe', windowTitle: 'Notes', windowClass: 'NotesWindow' },
+  probe: { editable: true, decisive: true, hwnd: '42', process: 'Notes.exe', detail: 'window', probeId: 1 },
+}
+
+const FULL_CAPTURE = {
+  appContext: { ...WINDOW_CAPTURE.appContext, controlType: 'Edit', automationId: 'editor' },
+  probe: { editable: true, decisive: true, hwnd: '42', process: 'Notes.exe', detail: 'full', probeId: 2 },
+}
+
+/** Answers get_recording_window with the given captures, one per call. */
+function answerRecordingWindows(...captures: unknown[]) {
+  const originalInvoke = harness.invoke.getMockImplementation()!
+  const queue = [...captures]
+  harness.invoke.mockImplementation((command: string, args?: unknown) => (
+    command === 'get_recording_window' ? Promise.resolve(queue.shift()) : originalInvoke(command, args)
+  ))
+}
+
+/** Holds the get_recording_context calls, one pending capture per call, in call order. */
+function holdRecordingContexts(count: number) {
+  const pending = Array.from({ length: count }, () => deferred<unknown>())
+  const queue = [...pending]
+  const originalInvoke = harness.invoke.getMockImplementation()!
+  harness.invoke.mockImplementation((command: string, args?: unknown) => (
+    command === 'get_recording_context' ? queue.shift()!.promise : originalInvoke(command, args)
+  ))
+  return pending
+}
+
+describe('recording start that does not wait for UI Automation', () => {
+  it('calls provider.start before the full capture resolves, with the window context', async () => {
+    answerRecordingWindows(WINDOW_CAPTURE)
+    const pending = holdRecordingContext()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+
+      const options = harness.provider.start.mock.calls[0][0] as { appContext: Record<string, unknown> }
+      expect(options.appContext).toEqual(WINDOW_CAPTURE.appContext)
+      expect(options.appContext).not.toHaveProperty('controlType')
+      expect(recorder.getState()).toBe('recording')
+      expect(testSeam(recorder).cachedProbeResult).toEqual(WINDOW_CAPTURE.probe)
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      recorder.cleanup()
+    }
+  })
+
+  it('stops right after a 1 s hold without waiting for the full capture', async () => {
+    let now = 100
+    const perf = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    answerRecordingWindows(WINDOW_CAPTURE)
+    const pending = holdRecordingContext()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const onData = harness.startCapture.mock.calls[0][1] as (buffer: ArrayBuffer) => void
+      const onFrame = harness.startCapture.mock.calls[0][3] as (frame: Int16Array) => void
+      onFrame(new Int16Array(16000).fill(100))
+      onData(new ArrayBuffer(2))
+
+      now = 1100
+      await testSeam(recorder).stopRecording()
+
+      expect(harness.provider.stop).toHaveBeenCalledTimes(1)
+      expect(recorder.getState()).toBe('processing')
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      perf.mockRestore()
+      recorder.cleanup()
+    }
+  })
+
+  it('caches the full probe for the run when the full capture lands', async () => {
+    answerRecordingWindows(WINDOW_CAPTURE)
+    const pending = holdRecordingContext()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      expect(testSeam(recorder).cachedProbeResult).toEqual(WINDOW_CAPTURE.probe)
+
+      pending.resolve(FULL_CAPTURE)
+      await vi.waitFor(() => expect(testSeam(recorder).cachedProbeResult).toEqual(FULL_CAPTURE.probe))
+      await expect(testSeam(recorder).probeReady).resolves.toEqual(FULL_CAPTURE.probe)
+      expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+        'info',
+        'recorder',
+        'Insertion probe cached at recording start',
+        expect.objectContaining({ probeId: 2 }),
+      )
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      recorder.cleanup()
+    }
+  })
+
+  it('does not cache an undecided window probe, and resolves probeReady with null when the full capture fails', async () => {
+    answerRecordingWindows({ ...WINDOW_CAPTURE, probe: { ...WINDOW_CAPTURE.probe, decisive: false } })
+    const pending = holdRecordingContext()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      expect(testSeam(recorder).cachedProbeResult).toBeNull()
+
+      pending.reject(new Error('uia failed'))
+
+      await expect(testSeam(recorder).probeReady).resolves.toBeNull()
+      expect(testSeam(recorder).cachedProbeResult).toBeNull()
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      recorder.cleanup()
+    }
+  })
+
+  it('waits for the full capture when the window capture fails', async () => {
+    const original = harness.invoke.getMockImplementation()!
+    harness.invoke.mockImplementation((command: string, args?: unknown) => (
+      command === 'get_recording_window' ? Promise.reject(new Error('window unavailable')) : original(command, args)
+    ))
+    const pending = holdRecordingContext()
+    const listening = listeningSpy()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(listening).toHaveBeenCalledTimes(1))
+      expect(harness.provider.start).not.toHaveBeenCalled()
+
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const options = harness.provider.start.mock.calls[0][0] as { appContext: Record<string, unknown> }
+      expect(options.appContext).toEqual(FULL_CAPTURE.appContext)
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      listening.mockRestore()
+      recorder.cleanup()
+    }
+  })
+
+  it('keeps a full capture that lands after the run ended out of the next run', async () => {
+    const secondWindow = { ...WINDOW_CAPTURE, probe: { ...WINDOW_CAPTURE.probe, hwnd: '99', probeId: 3 } }
+    answerRecordingWindows(WINDOW_CAPTURE, secondWindow)
+    const [first, second] = holdRecordingContexts(2)
+    const recorder = await createRecorder()
+    try {
+      const firstStart = recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      await firstStart
+      const firstProbeReady = testSeam(recorder).probeReady
+      await testSeam(recorder).cancelRecording(testSeam(recorder).activeRunId)
+      expect(recorder.getState()).toBe('idle')
+
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(2))
+      expect(testSeam(recorder).cachedProbeResult).toEqual(secondWindow.probe)
+
+      const staleProbe = { ...FULL_CAPTURE.probe, hwnd: 'stale', probeId: 4 }
+      first.resolve({ ...FULL_CAPTURE, probe: staleProbe })
+      // The first run's probeReady settles after its late capture was handled.
+      await expect(firstProbeReady).resolves.toEqual(staleProbe)
+
+      expect(testSeam(recorder).cachedProbeResult).toEqual(secondWindow.probe)
+    } finally {
+      first.resolve(FULL_CAPTURE)
+      second.resolve(FULL_CAPTURE)
+      recorder.cleanup()
+    }
+  })
+})
+
+describe('recording start that still waits for the full capture', () => {
+  async function expectStartWaitsForFullCapture() {
+    answerRecordingWindows(WINDOW_CAPTURE)
+    const pending = holdRecordingContext()
+    const listening = listeningSpy()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(listening).toHaveBeenCalledTimes(1))
+      expect(harness.provider.start).not.toHaveBeenCalled()
+
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const options = harness.provider.start.mock.calls[0][0] as { appContext: Record<string, unknown> }
+      expect(options.appContext).toEqual(FULL_CAPTURE.appContext)
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
+      listening.mockRestore()
+      recorder.cleanup()
+    }
+  }
+
+  it('waits when AI cleanup and context-aware writing are both on', async () => {
+    harness.settings.set('aiEnabled', true)
+    harness.settings.set('contextAwareWritingEnabled', true)
+
+    await expectStartWaitsForFullCapture()
+  })
+
+  it('waits when an enabled app rule matches on an automationId', async () => {
+    harness.appPromptRules = [{
+      id: 'notes',
+      appId: 'notes',
+      name: 'Notes',
+      enabled: true,
+      promptAppend: '',
+      matcher: { processNames: [], windowTitleIncludes: [], windowClasses: [], automationIds: ['editor'] },
+    }]
+
+    await expectStartWaitsForFullCapture()
+  })
+
+  it('does not wait for a disabled automationId rule', async () => {
+    harness.appPromptRules = [{
+      id: 'notes',
+      appId: 'notes',
+      name: 'Notes',
+      enabled: false,
+      promptAppend: '',
+      matcher: { processNames: [], windowTitleIncludes: [], windowClasses: [], automationIds: ['editor'] },
+    }]
+    answerRecordingWindows(WINDOW_CAPTURE)
+    const pending = holdRecordingContext()
+    const recorder = await createRecorder()
+    const starting = recorder.startRecording()
+    try {
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+    } finally {
+      pending.resolve(FULL_CAPTURE)
+      await starting
       recorder.cleanup()
     }
   })

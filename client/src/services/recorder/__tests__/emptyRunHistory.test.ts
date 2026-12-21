@@ -78,6 +78,7 @@ function makeRun(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
     appContext: APP_CONTEXT,
     audioChunks: [new ArrayBuffer(4), new ArrayBuffer(8)],
     probeResult: null,
+    probeReady: Promise.resolve(null),
     ...overrides,
   }
 }

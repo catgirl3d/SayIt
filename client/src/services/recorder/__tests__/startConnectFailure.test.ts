@@ -71,6 +71,7 @@ import { getDefault } from '@/services/defaults'
 import { WebSocketConnectError } from '@/services/runtimeConfig'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 import { testSeam } from './recorderTestSeam'
+import { recordingWindowAnswer } from './recordingWindowAnswer'
 
 type CaptureResult = { label: string; deviceId: string; groupId: string }
 
@@ -114,6 +115,7 @@ beforeEach(() => {
   harness.addRuntimeEvent.mockClear()
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'get_recording_context') return harness.recordingContext
+    if (command === 'get_recording_window') return recordingWindowAnswer(harness.recordingContext)
     if (command === 'get_mic_mute_state') return { matched: false, muted: false }
     if (command === 'list_capture_endpoints') return harness.listCaptureEndpoints()
     return 1

@@ -1,4 +1,5 @@
 import * as bridge from '../bridge'
+import type { RecordingCapture } from '../bridge'
 import { stopCapture } from '../audio'
 import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type ASRResult, type FinalResult, type WorkMode } from '../transcription'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
@@ -25,6 +26,7 @@ import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
 import type { PromptResolution } from '../personalization/types'
+import { appRulesNeedUia } from '../personalization/promptRouter'
 import type { RecorderState, SubtitleOverlayPayload } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
@@ -97,6 +99,18 @@ interface PreparedStartContext {
   normalizedContext: NormalizedRecordingContext
   promptResolution: PromptResolution
   selectionAiConfig: Awaited<ReturnType<typeof loadSelectionAiConfig>>
+}
+
+/** The native side always answers with both parts. A null app context passes as no context. */
+function isRecordingCapture(value: unknown): value is RecordingCapture {
+  if (typeof value !== 'object' || value === null || !('appContext' in value)) return false
+  const { probe } = value as { probe?: unknown }
+  return typeof probe === 'object' && probe !== null
+}
+
+function appContextOf(capture: unknown) {
+  if (!isRecordingCapture(capture)) throw new Error('malformed recording capture')
+  return capture.appContext as unknown as ActiveAppContext
 }
 
 export class RecorderOrchestrator {
@@ -845,9 +859,9 @@ export class RecorderOrchestrator {
   /**
    * Outer safety net for a start that throws before the microphone opens.
    *
-   * Everything after openRunCapture runs inside startRecordingInner's own try, including the
-   * context capture, prompt routing and the selection lookup through prepareStartContext. The
-   * synchronous setup before it — the overlay, the microphone monitor and the insertion-target
+   * Everything after openRunCapture runs inside startRecordingInner's own try, including the wait
+   * for the start context, prompt routing and the selection lookup through prepareStartContext.
+   * The synchronous setup before it — the overlay, the microphone monitor and the insertion-target
    * capture — can still throw out of startRecordingInner. Such a throw used to escape through
    * `void this.startRecording()` and leave the start handshake set forever, so every later PTT
    * press was ignored until restart. Release it and return to idle for any setup failure.
@@ -1029,17 +1043,24 @@ export class RecorderOrchestrator {
     // AI is the only consumer of editor text. If cleanup is off, do not read the text even when
     // the preference remains enabled, so the privacy boundary matches actual behavior.
     const includeTextContext = this.settings.current.contextAwareWriting && this.settings.current.aiEnabled
+    // Prompt routing matches process name, window title and window class, which the window
+    // capture has without UI Automation. Only editor text, the selection lookup that depends on it
+    // and a rule that matches on an automationId need UI Automation before provider.start.
+    const needsUiaBeforeStart = includeTextContext || appRulesNeedUia(this.settings.current.appPromptRules)
 
-    // The accumulator must be clean before the microphone opens: audio captured while the
-    // context is pending belongs to this recording, and a later reset would wipe it.
+    // The accumulator must be clean before the microphone opens: audio captured before
+    // provider.start belongs to this recording, and a later reset would wipe it.
     this.preStartAudio.discard()
     this.recording.reset()
     resetWaveformBarState(this.overlayWaveState, this.overlayService.getBarCount(), 3)
 
-    // Context capture, the provider connection and the microphone start in parallel. Only
-    // provider.start waits for the context: prompt routing, the selection service and the text
-    // context depend on it, while connect() does not.
-    const contextSetup = this.prepareStartContext({ runId, includeTextContext }).then(
+    // The window capture, the full UI Automation capture, the provider connection and the
+    // microphone start in parallel. Only provider.start waits for the start context, and it waits
+    // for the window capture alone unless needsUiaBeforeStart: UI Automation waits on the target
+    // application, so a busy app would otherwise hold recognition back for seconds. connect() waits
+    // for neither.
+    const captures = this.beginRecordingCaptures(runId, includeTextContext)
+    const contextSetup = this.prepareStartContext({ runId, needsUiaBeforeStart, ...captures }).then(
       (value) => ({ ok: true as const, value }),
       (error) => ({ ok: false as const, error }),
     )
@@ -1114,7 +1135,8 @@ export class RecorderOrchestrator {
         })
       }
 
-      // The listening presentation: the same condition as before, minus the context.
+      // The listening presentation needs only the microphone and the provider connection, not the
+      // start context.
       this.run.startPerf = performance.now()
       if (!this.transition('recording')) {
         this.startHandshake.release()
@@ -1195,7 +1217,8 @@ export class RecorderOrchestrator {
       this.preStartAudio.flush((buffer) => provider.sendAudio(buffer))
       addRuntimeEvent('info', 'recorder', 'Start sent; audio capture beginning')
 
-      // Check if PTT up arrived while the context was still pending.
+      // Check if PTT up arrived before provider.start: while it waited for the microphone, the
+      // connection or the start context.
       if (this.run.earlyReleaseAtPerf !== null) {
         await this.stopRecording()
         return
@@ -1211,37 +1234,116 @@ export class RecorderOrchestrator {
   }
 
   /**
-   * Captures and resolves everything provider.start needs, while the microphone and the
-   * provider connection start in parallel. Prompt routing and the selection service need the
-   * captured context, so they run here instead of blocking the listening presentation.
+   * Requests both native captures of the recording target in the same tick, and caches the run's
+   * insertion probe from them.
+   *
+   * The window capture answers from Win32 data alone. The full capture also reads UI Automation,
+   * which waits on the target application. Their handlers are attached here, so a rejection is
+   * never unhandled even when provider.start does not wait for the full capture.
+   *
+   * `run.probeResult` is set from the window probe at once when that probe is decisive, and from
+   * the full probe when it lands. `run.probeReady` resolves with the full probe, or null when the
+   * full capture fails.
+   */
+  private beginRecordingCaptures(runId: number, includeTextContext: boolean) {
+    const windowCapture = bridge.getRecordingWindow()
+    const fullCapture = bridge.getRecordingContext(includeTextContext)
+    void windowCapture.then(
+      (capture) => this.cacheWindowProbe(runId, capture),
+      () => undefined,
+    )
+    this.run.probeReady = fullCapture.then(
+      (capture) => this.cacheFullProbe(runId, capture),
+      () => null,
+    )
+    return { windowCapture, fullCapture }
+  }
+
+  /**
+   * An undecided window probe may rest on the process-name fallback only, so it is never cached:
+   * the insertion waits for the full probe instead. A decisive one cannot change when UI
+   * Automation answers. A full probe that landed first is kept. A capture of a finished run must
+   * not write into a newer one.
+   */
+  private cacheWindowProbe(runId: number, capture: unknown) {
+    if (!isRecordingCapture(capture)) return
+    const probe = capture.probe as unknown as ProbeResult
+    if (!probe.decisive || !this.isRunCurrent(runId) || this.run.probeResult !== null) return
+    this.run.probeResult = probe
+    this.logCachedProbe(probe, 'window')
+  }
+
+  private cacheFullProbe(runId: number, capture: unknown): ProbeResult | null {
+    if (!isRecordingCapture(capture)) return null
+    const probe = capture.probe as unknown as ProbeResult
+    if (this.isRunCurrent(runId)) {
+      this.run.probeResult = probe
+      this.logCachedProbe(probe, 'full')
+    }
+    return probe
+  }
+
+  private logCachedProbe(probe: ProbeResult, source: 'window' | 'full') {
+    addRuntimeEvent('info', 'recorder', 'Insertion probe cached at recording start', {
+      source,
+      probeId: probe.probeId,
+      hwnd: probe.hwnd,
+      focusHwnd: probe.focusHwnd,
+      editable: probe.editable,
+      decisive: probe.decisive,
+      process: probe.process,
+      verdict: probe.verdict,
+    })
+  }
+
+  /**
+   * Resolves everything provider.start needs, while the microphone and the provider connection
+   * start in parallel. Prompt routing and the selection service need the captured context, so
+   * they run here instead of blocking the listening presentation.
+   *
+   * The context comes from the window capture, so a busy target application cannot delay the
+   * start, unless `needsUiaBeforeStart`: the text context and automationId rules need the full
+   * capture. If the window capture fails, the start waits for the full capture as it did before
+   * there was a window capture.
    */
   private async prepareStartContext(input: {
     runId: number
-    includeTextContext: boolean
+    needsUiaBeforeStart: boolean
+    windowCapture: Promise<RecordingCapture>
+    fullCapture: Promise<RecordingCapture>
   }): Promise<PreparedStartContext> {
-    let activeAppContext: ActiveAppContext | null
+    let activeAppContext: ActiveAppContext | null = null
     let recordingContextFailed = false
-    try {
-      const recordingContext = await bridge.getRecordingContext(input.includeTextContext)
-      // A canceled or superseded start must not write its capture into a newer run.
-      if (!this.isRunCurrent(input.runId)) {
-        throw new Error('recording start was superseded')
+    let windowCaptured = false
+    if (!input.needsUiaBeforeStart) {
+      try {
+        const windowCapture = await input.windowCapture
+        // A canceled or superseded start must not write its capture into a newer run.
+        if (!this.isRunCurrent(input.runId)) {
+          throw new Error('recording start was superseded')
+        }
+        activeAppContext = appContextOf(windowCapture)
+        windowCaptured = true
+      } catch (error) {
+        if (!this.isRunCurrent(input.runId)) throw error
+        addRuntimeEvent('warn', 'recorder', 'Recording window capture failed; waiting for the full capture', {
+          error: String(error),
+        })
       }
-      activeAppContext = recordingContext.appContext as unknown as ActiveAppContext
-      this.run.probeResult = recordingContext.probe as unknown as ProbeResult
-      addRuntimeEvent('info', 'recorder', 'Insertion probe cached at recording start', {
-        probeId: this.run.probeResult.probeId,
-        hwnd: this.run.probeResult.hwnd,
-        focusHwnd: this.run.probeResult.focusHwnd,
-        editable: this.run.probeResult.editable,
-        process: this.run.probeResult.process,
-        verdict: this.run.probeResult.verdict,
-      })
-    } catch (error) {
-      if (!this.isRunCurrent(input.runId)) throw error
-      activeAppContext = null
-      this.run.probeResult = null
-      recordingContextFailed = true
+    }
+    if (!windowCaptured) {
+      try {
+        const recordingContext = await input.fullCapture
+        // A canceled or superseded start must not write its capture into a newer run.
+        if (!this.isRunCurrent(input.runId)) {
+          throw new Error('recording start was superseded')
+        }
+        activeAppContext = appContextOf(recordingContext)
+      } catch (error) {
+        if (!this.isRunCurrent(input.runId)) throw error
+        activeAppContext = null
+        recordingContextFailed = true
+      }
     }
     const normalizedContext = normalizeRecordingContext(activeAppContext, {
       featureOn: this.settings.current.contextAwareWriting,
@@ -1402,7 +1504,7 @@ export class RecorderOrchestrator {
   /** The stopped run as its result will need it, now or after a timeout. Read synchronously, so a
    *  later await cannot mix in another run. */
   private snapshotRun(): RunSnapshot {
-    const { promptResolution, appContext, probeResult } = this.run
+    const { promptResolution, appContext, probeResult, probeReady } = this.run
     return {
       runId: this.activeRunId,
       workMode: this.provider.mode,
@@ -1410,6 +1512,7 @@ export class RecorderOrchestrator {
       promptResolution: promptResolution ? { ...promptResolution } : null,
       appContext: appContext ? { ...appContext } : null,
       probeResult: probeResult ? { ...probeResult } : null,
+      probeReady,
     }
   }
 
