@@ -229,6 +229,15 @@ interface SegmentSpan {
   readonly endedAt: number
 }
 
+/** Own counters for the finished-recording listening summary; independent of the pipeline trace. */
+interface ListeningRunStats {
+  startedAt: number
+  sent: number
+  shortSpeech: number
+  shortSpeechMs: number
+  stallCuts: number
+}
+
 interface SegmentJob extends SegmentSpan {
   audio: Uint8Array
   runId: number | null
@@ -408,7 +417,7 @@ export class SystemAudioSession {
   private pendingOverlay: OverlayDelivery | null = null
   private overlayFailure: unknown = null
   private plan: SegmentPlan = segmentPlan(DEFAULT_SEGMENT_SECONDS)
-  private segmenter = new SubtitleSegmenter(this.plan)
+  private segmenter = this.createSegmenter()
   // Fixed per start: the overlay window is sized once, so the layout must not change under a running session.
   private dual = false
   // Experimental opt-in (systemAudio.deepgramLeadingContext), read once per start like the other settings. Off by
@@ -435,6 +444,7 @@ export class SystemAudioSession {
   private publishedAsrJob = 0
   private activeRunId: number | null = null
   private lastFrameAt = 0
+  private listeningRun: ListeningRunStats | null = null
   private gapTimer: ReturnType<typeof setTimeout> | null = null
   private processingTimer: ReturnType<typeof setTimeout> | null = null
   private captionTimer: ReturnType<typeof setTimeout> | null = null
@@ -635,11 +645,19 @@ export class SystemAudioSession {
     const original = result.asrText.trim()
     const comparableTranslation = result.llmText.replace(/\s+/g, ' ').trim()
     const comparableSource = result.asrText.replace(/\s+/g, ' ').trim()
-    if (result.aiStatus !== 'applied' || !comparableTranslation) {
+    // An older or custom provider may omit the execution status; the caption still has no applied
+    // translation, and the diagnostic reason must stay one of the named codes.
+    const aiStatus = result.aiStatus ?? 'unavailable'
+    if (aiStatus !== 'applied' || !comparableTranslation) {
+      const reason = aiStatus !== 'applied' ? aiStatus : 'empty_translation'
       // The AI produced no translation. Show what was heard, marked as untranslated, and keep listening.
-      failRun(runId, 'rejected', result.aiStatus !== 'applied' ? result.aiStatus : 'empty translation')
+      failRun(runId, 'rejected', reason)
       this.recordTranscriptOutcome(transcript, original, null, true)
       if (this.recordFailure(t('systemAudio.translationFailed'))) return false
+      addRuntimeEvent('info', 'system-audio', 'Subtitle shown untranslated', {
+        reason,
+        asrChars: result.asrText.length,
+      })
       this.publishCaption(original, generation, undefined, undefined, t('systemAudio.untranslated'), '', phraseId)
       return true
     }
@@ -649,6 +667,12 @@ export class SystemAudioSession {
     // A translation identical to the transcript is speech already in the target language, a name, a number,
     // or an AI echoing its input when its answer was empty. Never present it as a translation.
     const identical = comparableTranslation === comparableSource
+    if (identical) {
+      addRuntimeEvent('info', 'system-audio', 'Subtitle shown untranslated', {
+        reason: 'identical',
+        asrChars: result.asrText.length,
+      })
+    }
     this.recordTranscriptOutcome(transcript, original, identical ? null : caption, identical)
     this.publishCaption(caption, generation, traceRunId, traceRunId === null ? undefined : this.finishDetails(result, caption),
       identical ? t('systemAudio.untranslated') : '', this.dual && !identical ? original : '', phraseId)
@@ -907,7 +931,7 @@ export class SystemAudioSession {
         ])
         if (generation !== this.generation) return
         this.plan = segmentPlan(maxSegmentSeconds)
-        this.segmenter = new SubtitleSegmenter(this.plan)
+        this.segmenter = this.createSegmenter()
         this.dual = dual && !asrOnly
         this.deepgramLeadingContext = deepgramLeadingContext === true
         if (this.freshStart) {
@@ -990,8 +1014,13 @@ export class SystemAudioSession {
           const jobId = this.activeJob
           setPipelineActivity({ phase: 'listening', stageStartedAt: null })
           const cut = this.activeCut
-          const text = this.batchCaptionText(result.asrText.trim(), cut)
+          const raw = result.asrText.trim()
+          const text = this.batchCaptionText(raw, cut)
           if (!text) {
+            addRuntimeEvent('info', 'system-audio', 'Subtitle fragment empty', {
+              reason: raw ? 'cut_marker_only' : 'no_text',
+              speechMs: this.spanSpeechMs(),
+            })
             failRun(this.activeRunId, 'empty')
             return
           }
@@ -1040,10 +1069,16 @@ export class SystemAudioSession {
         },
         onError: (message) => {
           if (generation !== this.generation) return
-          const reason = describeProviderError(message).message
+          const described = describeProviderError(message)
+          const reason = described.message
           // An error outside any job (connection, readiness) cannot be skipped over.
           if (!this.activeJob) { this.fail(reason); return }
           failRun(this.activeRunId, 'failed', reason)
+          addRuntimeEvent('warn', 'system-audio', 'Subtitle fragment skipped', {
+            reason: 'recognition_error',
+            speechMs: this.spanSpeechMs(),
+            code: described.code,
+          })
           this.skipFragment(generation, reason, reason)
         },
         onWarning: (code) => this.acceptAsrWarning(generation, code),
@@ -1130,6 +1165,9 @@ export class SystemAudioSession {
       const captureId = ++sequence
       this.captureId = captureId
       this.captureStartIssued = false
+      // The run starts before the frame listener exists: frames may arrive before start_system_audio_capture
+      // resolves, and a failure while it is pending still writes the summary.
+      this.beginListeningRun()
       for (const [event, handler] of [
         ['system-audio-frame', (payload: unknown) => this.receiveFrame(payload as SystemAudioFrame, generation, captureId)],
         ['system-audio-live-idle', (payload: unknown) => this.receiveLiveIdle(payload as SystemAudioLiveIdle, generation, captureId)],
@@ -1191,9 +1229,7 @@ export class SystemAudioSession {
         this.recoverLiveAfterDiscontinuity()
         return
       }
-      this.resetSegment()
-      this.publish({ ...NO_CAPTION, warning: t('systemAudio.discontinuity') })
-      addRuntimeEvent('warn', 'system-audio', 'Audio gap; unfinished speech discarded, listening continues')
+      this.closeSpeechAtDiscontinuity()
     }
 
     const now = Date.now()
@@ -1681,6 +1717,9 @@ export class SystemAudioSession {
       return
     }
     if (this.segmenter.isSpeechOpen()) noteSpeechFrameGap(gapMs)
+    // A continuation with no buffered frames or only silence has no speech to cut; counting it
+    // would add a stall cut that never closed a segment.
+    if (this.listeningRun && this.segmenter.speechOpenMs() > 0) this.listeningRun.stallCuts += 1
     const sealed = this.segmenter.closeGap()
     if (sealed) this.enqueueSegment(sealed)
     this.lastFrameAt = 0
@@ -1702,6 +1741,7 @@ export class SystemAudioSession {
       contextAudio: segment.contextAudio,
     })
     this.queuedBytes += segment.audio.byteLength
+    if (this.listeningRun) this.listeningRun.sent += 1
     this.publishQueueDepth()
     this.processNext()
   }
@@ -1709,16 +1749,25 @@ export class SystemAudioSession {
   // Captions older than the speech now playing are worthless, so when processing falls behind the oldest waiting
   // speech is dropped to bound the backlog; the session keeps listening.
   private dropOldestToFit(incomingBytes: number) {
-    let dropped = false
+    let droppedPieces = 0
+    let droppedSpeechMs = 0
     while (this.queue.length && this.queuedBytes + incomingBytes > MAX_PENDING_BYTES) {
       const oldest = this.queue.shift()!
       this.queuedBytes -= oldest.audio.byteLength
       failRun(oldest.runId, 'failed', 'dropped: processing is behind playback')
-      dropped = true
+      droppedPieces += 1
+      droppedSpeechMs += Math.max(0, oldest.endedAt - oldest.startedAt)
     }
-    if (dropped) this.publish({ warning: this.liveSelected
-      ? this.currentWarning(t('systemAudio.behind'))
-      : t('systemAudio.behind') })
+    if (droppedPieces) {
+      addRuntimeEvent('warn', 'system-audio', 'Subtitle speech dropped', {
+        reason: 'recognition_behind',
+        pieces: droppedPieces,
+        speechMs: droppedSpeechMs,
+      })
+      this.publish({ warning: this.liveSelected
+        ? this.currentWarning(t('systemAudio.behind'))
+        : t('systemAudio.behind') })
+    }
   }
 
   // Ends the active job and, once the provider is done with its callback, starts the next queued one.
@@ -1752,6 +1801,9 @@ export class SystemAudioSession {
   // with onError immediately followed by onDone (or without onDone at all); finishJob makes either order safe,
   // because the trailing onDone finds no active job.
   private skipFragment(generation: number, failure: string, reason = failure) {
+    // The piece is skipped, not left in flight: when this failure ends the run, the summary must not
+    // count it as cancelled.
+    this.activeJob = 0
     if (this.recordFailure(failure)) return
     const fragmentWarning = t('systemAudio.fragmentSkipped', { reason })
     this.publish({ warning: this.liveSelected ? this.currentWarning(fragmentWarning) : fragmentWarning })
@@ -1786,6 +1838,10 @@ export class SystemAudioSession {
         failRun(this.activeRunId, 'timeout', t('systemAudio.timeout'))
         this.activeRunId = null
       }
+      addRuntimeEvent('warn', 'system-audio', 'Subtitle fragment skipped', {
+        reason: 'timeout',
+        speechMs: this.spanSpeechMs(),
+      })
       // Abandon the stuck run: after cancel() the provider drops anything it still returns for it.
       this.provider?.cancel()
       this.skipFragment(generation, t('systemAudio.timeout'), t('systemAudio.timeoutReason'))
@@ -1871,7 +1927,7 @@ export class SystemAudioSession {
           asrText: result.asrText,
           asrMs: result.asrMs,
           durationSec: result.durationSec,
-          speechMs: this.activeSpan ? Math.max(0, this.activeSpan.endedAt - this.activeSpan.startedAt) : 0,
+          speechMs: this.spanSpeechMs(),
           context: this.activeContext,
           asrEngine: result.asrEngine,
           asrModel: result.asrModel,
@@ -1882,17 +1938,26 @@ export class SystemAudioSession {
     this.translationBacklogMs += job.speechMs
     // Translations older than the speech now playing are worthless; drop the oldest waiting ones to bound the
     // backlog, mirroring dropOldestToFit, and keep listening.
-    let dropped = false
+    let droppedPieces = 0
+    let droppedSpeechMs = 0
     while (this.translations.length && this.translationBacklogMs > MAX_TRANSLATION_BACKLOG_MS) {
       const oldest = this.translations.shift()!
       this.translationBacklogMs -= oldest.speechMs
       failRun(oldest.runId, 'failed', 'dropped: translation is behind playback')
       this.recordUnfinishedTranscript(oldest)
-      dropped = true
+      droppedPieces += 1
+      droppedSpeechMs += oldest.speechMs
     }
-    if (dropped) this.publish({ warning: this.liveSelected
-      ? this.currentWarning(t('systemAudio.behind'))
-      : t('systemAudio.behind') })
+    if (droppedPieces) {
+      addRuntimeEvent('warn', 'system-audio', 'Subtitle speech dropped', {
+        reason: 'translation_behind',
+        pieces: droppedPieces,
+        speechMs: droppedSpeechMs,
+      })
+      this.publish({ warning: this.liveSelected
+        ? this.currentWarning(t('systemAudio.behind'))
+        : t('systemAudio.behind') })
+    }
     this.publishQueueDepth()
   }
 
@@ -1961,6 +2026,55 @@ export class SystemAudioSession {
       job.journalSequence === undefined ? undefined : { sequence: job.journalSequence, span: job.sourceSpan })) return
     if (!this.activeJob) setPipelineActivity({ phase: 'listening', stageStartedAt: null })
     this.pumpTranslation()
+  }
+
+  // A real captured audio gap ends the utterance. The speech heard before it is submitted like any
+  // other closed piece, the settled caption and its hold stay untouched, and the marked frame opens
+  // the next segment. Clearing the receive timer keeps it from sealing that next segment.
+  private closeSpeechAtDiscontinuity() {
+    const speechMs = this.segmenter.speechOpenMs()
+    if (this.gapTimer) clearTimeout(this.gapTimer)
+    this.gapTimer = null
+    const sealed = this.segmenter.closeDiscontinuity()
+    if (sealed) this.enqueueSegment(sealed)
+    this.lastFrameAt = 0
+    addRuntimeEvent('warn', 'system-audio', 'Subtitle audio gap', { speechMs, sent: sealed !== null })
+  }
+
+  private beginListeningRun() {
+    if (this.liveSelected || this.listeningRun) return
+    this.listeningRun = { startedAt: Date.now(), sent: 0, shortSpeech: 0, shortSpeechMs: 0, stallCuts: 0 }
+  }
+
+  private endListeningRun() {
+    const run = this.listeningRun
+    if (!run) return
+    this.listeningRun = null
+    // Count unfinished pieces before the caller empties the queues.
+    const cancelled = this.queue.length + this.translations.length
+      + (this.activeJob ? 1 : 0) + (this.translating ? 1 : 0)
+    addRuntimeEvent('info', 'system-audio', 'Subtitle listening summary', {
+      listenedSec: Math.max(0, Math.round((Date.now() - run.startedAt) / 1000)),
+      sent: run.sent,
+      shortSpeech: run.shortSpeech,
+      shortSpeechMs: run.shortSpeechMs,
+      stallCuts: run.stallCuts,
+      cancelled,
+    })
+  }
+
+  private spanSpeechMs(): number {
+    return this.activeSpan ? Math.max(0, this.activeSpan.endedAt - this.activeSpan.startedAt) : 0
+  }
+
+  private countShortSpeech(speechMs: number) {
+    if (!this.listeningRun) return
+    this.listeningRun.shortSpeech += 1
+    this.listeningRun.shortSpeechMs += speechMs
+  }
+
+  private createSegmenter() {
+    return new SubtitleSegmenter(this.plan, (speechMs) => this.countShortSpeech(speechMs))
   }
 
   private resetSegment() {
@@ -2095,6 +2209,7 @@ export class SystemAudioSession {
     }
     const generation = ++this.generation
     const needsLiveClose = this.liveRequested || this.liveSession !== null
+    this.endListeningRun()
     this.clearWork(needsLiveClose)
     this.publish({ state: 'error', ...NO_CAPTION, error: message, warning: this.currentWarning() })
     addRuntimeEvent('warn', 'system-audio', 'Subtitle session interrupted', { message, detail })
@@ -2111,6 +2226,7 @@ export class SystemAudioSession {
     if (this.snapshot.state !== 'listening') return
     const generation = ++this.generation
     const needsLiveClose = this.liveRequested || this.liveSession !== null
+    this.endListeningRun()
     this.clearWork(needsLiveClose)
     this.publish({ state: 'paused', ...NO_CAPTION, warning: this.currentWarning() })
     try {
@@ -2147,6 +2263,7 @@ export class SystemAudioSession {
     if (this.snapshot.state === 'idle') return
     const generation = ++this.generation
     this.publish({ state: 'stopping', ...NO_CAPTION, error: '', warning: this.currentWarning() })
+    this.endListeningRun()
     this.clearWork(this.liveRequested || this.liveSession !== null)
     const operation = this.release()
     this.stopping = operation

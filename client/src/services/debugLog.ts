@@ -37,6 +37,18 @@ const INSERTION_EVENT = /(Paste decision|External text insertion|fallback|Target
 // terminator that owns the decision (see services/transcription/aiOutcome.ts, which writes this same message).
 // Its source is the work mode or 'history', so the per-source allowlists below cannot match it.
 const AI_OUTCOME_EVENT = 'ai.outcome'
+// Subtitle drop diagnostics are info by design (the listening summary runs once per run, empty or
+// identical captions are expected states), yet they are the only record of why subtitle speech was
+// not shown. Keep this list narrow: every message admitted here reaches the persistent log.
+const SUBTITLE_DIAGNOSTIC_INFO = new Set([
+  'Subtitle fragment empty',
+  'Subtitle shown untranslated',
+  'Subtitle listening summary',
+])
+
+function isSubtitleDiagnosticInfo(source: string, message: string): boolean {
+  return source === 'system-audio' && SUBTITLE_DIAGNOSTIC_INFO.has(message)
+}
 
 let totalAudioBytes = 0
 
@@ -54,6 +66,7 @@ function shouldMirrorPayload(payload: unknown): boolean {
 
     return source === 'recorder' && RECORDER_KEY_EVENT.test(message)
       || source === 'websocket' && WEBSOCKET_KEY_EVENT.test(message)
+      || isSubtitleDiagnosticInfo(source, message)
       || source === 'backend'
       // update is let through entirely: the whole update chain is invisible to the user (background check,
       // background download, install on exit), so when something goes wrong the log is the only clue. The
@@ -78,6 +91,7 @@ function shouldKeepRuntimeEvent(event: RuntimeEvent): boolean {
   // can only rely on the log.
   if (event.source === 'update') return true
   if (event.message === AI_OUTCOME_EVENT) return true
+  if (isSubtitleDiagnosticInfo(event.source, event.message)) return true
   if (event.source === 'websocket') {
     return WEBSOCKET_KEY_EVENT.test(event.message)
   }

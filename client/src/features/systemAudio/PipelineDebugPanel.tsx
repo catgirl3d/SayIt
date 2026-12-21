@@ -101,7 +101,7 @@ function withAsrOnly(label: string, asrOnly: boolean | undefined, mark: string) 
 const WARNING_CLASS = 'text-amber-600 dark:text-amber-300'
 
 function isProblemCloseReason(reason: SegmentCloseReason) {
-  return reason === 'dropout'
+  return reason === 'dropout' || reason === 'discontinuity'
 }
 
 export default function PipelineDebugPanel() {
@@ -253,7 +253,7 @@ export default function PipelineDebugPanel() {
 
         <section className="space-y-2">
           <h3 className="text-xs font-semibold">{t('systemAudio.debug.cutReasons')}</h3>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
             {SEGMENT_CLOSE_REASONS.map((reason) => (
               <div key={reason} className="rounded-md bg-muted px-2 py-1.5">
                 <div className="text-xs text-muted-foreground">{t(`systemAudio.debug.close.${reason}`)}</div>

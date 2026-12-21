@@ -10,8 +10,9 @@ export type PipelinePhase = 'idle' | 'listening' | 'speech' | 'asr' | 'translati
  * - cap: it reached the maximum length without a pause and was cut at its quietest point.
  * - gap: frames stopped arriving after silence (playback stopped).
  * - dropout: frames stopped arriving while the last frame was still voiced, so speech was cut mid-way.
+ * - discontinuity: Windows reported a real audio gap; the speech heard before it was closed and sent.
  */
-export const SEGMENT_CLOSE_REASONS = ['silence', 'pause', 'cap', 'gap', 'dropout'] as const
+export const SEGMENT_CLOSE_REASONS = ['silence', 'pause', 'cap', 'gap', 'dropout', 'discontinuity'] as const
 export type SegmentCloseReason = typeof SEGMENT_CLOSE_REASONS[number]
 
 export interface PipelineActivity {

@@ -420,6 +420,114 @@ fn capture_clock_regressed(start_unix_us: u64, previous_end_unix_us: u64) -> boo
     start_unix_us.saturating_add(CAPTURE_TIME_BACKWARD_TOLERANCE_US) < previous_end_unix_us
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioPacketFlag {
+    None,
+    Glitch,
+    Loss { lost_samples: u64 },
+    Rewind,
+}
+
+const AUDIO_LOSS_MAX_LINES: u32 = 20;
+
+/// DATA_DISCONTINUITY statistics of one capture session. A glitch flag is only counted. A real loss
+/// gets one warn line, at most AUDIO_LOSS_MAX_LINES per session; the summary counts every one.
+/// Loss means the reader left the buffer unread for longer than the buffer holds. After that stall
+/// the backlog drains, and the buffer can read empty a few times before the flagged loss packet
+/// arrives, so a loss line reports the longest poll gap and packet batch of the current and the
+/// previous non-empty stretch. Older delays did not cause the loss and are left to the summary.
+#[derive(Default)]
+struct AudioFlagStats {
+    session_id: u64,
+    glitches: u64,
+    losses: u64,
+    rewinds: u64,
+    lost_ms: f64,
+    loss_lines: u32,
+    backlog_poll_gap_ms: u64,
+    backlog_batch_ms: u64,
+    previous_poll_gap_ms: u64,
+    previous_batch_ms: u64,
+    max_poll_gap_ms: u64,
+    max_batch_ms: u64,
+}
+
+impl AudioFlagStats {
+    fn new(session_id: u64) -> Self {
+        Self {
+            session_id,
+            ..Self::default()
+        }
+    }
+
+    fn observe_poll(&mut self, gap_ms: u64, caught_up: bool) {
+        self.max_poll_gap_ms = self.max_poll_gap_ms.max(gap_ms);
+        if caught_up {
+            // The buffer can read empty several polls in a row; only the first one ends a stretch.
+            if self.backlog_poll_gap_ms > 0 || self.backlog_batch_ms > 0 {
+                self.previous_poll_gap_ms = self.backlog_poll_gap_ms;
+                self.previous_batch_ms = self.backlog_batch_ms;
+                self.backlog_poll_gap_ms = 0;
+                self.backlog_batch_ms = 0;
+            }
+        } else {
+            self.backlog_poll_gap_ms = self.backlog_poll_gap_ms.max(gap_ms);
+        }
+    }
+
+    fn observe_batch(&mut self, batch_ms: u64) {
+        self.max_batch_ms = self.max_batch_ms.max(batch_ms);
+        self.backlog_batch_ms = self.backlog_batch_ms.max(batch_ms);
+    }
+
+    fn record(&mut self, flag: AudioPacketFlag, sample_rate: u32) -> Option<String> {
+        let (kind, lost_ms) = match flag {
+            AudioPacketFlag::None => return None,
+            AudioPacketFlag::Glitch => {
+                self.glitches += 1;
+                return None;
+            }
+            AudioPacketFlag::Loss { lost_samples } => {
+                self.losses += 1;
+                ("gap", lost_samples as f64 * 1000.0 / f64::from(sample_rate))
+            }
+            AudioPacketFlag::Rewind => {
+                self.rewinds += 1;
+                ("rewind", 0.0)
+            }
+        };
+        self.lost_ms += lost_ms;
+        if self.loss_lines >= AUDIO_LOSS_MAX_LINES {
+            return None;
+        }
+        self.loss_lines += 1;
+        let poll_gap_ms = self.backlog_poll_gap_ms.max(self.previous_poll_gap_ms);
+        let batch_ms = self.backlog_batch_ms.max(self.previous_batch_ms);
+        // Start a fresh episode so a later loss reports its own stall, not this one.
+        self.backlog_poll_gap_ms = 0;
+        self.backlog_batch_ms = 0;
+        self.previous_poll_gap_ms = 0;
+        self.previous_batch_ms = 0;
+        Some(format!(
+            "System audio loss: session={} kind={kind} lost_ms={lost_ms:.1} poll_gap_ms={poll_gap_ms} batch_ms={batch_ms}",
+            self.session_id
+        ))
+    }
+
+    fn summary(&self, seconds: u64) -> String {
+        format!(
+            "System audio capture summary: session={} seconds={seconds} glitches={} losses={} rewinds={} lost_ms={:.1} max_poll_gap_ms={} max_batch_ms={}",
+            self.session_id,
+            self.glitches,
+            self.losses,
+            self.rewinds,
+            self.lost_ms,
+            self.max_poll_gap_ms,
+            self.max_batch_ms
+        )
+    }
+}
+
 struct AudioProcessor {
     resampler: StreamingResampler,
     pending_samples: Vec<f32>,
@@ -432,6 +540,9 @@ struct AudioProcessor {
     last_frame_capture_end_unix_us: Option<u64>,
     last_audio_capture_end_unix_us: Option<u64>,
     last_idle_frontier: Option<(u64, u64)>,
+    /// Classification of the last pushed packet's DATA_DISCONTINUITY flag; the capture loop
+    /// reads it for the session's flag statistics.
+    last_packet_flag: AudioPacketFlag,
 }
 
 impl AudioProcessor {
@@ -449,7 +560,26 @@ impl AudioProcessor {
             last_frame_capture_end_unix_us: None,
             last_audio_capture_end_unix_us: None,
             last_idle_frontier: None,
+            last_packet_flag: AudioPacketFlag::None,
         })
+    }
+
+    /// Classifies a flagged packet against the device position the previous packet ended at.
+    /// Measured with a WASAPI loopback reader (2026-12-20): Windows sets DATA_DISCONTINUITY for
+    /// engine glitches that keep the device position contiguous and lose no captured audio, while
+    /// real loss always advances the position. A flag alone is therefore not a discontinuity.
+    fn classify_flag(&self, flagged: bool, device_position: u64) -> AudioPacketFlag {
+        if !flagged || !self.has_received_packet {
+            return AudioPacketFlag::None;
+        }
+        match self.expected_device_position {
+            Some(expected) if expected == device_position => AudioPacketFlag::Glitch,
+            Some(expected) if device_position > expected => AudioPacketFlag::Loss {
+                lost_samples: device_position - expected,
+            },
+            Some(_) => AudioPacketFlag::Rewind,
+            None => AudioPacketFlag::Glitch,
+        }
     }
 
     fn push_packet(
@@ -459,9 +589,13 @@ impl AudioProcessor {
         device_position: u64,
         capture_start_unix_us: Option<u64>,
     ) -> Result<Vec<AudioFrame>, String> {
-        let is_first_packet = !self.has_received_packet;
+        let flag = self.classify_flag(discontinuity, device_position);
+        self.last_packet_flag = flag;
         self.has_received_packet = true;
-        let discontinuity = discontinuity && !is_first_packet;
+        // Only a real position jump resets audio state and marks the next frame; a flagged packet
+        // at the expected position is an engine glitch and leaves the resampler, the pending
+        // samples and the timing state untouched.
+        let discontinuity = matches!(flag, AudioPacketFlag::Loss { .. } | AudioPacketFlag::Rewind);
         if discontinuity {
             self.resampler.reset();
             self.pending_samples.clear();
@@ -651,7 +785,7 @@ mod wasapi {
     use std::sync::mpsc::{self, SyncSender};
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
@@ -1163,6 +1297,27 @@ mod wasapi {
         .map_err(|error| format!("Emit system-audio-error to main: {error}"))
     }
 
+    fn elapsed_ms(from: Instant, to: Instant) -> u64 {
+        to.duration_since(from).as_millis() as u64
+    }
+
+    // One GetNextPacketSize call. Its time is taken right before the call, so the gap to the
+    // previous call is the real time the buffer was left unread, idle polls included.
+    fn next_packet_size(
+        running: &RunningCapture,
+        last_poll_at: &mut Option<Instant>,
+        flag_stats: &mut super::AudioFlagStats,
+    ) -> Result<u32, String> {
+        let poll_at = Instant::now();
+        let gap_ms = last_poll_at
+            .replace(poll_at)
+            .map_or(0, |previous| elapsed_ms(previous, poll_at));
+        let packet_frames = unsafe { running.capture.GetNextPacketSize() }
+            .map_err(|error| format!("IAudioCaptureClient::GetNextPacketSize: {error}"))?;
+        flag_stats.observe_poll(gap_ms, packet_frames == 0);
+        Ok(packet_frames)
+    }
+
     fn capture_loop(
         app: &AppHandle,
         session_id: u64,
@@ -1172,10 +1327,36 @@ mod wasapi {
         stop: &AtomicBool,
         clock: Option<&CaptureClock>,
     ) -> Result<(), String> {
+        let started = Instant::now();
+        let mut flag_stats = super::AudioFlagStats::new(session_id);
+        let result = capture_loop_inner(
+            app,
+            session_id,
+            running,
+            processor,
+            vad,
+            stop,
+            clock,
+            &mut flag_stats,
+        );
+        log::info!("{}", flag_stats.summary(started.elapsed().as_secs()));
+        result
+    }
+
+    fn capture_loop_inner(
+        app: &AppHandle,
+        session_id: u64,
+        running: &RunningCapture,
+        processor: &mut super::AudioProcessor,
+        vad: &mut SileroVad,
+        stop: &AtomicBool,
+        clock: Option<&CaptureClock>,
+        flag_stats: &mut super::AudioFlagStats,
+    ) -> Result<(), String> {
         let mut timing_error_reported = false;
+        let mut last_poll_at: Option<Instant> = None;
         while !stop.load(Ordering::Acquire) {
-            let mut packet_frames = unsafe { running.capture.GetNextPacketSize() }
-                .map_err(|error| format!("IAudioCaptureClient::GetNextPacketSize: {error}"))?;
+            let mut packet_frames = next_packet_size(running, &mut last_poll_at, flag_stats)?;
             if packet_frames == 0 {
                 if let Some(idle) = clock
                     .and_then(CaptureClock::now_unix_us)
@@ -1207,6 +1388,7 @@ mod wasapi {
                     )
                 }
                 .map_err(|error| format!("IAudioCaptureClient::GetBuffer: {error}"))?;
+                let acquired_at = Instant::now();
 
                 let capture_start_unix_us =
                     if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
@@ -1244,6 +1426,11 @@ mod wasapi {
                     capture_start_unix_us,
                     processor,
                 )?;
+                if let Some(line) =
+                    flag_stats.record(processor.last_packet_flag, running.format.sample_rate)
+                {
+                    log::warn!("{line}");
+                }
                 if !timing_error_reported {
                     if let Some(message) = timing_error {
                         app.emit_to(
@@ -1266,8 +1453,10 @@ mod wasapi {
                     }
                     emit_frame(app, session_id, vad, frame)?;
                 }
-                packet_frames = unsafe { running.capture.GetNextPacketSize() }
-                    .map_err(|error| format!("IAudioCaptureClient::GetNextPacketSize: {error}"))?;
+                // Everything since GetBuffer returned: decode, resample, VAD and frame delivery
+                // (and, once per session, the timing-error event).
+                flag_stats.observe_batch(elapsed_ms(acquired_at, Instant::now()));
+                packet_frames = next_packet_size(running, &mut last_poll_at, flag_stats)?;
             }
         }
         Ok(())
@@ -1984,10 +2173,9 @@ mod wasapi {
                     position_gap_frames, 0,
                     "Loopback lost audio between consecutive packets"
                 );
-                assert_eq!(
-                    post_startup_discontinuity_count, 0,
-                    "Continuous playback was interrupted after startup"
-                );
+                // Raw flags are not asserted here: Windows sets DATA_DISCONTINUITY for engine
+                // glitches that keep the device position contiguous and lose no captured audio.
+                // Only a marked frame proves real loss, and that is the assertion below.
                 assert_eq!(
                     discontinuous_frame_count, 0,
                     "Captured speech frames contain gaps"
@@ -2850,12 +3038,12 @@ mod tests {
         );
         assert!(
             processor
-                .push_packet(&vec![-0.25; 300], true, 300, None)
+                .push_packet(&vec![-0.25; 300], true, 900, None)
                 .unwrap()
                 .is_empty()
         );
         let frames = processor
-            .push_packet(&vec![-0.25; 212], false, 600, None)
+            .push_packet(&vec![-0.25; 212], false, 1_200, None)
             .unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].samples.len(), FRAME_SAMPLES);
@@ -2863,7 +3051,7 @@ mod tests {
         assert!(frames[0].samples.iter().all(|sample| *sample == -0.25));
 
         let following = processor
-            .push_packet(&vec![0.5; 512], false, 812, None)
+            .push_packet(&vec![0.5; 512], false, 1_412, None)
             .unwrap();
         assert_eq!(following.len(), 1);
         assert!(!following[0].discontinuity);
@@ -2907,11 +3095,303 @@ mod tests {
                 .is_empty()
         );
         let gap_frame = processor
-            .push_packet(&vec![-0.5; 768], true, 1_218, None)
+            .push_packet(&vec![-0.5; 768], true, 1_818, None)
             .unwrap();
         assert_eq!(gap_frame.len(), 1);
         assert!(gap_frame[0].discontinuity);
         assert!(gap_frame[0].samples.iter().all(|sample| *sample == -0.5));
+    }
+
+    #[test]
+    fn flagged_packet_at_the_expected_position_is_a_glitch_and_keeps_the_audio() {
+        let mut processor = AudioProcessor::new(format(
+            16_000,
+            1,
+            2,
+            SampleEncoding::PcmInt {
+                container_bits: 16,
+                valid_bits: 16,
+            },
+        ))
+        .unwrap();
+
+        assert!(
+            processor
+                .push_packet(&vec![0.25; 300], false, 0, None)
+                .unwrap()
+                .is_empty()
+        );
+        let frames = processor
+            .push_packet(&vec![-0.25; 300], true, 300, None)
+            .unwrap();
+
+        assert_eq!(processor.last_packet_flag, super::AudioPacketFlag::Glitch);
+        assert_eq!(frames.len(), 1);
+        assert!(!frames[0].discontinuity);
+        assert_eq!(frames[0].samples.len(), FRAME_SAMPLES);
+        assert!(
+            frames[0].samples[..300]
+                .iter()
+                .all(|sample| *sample == 0.25)
+        );
+        assert!(
+            frames[0].samples[300..]
+                .iter()
+                .all(|sample| *sample == -0.25)
+        );
+    }
+
+    #[test]
+    fn flagged_rewind_is_a_discontinuity() {
+        let mut processor = AudioProcessor::new(format(
+            16_000,
+            1,
+            2,
+            SampleEncoding::PcmInt {
+                container_bits: 16,
+                valid_bits: 16,
+            },
+        ))
+        .unwrap();
+
+        let first = processor
+            .push_packet(&vec![0.1; 512], false, 1_000, None)
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        let rewind = processor
+            .push_packet(&vec![-0.2; 512], true, 400, None)
+            .unwrap();
+
+        assert_eq!(rewind.len(), 1);
+        assert!(rewind[0].discontinuity);
+        assert!(rewind[0].samples.iter().all(|sample| *sample == -0.2));
+        assert_eq!(processor.last_packet_flag, super::AudioPacketFlag::Rewind);
+    }
+
+    #[test]
+    fn unflagged_forward_position_jump_is_not_a_discontinuity() {
+        let mut processor = AudioProcessor::new(format(
+            16_000,
+            1,
+            2,
+            SampleEncoding::PcmInt {
+                container_bits: 16,
+                valid_bits: 16,
+            },
+        ))
+        .unwrap();
+
+        let first = processor
+            .push_packet(&vec![0.1; 512], false, 0, None)
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(!first[0].discontinuity);
+        let jumped = processor
+            .push_packet(&vec![0.4; 512], false, 900, None)
+            .unwrap();
+
+        assert_eq!(processor.last_packet_flag, super::AudioPacketFlag::None);
+        assert_eq!(jumped.len(), 1);
+        assert!(!jumped[0].discontinuity);
+        assert!(jumped[0].samples.iter().all(|sample| *sample == 0.4));
+    }
+
+    #[test]
+    fn a_forward_jump_reports_the_samples_it_lost() {
+        let mut processor = AudioProcessor::new(format(
+            16_000,
+            1,
+            2,
+            SampleEncoding::PcmInt {
+                container_bits: 16,
+                valid_bits: 16,
+            },
+        ))
+        .unwrap();
+        assert!(
+            processor
+                .push_packet(&vec![0.1; 512], false, 0, None)
+                .unwrap()
+                .len()
+                == 1
+        );
+
+        assert_eq!(
+            processor.classify_flag(true, 700),
+            super::AudioPacketFlag::Loss { lost_samples: 188 }
+        );
+    }
+
+    #[test]
+    fn a_loss_line_reports_the_longer_of_two_close_stalls() {
+        let mut stats = super::AudioFlagStats::new(7);
+        stats.observe_poll(900, false);
+        stats.observe_batch(3);
+        stats.observe_poll(5, true);
+        stats.observe_poll(310, false);
+        stats.observe_batch(4);
+        stats.observe_poll(1, false);
+        stats.observe_batch(6);
+
+        assert_eq!(
+            stats.record(
+                super::AudioPacketFlag::Loss {
+                    lost_samples: 4_800
+                },
+                48_000
+            ),
+            Some(
+                "System audio loss: session=7 kind=gap lost_ms=100.0 poll_gap_ms=900 batch_ms=6"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            stats.summary(3),
+            "System audio capture summary: session=7 seconds=3 glitches=0 losses=1 rewinds=0 lost_ms=100.0 max_poll_gap_ms=900 max_batch_ms=6"
+        );
+    }
+
+    #[test]
+    fn a_later_loss_does_not_reuse_the_previous_loss_stall() {
+        let mut stats = super::AudioFlagStats::new(7);
+        stats.observe_poll(300, false);
+        stats.observe_batch(80);
+        stats.observe_poll(5, true);
+        stats.observe_poll(6, false);
+        assert!(
+            stats
+                .record(
+                    super::AudioPacketFlag::Loss {
+                        lost_samples: 4_800
+                    },
+                    48_000
+                )
+                .is_some()
+        );
+        stats.observe_batch(4);
+        stats.observe_poll(5, true);
+        stats.observe_poll(20, false);
+
+        assert_eq!(
+            stats.record(super::AudioPacketFlag::Loss { lost_samples: 480 }, 48_000),
+            Some(
+                "System audio loss: session=7 kind=gap lost_ms=10.0 poll_gap_ms=20 batch_ms=4"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn an_old_harmless_delay_is_not_blamed_for_a_later_loss() {
+        let mut stats = super::AudioFlagStats::new(7);
+        stats.observe_poll(5, false);
+        stats.observe_batch(150);
+        stats.observe_poll(150, false);
+        stats.observe_batch(1);
+        stats.observe_poll(5, true);
+        stats.observe_poll(5, false);
+        stats.observe_batch(1);
+        stats.observe_poll(5, true);
+        stats.observe_poll(300, false);
+
+        assert_eq!(
+            stats.record(
+                super::AudioPacketFlag::Loss {
+                    lost_samples: 4_800
+                },
+                48_000
+            ),
+            Some(
+                "System audio loss: session=7 kind=gap lost_ms=100.0 poll_gap_ms=300 batch_ms=1"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_loss_after_the_buffer_read_empty_reports_the_previous_non_empty_stretch() {
+        let mut stats = super::AudioFlagStats::new(7);
+        stats.observe_poll(300, false);
+        stats.observe_batch(80);
+        stats.observe_poll(5, true);
+        stats.observe_poll(5, true);
+        stats.observe_poll(6, false);
+
+        assert_eq!(
+            stats.record(
+                super::AudioPacketFlag::Loss {
+                    lost_samples: 4_800
+                },
+                48_000
+            ),
+            Some(
+                "System audio loss: session=7 kind=gap lost_ms=100.0 poll_gap_ms=300 batch_ms=80"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_new_stall_before_the_loss_packet_keeps_the_previous_batch() {
+        let mut stats = super::AudioFlagStats::new(7);
+        stats.observe_poll(300, false);
+        stats.observe_batch(80);
+        stats.observe_poll(5, true);
+        stats.observe_poll(500, false);
+
+        assert_eq!(
+            stats.record(
+                super::AudioPacketFlag::Loss {
+                    lost_samples: 4_800
+                },
+                48_000
+            ),
+            Some(
+                "System audio loss: session=7 kind=gap lost_ms=100.0 poll_gap_ms=500 batch_ms=80"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn glitches_are_only_counted_and_a_rewind_is_named() {
+        let mut stats = super::AudioFlagStats::new(2);
+
+        assert_eq!(stats.record(super::AudioPacketFlag::None, 48_000), None);
+        assert_eq!(stats.record(super::AudioPacketFlag::Glitch, 48_000), None);
+        assert_eq!(stats.record(super::AudioPacketFlag::Glitch, 48_000), None);
+        assert_eq!(
+            stats.record(super::AudioPacketFlag::Rewind, 48_000),
+            Some(
+                "System audio loss: session=2 kind=rewind lost_ms=0.0 poll_gap_ms=0 batch_ms=0"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            stats.summary(1),
+            "System audio capture summary: session=2 seconds=1 glitches=2 losses=0 rewinds=1 lost_ms=0.0 max_poll_gap_ms=0 max_batch_ms=0"
+        );
+    }
+
+    #[test]
+    fn loss_lines_stop_after_twenty_but_the_summary_counts_every_loss() {
+        let mut stats = super::AudioFlagStats::new(4);
+        for _ in 0..20 {
+            assert!(
+                stats
+                    .record(super::AudioPacketFlag::Loss { lost_samples: 480 }, 48_000)
+                    .is_some()
+            );
+        }
+
+        assert_eq!(
+            stats.record(super::AudioPacketFlag::Loss { lost_samples: 480 }, 48_000),
+            None
+        );
+        assert_eq!(
+            stats.summary(9),
+            "System audio capture summary: session=4 seconds=9 glitches=0 losses=21 rewinds=0 lost_ms=210.0 max_poll_gap_ms=0 max_batch_ms=0"
+        );
     }
 
     #[test]
