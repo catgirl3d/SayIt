@@ -61,7 +61,7 @@ vad:
 # Define all available providers below, then choose which one to use
 # for desktop and web_demo. API keys go in .env file.
 llm:
-  desktop: "openai"                  # Provider for desktop client
+  desktop: "openai"                  # Provider for desktop client (empty = disabled)
   web_demo: "groq"                   # Provider for web demo (empty = disabled)
 
   providers:
