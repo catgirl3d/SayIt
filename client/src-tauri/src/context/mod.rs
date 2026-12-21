@@ -226,10 +226,17 @@ pub fn capture_context(reason: &str) -> AppContext {
     capture_context_with_text(reason, false)
 }
 
-/// Capture the foreground window context. Editor text is read only when the caller asks for it;
-/// ordinary foreground tracking and diagnostics always pass `false`.
+/// Captures what Win32 reports about the foreground window without any UI Automation call: the
+/// window handle, process and thread ids, title, class, process name and path, and the focus
+/// handle, focus class and caret from `GetGUIThreadInfo`.
+///
+/// This part never waits on the target application, so a busy or hung app cannot delay it.
+/// `GetWindowText` on another process's window reads the caption the system stores for it
+/// without sending `WM_GETTEXT`, and `GetClassName`, `GetGUIThreadInfo` and the process queries
+/// send no messages to the target. UI Automation is the part that waits on the target, and it
+/// stays in `capture_context_with_text`.
 #[cfg(windows)]
-pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
+pub(crate) fn capture_window_context(reason: &str) -> AppContext {
     let mut ctx = AppContext {
         reason: reason.to_string(),
         timestamp: chrono::Utc::now().timestamp_millis(),
@@ -239,10 +246,6 @@ pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool
     unsafe {
         let foreground = GetForegroundWindow();
         if foreground.0 == std::ptr::null_mut() {
-            if include_text_context {
-                ctx.text_context_diag =
-                    Some(text_diag("no_foreground", None, std::time::Instant::now()));
-            }
             return ctx;
         }
         ctx.hwnd = format!("{}", foreground.0 as isize);
@@ -272,10 +275,27 @@ pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool
                 ctx.has_caret = (rc.right - rc.left) > 0 || (rc.bottom - rc.top) > 0;
             }
         }
+    }
+    ctx
+}
 
-        // UI Automation: get focused element's ControlType, ValuePattern, etc.
-        // This is critical for Chromium-class windows where GetGUIThreadInfo
-        // doesn't report caret/focus reliably.
+/// Capture the foreground window context. Editor text is read only when the caller asks for it;
+/// ordinary foreground tracking and diagnostics always pass `false`.
+#[cfg(windows)]
+pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
+    let mut ctx = capture_window_context(reason);
+    if ctx.hwnd.is_empty() {
+        if include_text_context {
+            ctx.text_context_diag =
+                Some(text_diag("no_foreground", None, std::time::Instant::now()));
+        }
+        return ctx;
+    }
+
+    // UI Automation: get focused element's ControlType, ValuePattern, etc.
+    // This is critical for Chromium-class windows where GetGUIThreadInfo
+    // doesn't report caret/focus reliably.
+    unsafe {
         populate_uia_fields(&mut ctx, include_text_context);
     }
     ctx
@@ -812,12 +832,17 @@ pub fn capture_context(reason: &str) -> AppContext {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn capture_context_with_text(reason: &str, _include_text_context: bool) -> AppContext {
+pub(crate) fn capture_window_context(reason: &str) -> AppContext {
     AppContext {
         reason: reason.to_string(),
         timestamp: chrono::Utc::now().timestamp_millis(),
         ..Default::default()
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_context_with_text(reason: &str, _include_text_context: bool) -> AppContext {
+    capture_window_context(reason)
 }
 
 #[cfg(not(windows))]
