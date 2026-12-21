@@ -27,6 +27,18 @@ export interface FailureOverlayPayload {
   cardToken: number
 }
 
+export type AnswerCardPhase = 'pending' | 'ready' | 'error'
+
+export interface AnswerOverlayPayload {
+  state: 'answer'
+  cardToken: number
+  answerPhase: AnswerCardPhase
+  answerQuestion: string
+  answerText?: string
+  answerErrorTitle?: string
+  answerErrorDetail?: string
+}
+
 export const OVERLAY_WIDTH_PRESET_VALUES = ['short', 'medium', 'long'] as const
 
 export type OverlayWidthPreset = (typeof OVERLAY_WIDTH_PRESET_VALUES)[number]

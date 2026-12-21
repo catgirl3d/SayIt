@@ -208,24 +208,12 @@ impl WindowState {
 
     pub fn update_overlay_state(&self, app: &AppHandle, data: &Value) {
         let current_payload = self.latest_overlay_payload.lock().unwrap().clone();
-        let current_state = current_payload
-            .as_ref()
-            .and_then(|payload| payload.get("state"))
-            .and_then(Value::as_str);
-        let was_interactive = current_state.is_some_and(state_is_interactive);
-        let is_failure_update = data.get("state").and_then(Value::as_str) == Some("failure");
-        let same_failure_card = is_failure_update
-            && current_state == Some("failure")
-            && data.get("cardToken")
-                == current_payload
-                    .as_ref()
-                    .and_then(|payload| payload.get("cardToken"));
-        if (current_state == Some("failure") && !same_failure_card)
-            || (is_failure_update
-                && (self.active_show_id.load(Ordering::SeqCst) == 0 || !same_failure_card))
-        {
+        let current_state = current_payload.as_ref().and_then(payload_state);
+        let active_show_id = self.active_show_id.load(Ordering::SeqCst);
+        if !overlay_update_allowed(current_payload.as_ref(), data, active_show_id) {
             return;
         }
+        let was_interactive = current_state.is_some_and(state_is_interactive);
 
         self.apply_payload_layout(data);
         *self.latest_overlay_payload.lock().unwrap() = Some(data.clone());
@@ -459,7 +447,7 @@ impl WindowState {
             }
         }
 
-        let state = data.get("state").and_then(Value::as_str);
+        let state = payload_state(data);
         let layout = if state == Some("subtitles")
             && data.get("subtitleLiveRecognition").and_then(Value::as_bool) == Some(true)
         {
@@ -478,13 +466,12 @@ impl WindowState {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|payload| payload.get("state"))
-            .and_then(Value::as_str)
+            .and_then(payload_state)
             .unwrap_or("unknown")
             .to_string()
     }
 
-    /// Whether the overlay takes pointer input. Only the failure and fallback cards are
+    /// Whether the overlay takes pointer input. The failure, fallback and answer cards are
     /// clickable; every other state stays click-through.
     fn overlay_is_interactive(&self) -> bool {
         state_is_interactive(&self.latest_state_name())
@@ -493,7 +480,7 @@ impl WindowState {
     fn payload_for_emit(&self, probe: bool) -> Option<Value> {
         let mut payload = self.latest_overlay_payload.lock().unwrap().clone()?;
         let show_id = self.active_show_id.load(Ordering::SeqCst);
-        if show_id == 0 && payload.get("state").and_then(Value::as_str) == Some("failure") {
+        if show_id == 0 && payload_state(&payload).is_some_and(state_is_token_guarded) {
             return None;
         }
         let generation = self.active_generation.load(Ordering::SeqCst);
@@ -992,8 +979,41 @@ fn overlay_window_snapshot(app: &AppHandle) -> Value {
     Value::Object(snapshot)
 }
 
+fn payload_state(payload: &Value) -> Option<&str> {
+    payload.get("state").and_then(Value::as_str)
+}
+
 fn state_is_interactive(state: &str) -> bool {
-    matches!(state, "failure" | "fallback")
+    matches!(state, "failure" | "fallback" | "answer")
+}
+
+fn state_is_token_guarded(state: &str) -> bool {
+    matches!(state, "failure" | "answer")
+}
+
+/// Decides whether an in-place overlay update may replace the current payload. Token-guarded
+/// cards (`failure`, `answer`) can only be updated in place by the same card with the same token,
+/// and cannot be updated at all while the window is hidden.
+fn overlay_update_allowed(current: Option<&Value>, update: &Value, active_show_id: u64) -> bool {
+    let current_state = current.and_then(payload_state);
+    let update_state = payload_state(update);
+    let same_guarded_card = match (current_state, update_state) {
+        (Some(current_state), Some(update_state))
+            if state_is_token_guarded(current_state) && current_state == update_state =>
+        {
+            update.get("cardToken") == current.and_then(|payload| payload.get("cardToken"))
+        }
+        _ => false,
+    };
+    if current_state.is_some_and(state_is_token_guarded) && !same_guarded_card {
+        return false;
+    }
+    if update_state.is_some_and(state_is_token_guarded)
+        && (active_show_id == 0 || !same_guarded_card)
+    {
+        return false;
+    }
+    true
 }
 
 fn set_overlay_interactivity(overlay: &tauri::WebviewWindow, interactive: bool) {
@@ -1002,9 +1022,16 @@ fn set_overlay_interactivity(overlay: &tauri::WebviewWindow, interactive: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::{OverlayLayout, WindowState, classify_overlay_failure, present_log_line};
-    use serde_json::json;
+    use super::{
+        OverlayLayout, WindowState, classify_overlay_failure, overlay_update_allowed,
+        present_log_line,
+    };
+    use serde_json::{Value, json};
     use std::sync::atomic::Ordering;
+
+    fn guarded_card(state: &str, token: u64) -> Value {
+        json!({ "state": state, "cardToken": token })
+    }
 
     fn native_window() -> serde_json::Value {
         json!({
@@ -1084,6 +1111,7 @@ mod tests {
             json!({ "state": "toast", "baseWidth": 600.0 }),
             json!({ "state": "error", "baseWidth": 600.0 }),
             json!({ "state": "failure", "baseWidth": 600.0 }),
+            json!({ "state": "answer", "baseWidth": 600.0 }),
             json!({ "state": "fallback", "baseWidth": 600.0 }),
         ];
 
@@ -1097,11 +1125,12 @@ mod tests {
     }
 
     #[test]
-    fn only_failure_and_fallback_cards_take_pointer_input() {
+    fn only_interactive_cards_take_pointer_input() {
         let state = WindowState::new();
         for (payload, interactive) in [
             (json!({ "state": "failure" }), true),
             (json!({ "state": "fallback" }), true),
+            (json!({ "state": "answer" }), true),
             (json!({ "state": "waiting" }), false),
             (json!({ "state": "listening" }), false),
             (json!({ "state": "thinking" }), false),
@@ -1112,6 +1141,113 @@ mod tests {
             *state.latest_overlay_payload.lock().unwrap() = Some(payload);
             assert_eq!(state.overlay_is_interactive(), interactive);
         }
+    }
+
+    #[test]
+    fn failure_update_allows_the_same_card() {
+        let current = guarded_card("failure", 21);
+        assert!(overlay_update_allowed(
+            Some(&current),
+            &guarded_card("failure", 21),
+            7
+        ));
+    }
+
+    #[test]
+    fn failure_update_refuses_another_token() {
+        let current = guarded_card("failure", 21);
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &guarded_card("failure", 22),
+            7
+        ));
+    }
+
+    #[test]
+    fn failure_update_refuses_a_hidden_card() {
+        let current = guarded_card("failure", 21);
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &guarded_card("failure", 21),
+            0
+        ));
+    }
+
+    #[test]
+    fn failure_update_refuses_an_overwrite_by_another_state() {
+        let current = guarded_card("failure", 21);
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &json!({ "state": "listening" }),
+            7
+        ));
+    }
+
+    #[test]
+    fn failure_update_refuses_a_card_over_another_state() {
+        let current = json!({ "state": "listening" });
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &guarded_card("failure", 21),
+            7
+        ));
+    }
+
+    #[test]
+    fn answer_update_uses_the_same_token_guard() {
+        let current = guarded_card("answer", 31);
+        assert!(overlay_update_allowed(
+            Some(&current),
+            &guarded_card("answer", 31),
+            7
+        ));
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &guarded_card("answer", 32),
+            7
+        ));
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &guarded_card("answer", 31),
+            0
+        ));
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &json!({ "state": "listening" }),
+            7
+        ));
+        assert!(!overlay_update_allowed(
+            Some(&json!({ "state": "listening" })),
+            &guarded_card("answer", 31),
+            7
+        ));
+        assert!(!overlay_update_allowed(
+            Some(&current),
+            &json!({ "state": "fallback", "cardToken": 31 }),
+            7
+        ));
+    }
+
+    #[test]
+    fn answer_replay_preserves_content_only_while_a_show_is_active() {
+        let state = WindowState::new();
+        *state.latest_overlay_payload.lock().unwrap() = Some(json!({
+            "state": "answer",
+            "answerPhase": "ready",
+            "answerQuestion": "What is the capital of France?",
+            "answerText": "Paris.",
+            "cardToken": 31
+        }));
+        state.active_show_id.store(7, Ordering::SeqCst);
+
+        let replay = state
+            .payload_for_emit(true)
+            .expect("active answer card should replay");
+        assert_eq!(replay["answerText"], "Paris.");
+        assert_eq!(replay["cardToken"], 31);
+
+        state.active_show_id.store(0, Ordering::SeqCst);
+        assert!(state.payload_for_emit(true).is_none());
     }
 
     #[test]

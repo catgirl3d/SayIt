@@ -1,12 +1,17 @@
 import * as bridge from '../services/bridge'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Copy, MicVocal, Sparkles, X } from 'lucide-react'
-import { SuccessCheck } from '@/components/ui/success-check'
+import { MicVocal, Sparkles, type LucideIcon } from 'lucide-react'
 import { isLocale, setLocale } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { addRuntimeEvent } from '../services/debugLog'
 import { formatRecordingTimer } from '../services/recorder/types'
-import type { FailureOverlayPayload, OverlayCommonPayload, SubtitleOverlayPayload } from '../services/recorder/types'
+import type {
+  AnswerCardPhase,
+  AnswerOverlayPayload,
+  FailureOverlayPayload,
+  OverlayCommonPayload,
+  SubtitleOverlayPayload,
+} from '../services/recorder/types'
 import {
   buildWavePalette,
   DEFAULT_CUSTOM_WAVE,
@@ -21,8 +26,10 @@ import {
 } from '@/lib/overlayWaveColors'
 import { motionAllowed, setMotionEnabled, useMotionAllowed } from '@/lib/motion'
 import { usePillMorph } from './pillMorph'
+import OverlayAnswerCard from './OverlayAnswerCard'
+import { OverlayCardCloseButton, OverlayCardCopyButton } from './OverlayCardButtons'
 
-type OverlayState = 'waiting' | 'listening' | 'thinking' | 'fallback' | 'failure' | 'error' | 'toast' | 'subtitles'
+type OverlayState = 'waiting' | 'listening' | 'thinking' | 'fallback' | 'failure' | 'answer' | 'error' | 'toast' | 'subtitles'
 type RecordingVisualPhase = 'preparing' | 'listening'
 
 /** The last visible recording row, frozen for the close into the processing circle. */
@@ -120,12 +127,15 @@ type OverlayPayload =
   /** UI language, sent by the main window with every update (see OverlayCommonPayload.locale). */
   Partial<OverlayCommonPayload> &
     Partial<Omit<FailureOverlayPayload, 'state'>> &
+    Partial<Omit<AnswerOverlayPayload, 'state'>> &
     Partial<SubtitleOverlayPayload> & {
       state?: OverlayState
       bars?: number[]
       elapsedSec?: number
       /** True when this run's start-frozen AI setup is eligible (AI on and at/above the start-time minimum), not the live toggle. */
       thinkingAi?: boolean
+      /** True while an Ask AI recording or processing run owns the hint row. */
+      askRun?: boolean
       fallbackText?: string
       fallbackReason?: string
       errorMessage?: string
@@ -295,6 +305,31 @@ export function SubtitleCaption({ text, source, status, notice, error, liveText 
   )
 }
 
+/**
+ * One chip of the hint row above the pill. The microphone chip may shrink and truncate its label;
+ * the Ask AI chip (`isAsk`) never shrinks.
+ */
+function OverlayHintChip({ icon: Icon, text, isAsk = false }: { icon: LucideIcon; text: string; isAsk?: boolean }) {
+  return (
+    <div
+      data-overlay-ask-chip={isAsk ? true : undefined}
+      className={`pointer-events-none flex ${isAsk ? 'shrink-0' : 'min-w-0'} items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border px-3 py-1.5 font-normal`}
+      style={{
+        background: 'rgba(11, 11, 12, 0.94)',
+        color: 'var(--overlay-text)',
+        borderColor: 'var(--overlay-border)',
+        boxShadow: '0 2px 10px rgba(0, 0, 0, 0.2)',
+        backdropFilter: 'blur(8px)',
+      }}
+    >
+      <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} style={{ color: '#ffffff' }} aria-hidden />
+      <span className="min-w-0 truncate text-xs font-normal" style={{ color: '#ffffff' }}>
+        {text}
+      </span>
+    </div>
+  )
+}
+
 interface OverlayFailureCardProps {
   title: string
   detail: string
@@ -323,15 +358,11 @@ export function OverlayFailureCard({ title, detail, recovery, warning, onDismiss
     >
       <div className="flex items-start justify-between gap-3">
         <h2 className="min-w-0 text-sm font-semibold leading-5">{title}</h2>
-        <button
-          type="button"
+        <OverlayCardCloseButton
           onClick={onDismiss}
-          title={t('window.close')}
-          aria-label={t('overlay.dismissFailure')}
-          className="-mr-1 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/60 transition-colors hover:bg-white/15 hover:text-white"
-        >
-          <X className="h-4 w-4" />
-        </button>
+          ariaLabel={t('overlay.dismissFailure')}
+          className="-mr-1 -mt-1"
+        />
       </div>
       <p className="mt-2 max-h-[64px] overflow-auto pr-1 text-sm leading-5 select-text">
         {detail}
@@ -363,7 +394,12 @@ export default function Overlay() {
   const [failureTitle, setFailureTitle] = useState('')
   const [failureDetail, setFailureDetail] = useState('')
   const [failureRecovery, setFailureRecovery] = useState<'unknown' | 'history' | 'none'>('unknown')
-  const [failureToken, setFailureToken] = useState(0)
+  const [cardToken, setCardToken] = useState(0)
+  const [answerPhase, setAnswerPhase] = useState<AnswerCardPhase>('pending')
+  const [answerQuestion, setAnswerQuestion] = useState('')
+  const [answerText, setAnswerText] = useState('')
+  const [answerErrorTitle, setAnswerErrorTitle] = useState('')
+  const [answerErrorDetail, setAnswerErrorDetail] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
   const [toastText, setToastText] = useState('')
   const [toastTone, setToastTone] = useState<'info' | 'warn'>('info')
@@ -379,6 +415,7 @@ export default function Overlay() {
   const [copied, setCopied] = useState(false)
   const [thinkingDuration, setThinkingDuration] = useState(0)
   const [thinkingAi, setThinkingAi] = useState(false)
+  const [askRun, setAskRun] = useState(false)
   const [warning, setWarning] = useState('')
   const [warningTone, setWarningTone] = useState<'warn' | 'error'>('warn')
   const [micSourceMode, setMicSourceMode] = useState<'auto' | 'fixed' | null>(null)
@@ -495,7 +532,8 @@ export default function Overlay() {
       // the normal circle entrance instead of staying in the closing animation.
       if (payload.state) setExiting(payload.exit === true)
       // A late update for an already hidden show arrives with show id 0 and must not wake the
-      // hidden page; with id 0 the window is shown only for the interactive fallback card.
+      // hidden page; with id 0 the window is shown only for the fallback card, never for a
+      // token-guarded card such as failure or answer.
       if (payload._overlayShowId !== 0 || payload.state === 'fallback') {
         setAnimationsPaused(false)
         setOverlayBlank(false)
@@ -538,6 +576,7 @@ export default function Overlay() {
         // Every state presentation decides the flag: a full thinking update without the field
         // means the run is not AI-processed, and leaving thinking clears it.
         setThinkingAi(payload.state === 'thinking' && payload.thinkingAi === true)
+        setAskRun(payload.askRun === true)
         if (payload.state !== 'listening') {
           setBars((prev) => Array(prev.length).fill(3))
           // 离开录音状态即清空实时文字气泡
@@ -575,7 +614,14 @@ export default function Overlay() {
       if (payload.failureRecovery === 'unknown' || payload.failureRecovery === 'history' || payload.failureRecovery === 'none') {
         setFailureRecovery(payload.failureRecovery)
       }
-      if (typeof payload.cardToken === 'number') setFailureToken(payload.cardToken)
+      if (payload.answerPhase === 'pending' || payload.answerPhase === 'ready' || payload.answerPhase === 'error') {
+        setAnswerPhase(payload.answerPhase)
+      }
+      if (typeof payload.answerQuestion === 'string') setAnswerQuestion(payload.answerQuestion)
+      if (typeof payload.answerText === 'string') setAnswerText(payload.answerText)
+      if (typeof payload.answerErrorTitle === 'string') setAnswerErrorTitle(payload.answerErrorTitle)
+      if (typeof payload.answerErrorDetail === 'string') setAnswerErrorDetail(payload.answerErrorDetail)
+      if (typeof payload.cardToken === 'number') setCardToken(payload.cardToken)
       if (typeof payload.errorMessage === 'string') setErrorMessage(payload.errorMessage)
       if (typeof payload.toastText === 'string') setToastText(payload.toastText)
       if (payload.toastTone === 'info' || payload.toastTone === 'warn') setToastTone(payload.toastTone)
@@ -694,6 +740,8 @@ export default function Overlay() {
     && micSourceLabel.trim()
     && (visuallyListening || state === 'thinking'),
   )
+  const showAskChip = Boolean(askRun && (visuallyListening || state === 'thinking'))
+  const showHintRow = showMicSourceHint || showAskChip
 
   const { text: timerText, countdown: inCountdown, remainingSec } = useMemo(
     () => formatRecordingTimer(elapsedSec),
@@ -900,6 +948,16 @@ export default function Overlay() {
     void bridge.hideOverlay()
   }
 
+  const dismissCard = (card: 'Failure' | 'Answer') => {
+    addRuntimeEvent('info', 'overlay', `${card} card dismissed by user`, { token: cardToken })
+    void bridge.dismissOverlayCard(cardToken).catch((error) => {
+      addRuntimeEvent('warn', 'overlay', 'Failed to notify controller about card dismissal', {
+        token: cardToken,
+        error: String(error),
+      })
+    })
+  }
+
   return (
     <div
       ref={rootRef}
@@ -912,15 +970,16 @@ export default function Overlay() {
           detail={failureDetail}
           recovery={failureRecovery}
           warning={warning}
-          onDismiss={() => {
-            addRuntimeEvent('info', 'overlay', 'Failure card dismissed by user', { token: failureToken })
-            void bridge.dismissOverlayCard(failureToken).catch((error) => {
-              addRuntimeEvent('warn', 'overlay', 'Failed to notify controller about card dismissal', {
-                token: failureToken,
-                error: String(error),
-              })
-            })
-          }}
+          onDismiss={() => dismissCard('Failure')}
+        />
+      ) : state === 'answer' ? (
+        <OverlayAnswerCard
+          phase={answerPhase}
+          question={answerQuestion}
+          answer={answerText}
+          errorTitle={answerErrorTitle}
+          errorDetail={answerErrorDetail}
+          onDismiss={() => dismissCard('Answer')}
         />
       ) : state === 'subtitles' ? (
         <SubtitleCaption
@@ -950,26 +1009,8 @@ export default function Overlay() {
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCopyFallback}
-                title={copied ? t('overlay.copied') : t('overlay.copyText')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${copied
-                  ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/20'
-                  }`}
-              >
-                {copied ? <SuccessCheck className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={handleDismissFallback}
-                title={t('window.close')}
-                aria-label={t('overlay.dismissAria')}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/60 transition-colors hover:bg-white/15 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <OverlayCardCopyButton copied={copied} onClick={handleCopyFallback} />
+              <OverlayCardCloseButton onClick={handleDismissFallback} ariaLabel={t('overlay.dismissAria')} />
             </div>
           </div>
           <div className="mt-4 flex-1 overflow-hidden rounded-lg px-3 py-3" style={{ background: 'var(--overlay-surface)' }}>
@@ -984,26 +1025,14 @@ export default function Overlay() {
           data-overlay-content
           className="flex flex-col items-center gap-2"
         >
-          {showMicSourceHint && (
-            <div
-              className="pointer-events-none flex min-w-0 max-w-[464px] items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border px-3 py-1.5 font-normal"
-              style={{
-                background: 'rgba(11, 11, 12, 0.94)',
-                color: 'var(--overlay-text)',
-                borderColor: 'var(--overlay-border)',
-                boxShadow: '0 2px 10px rgba(0, 0, 0, 0.2)',
-                backdropFilter: 'blur(8px)',
-              }}
-            >
-              <MicVocal
-                className="h-3.5 w-3.5 shrink-0"
-                strokeWidth={1.8}
-                style={{ color: '#ffffff' }}
-                aria-hidden
-              />
-              <span className="min-w-0 truncate text-xs font-normal" style={{ color: '#ffffff' }}>
-                {micSourceLabel}
-              </span>
+          {showHintRow && (
+            <div className="pointer-events-none flex min-w-0 max-w-[464px] items-center gap-1.5">
+              {showMicSourceHint && (
+                <OverlayHintChip icon={MicVocal} text={micSourceLabel} />
+              )}
+              {showAskChip && (
+                <OverlayHintChip icon={Sparkles} text={t('overlay.askLabel')} isAsk />
+              )}
             </div>
           )}
           {showStreamingBubble && (
