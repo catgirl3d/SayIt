@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import { setAiEnabled } from '@/stores/aiEnabled'
+import { noteServerLlm, resetServerAiNoticeState } from '@/services/transcription/serverAiNotice'
 import AIProviderSection from '../AIProviderSection'
 import { resetModelCatalogCache } from '../useRemoteModelCatalog'
 import {
@@ -93,7 +94,10 @@ async function openEdit(profile: AiProfile): Promise<HTMLElement> {
   return screen.findByRole('dialog', { name: t('ai.editorEdit') })
 }
 
-beforeEach(() => { resetModelCatalogCache() })
+beforeEach(() => {
+  resetModelCatalogCache()
+  resetServerAiNoticeState()
+})
 
 describe('AIProviderSection persistence failures', () => {
   beforeEach(() => {
@@ -334,12 +338,59 @@ describe('AIProviderSection usage status', () => {
     expect((screen.getByRole('button', { name: /^new$/i }) as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('explains server-managed processing with the selected-text exception', async () => {
+  it('explains a server without AI processing in the switch description and status', async () => {
     await setAiEnabled(true)
+    noteServerLlm(false)
     await renderWithSettings('server', 'managed')
 
+    expect(await screen.findByText(t('ai.serverSource.descManagedNoAi'))).toBeTruthy()
+    expect(await screen.findByText(t('ai.inactiveServerNoAi'))).toBeTruthy()
+    expect(screen.queryByText(t('ai.serverSource.descManaged'))).toBeNull()
+    expect(screen.queryByText(t('ai.inactiveServerManaged'))).toBeNull()
+
+    act(() => {
+      noteServerLlm(true)
+    })
+    await waitFor(() => expect(screen.getByText(t('ai.serverSource.descManaged'))).toBeTruthy())
+    expect(screen.getByText(t('ai.inactiveServerManaged'))).toBeTruthy()
+    expect(screen.queryByText(t('ai.serverSource.descManagedNoAi'))).toBeNull()
+    expect(screen.queryByText(t('ai.inactiveServerNoAi'))).toBeNull()
+  })
+
+  it.each([
+    { name: 'the server reports AI processing', llm: true },
+    { name: 'the server capability is unknown', llm: null },
+  ])('keeps the server-managed texts when $name', async ({ llm }) => {
+    await setAiEnabled(true)
+    noteServerLlm(llm)
+    await renderWithSettings('server', 'managed')
+
+    expect(await screen.findByText(t('ai.serverSource.descManaged'))).toBeTruthy()
     expect(await screen.findByText(t('ai.inactiveServerManaged'))).toBeTruthy()
     expect(screen.queryByText(t('ai.inactiveAiOff'))).toBeNull()
+    expect(screen.queryByText(t('ai.serverSource.descManagedNoAi'))).toBeNull()
+    expect(screen.queryByText(t('ai.inactiveServerNoAi'))).toBeNull()
+  })
+
+  it('keeps the custom-source description when the server has no AI processing', async () => {
+    await setAiEnabled(true)
+    noteServerLlm(false)
+    await renderWithSettings('server', 'custom')
+
+    const sourceSwitch = await screen.findByRole('switch', { name: t('ai.serverSource.title') })
+    expect(sourceSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText(t('ai.serverSource.descCustom'))).toBeTruthy()
+    expect(screen.queryByText(t('ai.serverSource.descManagedNoAi'))).toBeNull()
+    expect(screen.queryByText(t('ai.inactiveServerNoAi'))).toBeNull()
+  })
+
+  it('keeps AI off ahead of a server without AI processing', async () => {
+    await setAiEnabled(false)
+    noteServerLlm(false)
+    await renderWithSettings('server', 'managed')
+
+    expect(await screen.findByText(t('ai.inactiveAiOff'))).toBeTruthy()
+    expect(screen.queryByText(t('ai.inactiveServerNoAi'))).toBeNull()
   })
 
   it('shows no status when saved services are used for dictation', async () => {

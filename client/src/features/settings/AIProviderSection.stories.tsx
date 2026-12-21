@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { t } from '@/i18n'
 import { setAiEnabled } from '@/stores/aiEnabled'
+import { noteServerLlm, resetServerAiNoticeState } from '@/services/transcription/serverAiNotice'
 import AIProviderSection from './AIProviderSection'
 import type { AiProfile } from '@/services/settings/aiProviderCatalog'
 import { resetModelCatalogCache } from './useRemoteModelCatalog'
@@ -115,6 +116,7 @@ const emptySettings = settingsFor([], '', 'cloud_api', 'managed')
 const aiCleanup = (enabled: boolean) => async () => {
   // The catalog cache is session state: reset it so each story starts from its own commands.
   resetModelCatalogCache()
+  resetServerAiNoticeState()
   await setAiEnabled(enabled)
 }
 
@@ -175,6 +177,23 @@ export const ServerModeManagedAI: Story = {
     const canvas = within(canvasElement)
 
     await expect(await canvas.findByText(/server handles ai processing for ordinary dictation/i)).toBeVisible()
+  },
+}
+
+export const ServerModeManagedNoAi: Story = {
+  parameters: {
+    tauri: {
+      settings: settingsFor(profiles, profiles[0].id, 'server', 'managed'),
+    },
+  },
+  beforeEach: () => {
+    noteServerLlm(false)
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await expect(await canvas.findByText(t('ai.serverSource.descManagedNoAi'))).toBeVisible()
+    await expect(await canvas.findByText(t('ai.inactiveServerNoAi'))).toBeVisible()
   },
 }
 

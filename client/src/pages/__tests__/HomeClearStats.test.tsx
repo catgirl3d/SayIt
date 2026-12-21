@@ -45,6 +45,7 @@ vi.mock('@/services/notice', () => ({
   dismissNotice: vi.fn(),
   isSafeHttpsUrl: () => false,
 }))
+vi.mock('@/components/ServerAiBanner', () => ({ default: () => null }))
 
 import Home from '../Home'
 
