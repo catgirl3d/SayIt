@@ -97,7 +97,6 @@ const TRIGGER: StartTrigger = {
 /** What the real startCapture reports before it returns, in its own order. */
 const CAPTURE_STEPS = [
   'captureTeardownDone',
-  'micBoostRead',
   'gumRequested',
   'gumResolved',
   'audioContextCreated',
@@ -178,7 +177,7 @@ beforeEach(() => {
   harness.provider.cancel.mockReset()
   harness.provider.sendAudio.mockReset()
   harness.startCapture.mockReset().mockImplementation(async (...args: unknown[]) => {
-    const onStep = args[5] as ((step: string) => void) | undefined
+    const { onStep } = args[4] as { onStep?: (step: string) => void }
     for (const step of CAPTURE_STEPS) onStep?.(step)
     return { label: 'Microphone', deviceId: 'd1', groupId: 'g1' }
   })
@@ -517,12 +516,14 @@ describe('the marks', () => {
       feedAudio()
 
       const { marks } = timingRecords()[0]
+      // The route is verified after the capture opened, and the microphone opens without
+      // waiting for the endpoint list: the route is resolved only once both are there.
       const chain: StartMark[] = [
         'startEntered',
         'overlayRequested',
-        'micPlanResolved',
         'gumRequested',
         'gumResolved',
+        'micPlanResolved',
         'captureOpened',
         'listening',
         'providerStarted',
@@ -533,6 +534,7 @@ describe('the marks', () => {
       }
       expect(marks.endpointsListed!).toBeLessThanOrEqual(marks.micPlanResolved!)
       if (webDevices) {
+        expect(marks.gumResolved!).toBeLessThanOrEqual(marks.webDevicesListed!)
         expect(marks.endpointsListed!).toBeLessThanOrEqual(marks.webDevicesListed!)
         expect(marks.webDevicesListed!).toBeLessThanOrEqual(marks.micPlanResolved!)
       } else {

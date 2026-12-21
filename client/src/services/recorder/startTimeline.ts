@@ -1,4 +1,8 @@
-/** Every awaited step on the recording start path that the start-timing record measures. */
+/**
+ * Every step of a recording start that the start-timing record measures. The microphone steps
+ * overlap with the native answers: `gumRequested` does not wait for `endpointsListed`, and
+ * `micPlanResolved` is the moment the default route was verified, after the capture was requested.
+ */
 export type StartMark =
   | 'startEntered'
   | 'overlayRequested'
@@ -7,7 +11,6 @@ export type StartMark =
   | 'micPlanResolved'
   | 'captureRetryStarted'
   | 'captureTeardownDone'
-  | 'micBoostRead'
   | 'gumRequested'
   | 'gumResolved'
   | 'audioContextCreated'

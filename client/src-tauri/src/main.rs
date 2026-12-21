@@ -17,6 +17,7 @@ mod providers;
 mod shortcut_icon;
 mod storage;
 mod tray_theme;
+mod webview_permission;
 mod window;
 mod window_icon;
 
@@ -440,6 +441,12 @@ fn main() {
     let window_state = WindowState::new();
     let keyboard_hook = KeyboardHookManager::new();
     let context_detector = ContextDetector::new();
+    // Shared by the startup code that attaches the WebView2 PermissionRequested handler and by the
+    // page-load hook that removes it once the microphone grant is saved in the WebView2 profile.
+    #[cfg(windows)]
+    let mic_handler_slot = webview_permission::HandlerSlot::default();
+    #[cfg(windows)]
+    let page_load_handler_slot = mic_handler_slot.clone();
 
     tauri::Builder::default()
         // 单实例锁：必须作为第一个插件注册。第二次启动时不新开进程，
@@ -461,6 +468,18 @@ fn main() {
         .manage(context_detector)
         .manage(commands::system_audio::SystemAudioCaptureState::default())
         .manage(commands::subtitle_transcript::SubtitleTranscriptState::default())
+        .on_page_load(move |webview, payload| {
+            // Written on every load of the main page: the grant is idempotent, and the page
+            // reports the origin it was actually served from.
+            #[cfg(windows)]
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+            {
+                webview_permission::persist_microphone_grant(webview, &page_load_handler_slot);
+            }
+            #[cfg(not(windows))]
+            let _ = (webview, payload);
+        })
         .setup(move |app| {
             // SayIt's main window and lazy overlay share one WebView2 user-data directory.
             // Per-window browser arguments violate WebView2's environment compatibility
@@ -573,8 +592,14 @@ fn main() {
                             // enumerateDevices (the microphone list in Settings collapses to a single
                             // generic entry). Explicitly allow PermissionRequested so the permission
                             // becomes granted and full device enumeration and selection are restored.
-                            // A failure here is only logged and does not affect other features; it is
-                            // independent of TLS readiness.
+                            // This handler is the guarantee that no permission prompt can appear
+                            // before the grant is confirmed. Once the main page has loaded, the
+                            // grant is also written into the WebView2 profile
+                            // (webview_permission::persist_microphone_grant), and when that write
+                            // succeeds this handler is removed: it is answered on the Tauri main
+                            // thread, so every getUserMedia waited for it. Any failure of the write
+                            // keeps the handler. A failure here is only logged and does not affect
+                            // other features; it is independent of TLS readiness.
                             let permission_handler = PermissionRequestedEventHandler::create(
                                 Box::new(|_sender, args| {
                                     if let Some(args) = args {
@@ -584,6 +609,9 @@ fn main() {
                                             || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
                                         {
                                             args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                                            if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                                                webview_permission::save_request_in_profile(&args);
+                                            }
                                             log::info!(
                                                 "WebView2 permission allowed: kind={:?}",
                                                 kind
@@ -599,6 +627,7 @@ fn main() {
                                 &mut permission_token,
                             ) {
                                 Ok(_) => {
+                                    mic_handler_slot.store(permission_token);
                                     log::info!("WebView2 PermissionRequested handler attached")
                                 }
                                 Err(error) => log::error!(

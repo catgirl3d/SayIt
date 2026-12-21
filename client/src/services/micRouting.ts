@@ -159,7 +159,8 @@ function asEndpointList(raw: unknown): CaptureEndpoint[] {
   ))
 }
 
-async function listCaptureEndpoints(): Promise<CaptureEndpoint[]> {
+/** The native endpoint list; an unreadable list is an empty one, which plans the system default. */
+export async function listCaptureEndpoints(): Promise<CaptureEndpoint[]> {
   try {
     return asEndpointList(await invoke('list_capture_endpoints'))
   } catch (error) {
@@ -178,8 +179,40 @@ async function snapshotWebInputs(): Promise<MicEndpoint[]> {
   }
 }
 
-/** Awaited steps of resolveMicPlan that the recording start-timing record reports. */
+/** Awaited steps of resolving the route that the recording start-timing record reports. */
 export type MicPlanStep = 'endpointsListed' | 'webDevicesListed'
+
+/**
+ * Plan the default route from an endpoint list that was already fetched, with the rules
+ * resolveMicPlan applies to it. The recorder lists the endpoints while the microphone opens, and
+ * plans afterwards.
+ */
+export async function planDefaultRoute(
+  endpoints: CaptureEndpoint[],
+  options: {
+    webDevices?: MicEndpoint[]
+    openedDefaultLabel?: string
+    /** Called after the web devices step, which exists only on the virtual-default branch. */
+    onStep?: (step: 'webDevicesListed') => void
+  } = {},
+): Promise<MicPlan> {
+  const defaultEndpoint = nativeDefault(endpoints)
+  if (!defaultEndpoint?.isVirtual || !defaultEndpoint.enumerator.trim()) return followDefaultPlan()
+
+  const [webDevices, lastGoodKey] = await Promise.all([
+    options.webDevices ?? snapshotWebInputs(),
+    getSettingOrDefault<string>(LAST_GOOD_MIC_KEY, ''),
+  ])
+  options.onStep?.('webDevicesListed')
+
+  return planMicDevice({
+    selectedMicId: '',
+    webDevices,
+    endpoints,
+    lastGoodKey: String(lastGoodKey || ''),
+    openedDefaultLabel: options.openedDefaultLabel,
+  })
+}
 
 /** Resolve the input without requesting permission or opening a media stream. */
 export async function resolveMicPlan(
@@ -200,30 +233,11 @@ export async function resolveMicPlan(
     }
   }
 
-  const defaultEndpoint = nativeDefault(endpoints)
-  if (!defaultEndpoint?.isVirtual || !defaultEndpoint.enumerator.trim()) {
-    return { plan: followDefaultPlan(), endpoints }
-  }
-
-  const [webDevices, lastGoodKey] = await Promise.all([
-    options.webDevices ?? snapshotWebInputs(),
-    getSettingOrDefault<string>(LAST_GOOD_MIC_KEY, ''),
-  ])
-  options.onStep?.('webDevicesListed')
-
-  return {
-    plan: planMicDevice({
-      selectedMicId: '',
-      webDevices,
-      endpoints,
-      lastGoodKey: String(lastGoodKey || ''),
-      openedDefaultLabel: options.openedDefaultLabel,
-    }),
-    endpoints,
-  }
+  return { plan: await planDefaultRoute(endpoints, options), endpoints }
 }
 
-function followDefaultPlan(): MicPlan {
+/** The plan that opens whatever the system default is. */
+export function followDefaultPlan(): MicPlan {
   return { deviceId: '', reason: 'default', avoidedName: '', chosenName: '' }
 }
 

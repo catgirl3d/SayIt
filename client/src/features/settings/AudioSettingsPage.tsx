@@ -296,6 +296,7 @@ export default function AudioSettingsPage() {
     setMicBoost(next.setting)
     applyBoostToRunningTest(next)
     await setSetting('micBoost', next.setting)
+    await refreshRecorderSettings()
   }
 
   return (

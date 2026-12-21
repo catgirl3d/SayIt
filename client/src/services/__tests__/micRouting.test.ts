@@ -22,6 +22,9 @@ vi.mock('../store', () => ({
 import {
   endpointKey,
   classifyActiveMic,
+  followDefaultPlan,
+  listCaptureEndpoints,
+  planDefaultRoute,
   planMicDevice,
   rememberWorkingMic,
   resolveMicPlan,
@@ -203,6 +206,74 @@ describe('planMicDevice', () => {
     expect(classifyActiveMic(CABLE, [endpoint(CABLE, { isVirtual: true })])).toBe(true)
     expect(classifyActiveMic(INTEL, [endpoint(INTEL)])).toBe(false)
     expect(classifyActiveMic(INTEL, [endpoint(INTEL, { enumerator: '' })])).toBeNull()
+  })
+})
+
+describe('planDefaultRoute', () => {
+  it('plans from the endpoints it is given, without asking the native layer for them', async () => {
+    native.invoke.mockReset()
+    native.getSetting.mockReset().mockResolvedValue('')
+
+    const plan = await planDefaultRoute(virtualDefaultScene.endpoints, { webDevices: virtualDefaultScene.webDevices })
+
+    expect(plan).toMatchObject({ deviceId: 'headset', reason: 'virtual_avoided' })
+    expect(native.invoke).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'a real default endpoint', endpoints: [endpoint(INTEL, { isDefault: true })] },
+    { name: 'no known endpoints', endpoints: [] },
+  ])('follows the system default for $name, without listing devices or reading the store', async ({ endpoints }) => {
+    native.invoke.mockReset()
+    native.getSetting.mockReset()
+    const enumerateDevices = vi.fn()
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices } })
+
+    await expect(planDefaultRoute(endpoints)).resolves.toEqual(followDefaultPlan())
+
+    expect(enumerateDevices).not.toHaveBeenCalled()
+    expect(native.getSetting).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('applies the rules of resolveMicPlan to the same scene, the opened default included', async () => {
+    const endpoints = [endpoint(CABLE, { isVirtual: true, isDefault: true }), endpoint(INTEL)]
+    const webDevices = [web('intel', INTEL)]
+    native.invoke.mockReset().mockResolvedValue(endpoints)
+    native.getSetting.mockReset().mockResolvedValue('')
+
+    const withoutLabel = await planDefaultRoute(endpoints, { webDevices })
+    const withLabel = await planDefaultRoute(endpoints, { webDevices, openedDefaultLabel: CABLE })
+
+    expect(withoutLabel).toEqual((await resolveMicPlan('', { webDevices })).plan)
+    expect(withoutLabel.reason).toBe('unmapped')
+    expect(withLabel).toEqual((await resolveMicPlan('', { webDevices, openedDefaultLabel: CABLE })).plan)
+    expect(withLabel).toMatchObject({ deviceId: 'intel', reason: 'virtual_avoided' })
+  })
+
+  it('reports the web devices step only on the virtual-default branch', async () => {
+    native.getSetting.mockReset().mockResolvedValue('')
+    const steps: string[] = []
+
+    await planDefaultRoute([endpoint(INTEL, { isDefault: true })], { onStep: (step) => steps.push(step) })
+    expect(steps).toEqual([])
+
+    await planDefaultRoute(virtualDefaultScene.endpoints, {
+      webDevices: virtualDefaultScene.webDevices,
+      onStep: (step) => steps.push(step),
+    })
+    expect(steps).toEqual(['webDevicesListed'])
+  })
+})
+
+describe('listCaptureEndpoints', () => {
+  it('lists the native endpoints and answers an empty list when the native call fails', async () => {
+    const endpoints = [endpoint(INTEL, { isDefault: true })]
+    native.invoke.mockReset().mockResolvedValueOnce(endpoints).mockRejectedValueOnce(new Error('native unavailable'))
+
+    await expect(listCaptureEndpoints()).resolves.toEqual(endpoints)
+    await expect(listCaptureEndpoints()).resolves.toEqual([])
+    expect(native.invoke).toHaveBeenCalledWith('list_capture_endpoints')
   })
 })
 

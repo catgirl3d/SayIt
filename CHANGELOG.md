@@ -20,7 +20,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Fixed
 #### Desktop Client
 - The icon chosen in Appearance now also works in the installed app: before, the taskbar kept showing the icon with the dark square. The choice applies to the Start menu, desktop and pinned taskbar shortcuts too.
-- Dictation no longer stalls when the app you dictate into is busy: the overlay, the ready tone and recognition start right away, and your first words are kept.
+- Dictation starts faster and no longer stalls when the app you dictate into is busy: the overlay, the ready tone and recognition start right away, and your first words are kept.
 
 ## v0.4.2 — 2026-12-19
 

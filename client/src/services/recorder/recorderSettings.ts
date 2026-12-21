@@ -1,5 +1,5 @@
 import * as bridge from '../bridge'
-import { getActivePresetId, getPromptPresets, getSetting, type PromptPreset } from '../store'
+import { getActivePresetId, getPromptPresets, getSetting, getSettingOrDefault, type PromptPreset } from '../store'
 import { getAppPromptRules, getUserStats } from '../personalization/store'
 import { createDefaultUserStats } from '../personalization/defaults'
 import type { AppPromptRule, UserStats } from '../personalization/types'
@@ -11,11 +11,15 @@ import {
   normalizeContextSelectionEditPrompt,
 } from '../contextAware'
 import { addRuntimeEvent } from '../debugLog'
+import { DEFAULT_MIC_BOOST } from '../defaults'
 import type { ClientRuntimeInfo } from '../../types/appApi'
 import { normalizeAiMinDurationSec } from './types'
 
 export interface RecorderSettingsValues {
   micId: string
+  /** The stored `micBoost` setting, raw. The capture resolves it with resolveMicBoost where it is
+   *  used; it is cached here so that opening the microphone never waits for a store read. */
+  micBoost: unknown
   /** Let the browser denoise the microphone. Default on for noisy machines, but denoising
    *  optimizes for comfortable listening and can cut detail ASR needs, so it can be disabled. */
   noiseSuppression: boolean
@@ -55,6 +59,7 @@ export interface RecorderSettingsValues {
 export class RecorderSettings {
   private readonly values: RecorderSettingsValues = {
     micId: '',
+    micBoost: DEFAULT_MIC_BOOST,
     noiseSuppression: true,
     muteSystemAudio: false,
     micKeepReady: false,
@@ -145,6 +150,9 @@ export class RecorderSettings {
     }
     this.values.suppressLateFinalInsertion = suppressLateFinalInsertion
 
+    // A failed read means the default, as it did when the capture read it itself, so it never
+    // fails the refresh; it is a separate read for that reason.
+    const micBoostPromise = getSettingOrDefault<unknown>('micBoost')
     let userStatsPromise!: Promise<UserStats>
     const runtimeSettingsPromise = Promise.all([
       getSetting<string>('selectedMic'),
@@ -192,6 +200,7 @@ export class RecorderSettings {
 
     this.values.noiseSuppression = Boolean(noiseSuppression)
     this.values.micId = String(micId || '')
+    this.values.micBoost = await micBoostPromise
     this.values.muteSystemAudio = Boolean(muteSystemAudio)
     const nextMicKeepReady = Boolean(micKeepReady)
     const micKeepReadyTurnedOff = this.values.micKeepReady && !nextMicKeepReady

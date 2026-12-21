@@ -80,7 +80,8 @@ windows = { version = "0.58", features = [
   "Win32_Media_Audio_Endpoints",
 ] }
 # Same version tauri/wry use internally. Used to attach WebView2 handlers:
-# PermissionRequested (makes the microphone grant persistent) and
+# PermissionRequested (allows the microphone until the grant is saved in the profile, then it
+# is removed; see webview_permission.rs) and
 # ServerCertificateErrorDetected (the custom-server TLS exception in net_policy.rs).
 webview2-com = "0.38"
 # Must match the windows-core that webview2-com 0.38 is built on (0.61), so its COM

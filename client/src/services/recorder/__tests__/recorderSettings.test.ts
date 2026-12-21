@@ -14,14 +14,26 @@ const harness = vi.hoisted(() => ({
   runtimeEvents: vi.fn(),
 }))
 
-vi.mock('@/services/store', () => ({
-  getSetting: async (key: string, fallback?: unknown) => {
+vi.mock('@/services/store', async () => {
+  const { getDefault } = await import('@/services/defaults')
+  const getSetting = async (key: string, fallback?: unknown) => {
     if (harness.failKey === key) throw new Error(`${key} unavailable`)
     return harness.values.has(key) ? harness.values.get(key) : fallback
-  },
-  getPromptPresets: async () => harness.promptPresets,
-  getActivePresetId: async () => 'intent',
-}))
+  }
+  return {
+    getSetting,
+    // Like the real one: a failed read resolves to the key's default instead of rejecting.
+    getSettingOrDefault: async (key: string, fallback?: unknown) => {
+      try {
+        return await getSetting(key, getDefault(key, fallback))
+      } catch {
+        return getDefault(key, fallback)
+      }
+    },
+    getPromptPresets: async () => harness.promptPresets,
+    getActivePresetId: async () => 'intent',
+  }
+})
 vi.mock('@/services/personalization/store', () => ({
   getAppPromptRules: async () => harness.appPromptRules,
   getUserStats: async () => harness.userStats,
@@ -44,6 +56,7 @@ vi.mock('@/services/debugLog', () => ({
 }))
 
 import { CONTEXT_SELECTION_EDIT_PROMPT } from '@/services/contextAware'
+import { DEFAULT_MIC_BOOST } from '@/services/defaults'
 import { createDefaultUserStats } from '@/services/personalization/defaults'
 import { RecorderSettings } from '../recorderSettings'
 
@@ -78,6 +91,7 @@ describe('RecorderSettings', () => {
 
     expect(settings.current).toEqual({
       micId: '',
+      micBoost: DEFAULT_MIC_BOOST,
       noiseSuppression: true,
       muteSystemAudio: false,
       micKeepReady: false,
@@ -133,6 +147,35 @@ describe('RecorderSettings', () => {
     expect(settings.current.presets).toBe(previousPresets)
     expect(settings.current.appPromptRules).toBe(previousRules)
     expect(settings.current.userStats).toBe(harness.userStats)
+  })
+
+  it('caches the stored microphone boost as it is, for the recorder to hand to the capture', async () => {
+    const settings = new RecorderSettings()
+    harness.values.set('micBoost', '7.5')
+
+    await settings.refresh()
+
+    expect(settings.current.micBoost).toBe('7.5')
+  })
+
+  it('keeps an unrecognized boost raw: resolveMicBoost decides what it means at the point of use', async () => {
+    const settings = new RecorderSettings()
+    harness.values.set('micBoost', '0x10')
+
+    await settings.refresh()
+
+    expect(settings.current.micBoost).toBe('0x10')
+  })
+
+  it('reads the boost with the default as the answer to a failed read, so the refresh still succeeds', async () => {
+    const settings = new RecorderSettings()
+    harness.values.set('micBoost', '7.5')
+    await settings.refresh()
+    harness.failKey = 'micBoost'
+
+    await expect(settings.refresh()).resolves.toEqual({ micKeepReadyTurnedOff: false })
+
+    expect(settings.current.micBoost).toBe(DEFAULT_MIC_BOOST)
   })
 
   it('reports micKeepReadyTurnedOff only on a true-to-false transition', async () => {

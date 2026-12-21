@@ -64,6 +64,7 @@ import {
   type NormalizedRecordingContext,
 } from './runStartInputs'
 import { openRunCapture, type RunCaptureOpening } from './runCapture'
+import { PreparedMicPlan } from './preparedMicPlan'
 import { RecordingAccumulator } from './recordingAccumulator'
 import { PreStartAudioBuffer } from './preStartAudio'
 import { t } from '@/i18n'
@@ -137,6 +138,9 @@ export class RecorderOrchestrator {
   private readonly history = new RunHistoryWriter((runId) => this.isRunCurrent(runId))
 
   readonly settings = new RecorderSettings()
+  /** The default route's plan between recordings: what the next start opens first, with no lookup. */
+  private readonly preparedMicPlan = new PreparedMicPlan()
+  private stopWatchingMicrophoneDevices: (() => void) | null = null
   private readonly outputMute = new SystemOutputMute()
 
   private readonly overlayWaveState = createWaveformBarState()
@@ -282,6 +286,7 @@ export class RecorderOrchestrator {
     this.initialized = true
 
     startInsertionTargetTracking()
+    this.watchMicrophoneDevices()
     await this.refreshRuntimeSettings()
     // Static machine info is collected once at startup and not awaited, so it does not delay the
     // connection (clientMeta is nullable; null while collecting is harmless).
@@ -339,6 +344,8 @@ export class RecorderOrchestrator {
     this.microphone.end()
     this.overlayService.dispose()
     stopInsertionTargetTracking()
+    this.stopWatchingMicrophoneDevices?.()
+    this.stopWatchingMicrophoneDevices = null
     void stopCapture().catch(() => { })
     this.outputMute.restore()
     this.connection.cancelRetry()
@@ -371,7 +378,26 @@ export class RecorderOrchestrator {
     }
   }
 
+  /** Refreshes the prepared microphone plan in the background. A recording never waits for it:
+   *  a refresh that lands during a start only updates the plan for the next one. */
+  private refreshPreparedMicPlan(): void {
+    void this.preparedMicPlan.refresh().catch((error) => {
+      addRuntimeEvent('warn', 'audio', 'Could not prepare the default microphone route', { error: String(error) })
+    })
+  }
+
+  /** A plugged or unplugged microphone, or a changed system default, changes what the default route
+   *  should open. WebView2 always has media devices; hosts without them (the unit tests) have none. */
+  private watchMicrophoneDevices(): void {
+    const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices
+    if (!devices?.addEventListener) return
+    const onDevicesChanged = () => this.refreshPreparedMicPlan()
+    devices.addEventListener('devicechange', onDevicesChanged)
+    this.stopWatchingMicrophoneDevices = () => devices.removeEventListener('devicechange', onDevicesChanged)
+  }
+
   async refreshRuntimeSettings() {
+    this.refreshPreparedMicPlan()
     const { micKeepReadyTurnedOff } = await this.settings.refresh()
     if (micKeepReadyTurnedOff) {
       void bridge.releaseMicEndpoint().catch((error) => {
@@ -1127,6 +1153,8 @@ export class RecorderOrchestrator {
         isCurrent: () => this.isRunCurrent(runId),
         callbacks: captureCallbacks,
         noiseSuppression: () => this.settings.current.noiseSuppression,
+        micBoost: () => this.settings.current.micBoost,
+        preparedPlan: this.preparedMicPlan,
         onStep: (step) => timeline.mark(step),
       })
       startSession.capture = capture

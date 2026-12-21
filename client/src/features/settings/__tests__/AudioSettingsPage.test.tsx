@@ -441,6 +441,27 @@ describe('AudioSettingsPage microphone test', () => {
     })
   })
 
+  it.each([
+    { name: 'a fixed gain', pick: () => fireEvent.click(screen.getByRole('button', { name: '10×' })), saved: '10' },
+    { name: 'the auto mode', pick: () => fireEvent.click(screen.getByRole('radio', { name: 'Auto' })), saved: 'auto' },
+  ])('refreshes the recorder after $name is saved, so the next recording uses it', async ({ pick, saved }) => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback: unknown) => {
+      if (key === 'selectedMic') return ''
+      if (key === 'micBoost') return '3'
+      return getDefault(key, fallback)
+    })
+    render(<AudioSettingsPage />)
+    await screen.findByRole('radio', { name: 'Auto' })
+
+    pick()
+
+    await waitFor(() => expect(mocks.setSetting).toHaveBeenCalledWith('micBoost', saved))
+    await waitFor(() => expect(mocks.refreshRecorderSettings).toHaveBeenCalledTimes(1))
+    // The recorder reads the stored value while refreshing, so the write has to come first.
+    expect(mocks.setSetting.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.refreshRecorderSettings.mock.invocationCallOrder[0])
+  })
+
   it('saves the faster recording start preference and refreshes the recorder', async () => {
     render(<AudioSettingsPage />)
     const toggle = await screen.findByRole('switch', { name: 'Faster recording start' })
