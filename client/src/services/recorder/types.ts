@@ -95,6 +95,17 @@ export interface PTTEventPayload {
   timestamp?: number
 }
 
+/** The key event that asked for a recording start, for the start-timing record. */
+export interface StartTrigger {
+  source: 'ptt' | 'hands_free'
+  /** When the key event happened, in epoch milliseconds, as reported by the keyboard hook. */
+  keyTimestampMs?: number
+  /** performance.now() when the event reached this listener. */
+  receivedAtPerf: number
+  /** Date.now() when the event reached this listener; comparable with `keyTimestampMs`. */
+  receivedAtMs: number
+}
+
 /**
  * Longest single recording, in seconds. At the limit the recording ends by itself and goes on to
  * recognition.

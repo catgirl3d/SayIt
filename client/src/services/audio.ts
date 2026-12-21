@@ -410,12 +410,24 @@ export function buildMicAudioConstraints(
   }
 }
 
+/** Awaited steps of startCapture that the recording start-timing record reports. */
+export type CaptureStartStep =
+  | 'captureTeardownDone'
+  | 'micBoostRead'
+  | 'gumRequested'
+  | 'gumResolved'
+  | 'audioContextCreated'
+  | 'workletLoaded'
+  | 'audioContextResumed'
+
 export async function startCapture(
   deviceId: string | undefined,
   onData: (buffer: ArrayBuffer) => void,
   onVolume?: (volume: number) => void,
   onFrame?: (pcm: Int16Array) => void,
   noiseSuppression: boolean = true,
+  /** Called at each step named by CaptureStartStep; timing diagnostics only. */
+  onStep?: (step: CaptureStartStep) => void,
 ) {
   const generation = ++captureGeneration
   let openedStream: MediaStream | null = null
@@ -443,9 +455,11 @@ export async function startCapture(
     })
   }
   await teardownCapture()
+  onStep?.('captureTeardownDone')
   ensureCurrent()
 
   const boostConfig = resolveMicBoost(await getSettingOrDefault<unknown>('micBoost'))
+  onStep?.('micBoostRead')
   ensureCurrent()
 
   onAudioData = onData
@@ -462,7 +476,9 @@ export async function startCapture(
 
   try {
     console.log('[audio-diag] getUserMedia starting...', { deviceId: deviceId || 'default' })
+    onStep?.('gumRequested')
     openedStream = await navigator.mediaDevices.getUserMedia(constraints)
+    onStep?.('gumResolved')
     ensureCurrent()
     mediaStream = openedStream
     const track = openedStream.getAudioTracks()[0] || null
@@ -491,6 +507,7 @@ export async function startCapture(
     })
 
     const ctx = createAudioContext()
+    onStep?.('audioContextCreated')
     ensureCurrent()
     audioCtx = ctx
     actualSampleRate = ctx.sampleRate || PCM_SAMPLE_RATE
@@ -528,11 +545,13 @@ export async function startCapture(
     }, 1500)
 
     const workletLoaded = await tryLoadAudioWorklet(ctx)
+    onStep?.('workletLoaded')
     ensureCurrent()
 
     if (ctx.state === 'suspended') {
       console.log('[audio-diag] AudioContext is suspended, resuming...')
       await ctx.resume()
+      onStep?.('audioContextResumed')
       ensureCurrent()
       console.log('[audio-diag] AudioContext resumed, state:', ctx.state)
     }

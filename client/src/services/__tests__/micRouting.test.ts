@@ -228,6 +228,47 @@ describe('resolveMicPlan', () => {
     })
   })
 
+  describe('step reports', () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>((done) => { resolve = done })
+      return { promise, resolve }
+    }
+
+    it('reports the endpoint listing, then the web devices of the virtual-default branch', async () => {
+      const listing = deferred<CaptureEndpoint[]>()
+      const lastGood = deferred<string>()
+      native.invoke.mockReset().mockReturnValue(listing.promise)
+      native.getSetting.mockReset().mockReturnValue(lastGood.promise)
+      const steps: string[] = []
+
+      const resolving = resolveMicPlan('', { webDevices: [], onStep: (step) => steps.push(step) })
+      await Promise.resolve()
+      expect(steps).toEqual([])
+
+      listing.resolve(virtualDefaultScene.endpoints)
+      await vi.waitFor(() => expect(native.getSetting).toHaveBeenCalled())
+      expect(steps).toEqual(['endpointsListed'])
+
+      lastGood.resolve('')
+      await resolving
+      expect(steps).toEqual(['endpointsListed', 'webDevicesListed'])
+    })
+
+    it.each([
+      { name: 'a selected microphone', selectedMicId: 'usb-mic', endpoints: [endpoint(INTEL, { isDefault: true })] },
+      { name: 'a real default endpoint', selectedMicId: '', endpoints: [endpoint(INTEL, { isDefault: true })] },
+      { name: 'no known endpoints', selectedMicId: '', endpoints: [] },
+    ])('reports only the endpoint listing for $name', async ({ selectedMicId, endpoints }) => {
+      native.invoke.mockReset().mockResolvedValue(endpoints)
+      const steps: string[] = []
+
+      await resolveMicPlan(selectedMicId, { onStep: (step) => steps.push(step) })
+
+      expect(steps).toEqual(['endpointsListed'])
+    })
+  })
+
   it('does not rewrite the last-working source when it is already persisted', async () => {
     let saved = ''
     native.getSetting.mockReset().mockImplementation(async () => saved)
