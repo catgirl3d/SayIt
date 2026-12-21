@@ -8,6 +8,8 @@ export interface HistoryListQuery {
 }
 
 export interface HistoryRecord {
+  /** 'ask' marks a question asked through Ask AI; dictation records do not have this field. */
+  intent?: 'ask'
   id: string
   timestamp: number
   asrText: string

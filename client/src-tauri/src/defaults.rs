@@ -24,6 +24,9 @@ pub const SHORTCUT_HANDS_FREE: &str = "AltRight";
 /// global combo the user already owns.
 pub const SHORTCUT_TOGGLE_AI: &str = "";
 
+/// Ask AI shortcut. Empty means the feature is off and nothing is registered.
+pub const SHORTCUT_ASK: &str = "";
+
 /// Whether WebDAV backups include the transcription history. Off by default.
 ///
 /// A backup always contains the configuration; history and recordings are optional. Both
@@ -185,6 +188,7 @@ mod tests {
         assert_eq!(json!(SHORTCUT_PTT), ts_default("shortcutPTT"));
         assert_eq!(json!(SHORTCUT_HANDS_FREE), ts_default("shortcutHandsFree"));
         assert_eq!(json!(SHORTCUT_TOGGLE_AI), ts_default("shortcutToggleAi"));
+        assert_eq!(json!(SHORTCUT_ASK), ts_default("shortcutAsk"));
         assert_eq!(
             json!(WEBDAV_INCLUDE_HISTORY),
             ts_default("webdav.includeHistory")
@@ -264,6 +268,7 @@ mod tests {
         assert_eq!(seed_value("shortcutPTT"), json!(SHORTCUT_PTT));
         assert_eq!(seed_value("shortcutHandsFree"), json!(SHORTCUT_HANDS_FREE));
         assert_eq!(seed_value("shortcutToggleAi"), json!(SHORTCUT_TOGGLE_AI));
+        assert_eq!(seed_value("shortcutAsk"), json!(SHORTCUT_ASK));
 
         for &(key, literal) in DEFAULT_SETTINGS {
             // Seed keys that have no line in defaults.ts have nothing to compare against.

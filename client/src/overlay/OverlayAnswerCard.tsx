@@ -1,0 +1,101 @@
+import { useEffect, useState } from 'react'
+import { useT } from '@/i18n/useT'
+import * as bridge from '@/services/bridge'
+import { addRuntimeEvent } from '@/services/debugLog'
+import type { AnswerCardPhase } from '@/services/recorder/types'
+import { OverlayCardCloseButton, OverlayCardCopyButton } from './OverlayCardButtons'
+
+export interface OverlayAnswerCardProps {
+  phase: AnswerCardPhase
+  question: string
+  answer?: string
+  errorTitle?: string
+  errorDetail?: string
+  onDismiss: () => void
+}
+
+export default function OverlayAnswerCard({
+  phase,
+  question,
+  answer = '',
+  errorTitle = '',
+  errorDetail = '',
+  onDismiss,
+}: OverlayAnswerCardProps) {
+  const t = useT()
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    setCopied(false)
+  }, [phase, question, answer])
+
+  const handleCopy = async () => {
+    if (phase !== 'ready' || !answer) return
+    try {
+      await bridge.copyText(answer)
+      setCopied(true)
+      addRuntimeEvent('info', 'overlay', 'Answer card copied', { textLen: answer.length })
+    } catch {
+      addRuntimeEvent('warn', 'overlay', 'Answer card copy failed')
+    }
+  }
+
+  const cardStyle = {
+    background: 'var(--overlay-bg)',
+    color: 'var(--overlay-text)',
+    borderColor: 'var(--overlay-border)',
+  }
+
+  return (
+    <div
+      data-overlay-content
+      className="pointer-events-auto flex max-h-full min-h-0 w-full max-w-[560px] flex-col rounded-xl border p-4"
+      style={cardStyle}
+    >
+      <div className="flex shrink-0 items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-sm font-semibold leading-5">{t('overlay.answerTitle')}</h2>
+          <p
+            className="mt-0.5 truncate text-xs leading-4"
+            style={{ color: 'var(--overlay-text-muted)' }}
+            title={question}
+          >
+            {question}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {phase === 'ready' && answer && (
+            <OverlayCardCopyButton copied={copied} onClick={handleCopy} />
+          )}
+          <OverlayCardCloseButton onClick={onDismiss} ariaLabel={t('overlay.dismissAnswer')} />
+        </div>
+      </div>
+
+      {phase === 'pending' && (
+        <p className="mt-2 shrink-0 text-sm leading-5" style={{ color: 'var(--overlay-text-dim)' }}>
+          {t('overlay.answerThinking')}
+        </p>
+      )}
+
+      {phase === 'ready' && (
+        <div
+          className="mt-2 min-h-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 select-text"
+          style={{ background: 'var(--overlay-surface)' }}
+        >
+          <p className="whitespace-pre-wrap break-words text-sm leading-5" style={{ overflowWrap: 'anywhere' }}>
+            {answer}
+          </p>
+        </div>
+      )}
+
+      {phase === 'error' && (
+        <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1 select-text">
+          <p className="text-sm font-medium leading-5">{errorTitle}</p>
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-5" style={{ color: 'var(--overlay-text-dim)', overflowWrap: 'anywhere' }}>
+            {errorDetail}
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}

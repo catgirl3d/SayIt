@@ -3,6 +3,7 @@ import type { RecordingCapture } from '../bridge'
 import { stopCapture } from '../audio'
 import { getProvider, type TranscriptionProvider, type TranscriptionCallbacks, type ASRResult, type FinalResult, type WorkMode } from '../transcription'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
+import { AskAnswerFlow } from '../ask/askAnswerFlow'
 import { DEEPGRAM_KEYTERM_LIMIT, type AsrWarningCode } from '../transcription/types'
 import { isStreamingDisplayReady } from '@/lib/asrModels'
 import {
@@ -26,7 +27,6 @@ import type { ActiveAppContext } from '../../types/appContext'
 import { OverlayService } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
 import type { PromptResolution } from '../personalization/types'
-import { appRulesNeedUia } from '../personalization/promptRouter'
 import type { RecorderState, StartTrigger, SubtitleOverlayPayload } from './types'
 import {
   summarizeAppContext as _summarizeAppContext,
@@ -56,6 +56,7 @@ import {
 } from './processingTimeout'
 import { RecorderSettings } from './recorderSettings'
 import { createRunContext, type RunContext, type RunSnapshot, type RunStartTiming } from './runContext'
+import { intentOfTrigger, runIntentPolicy, type RunIntent } from './runIntent'
 import { createStartTimeline, type StartTimeline } from './startTimeline'
 import {
   buildStartOptions,
@@ -99,7 +100,7 @@ interface StartCaptureSession {
 interface PreparedStartContext {
   activeAppContext: ActiveAppContext | null
   normalizedContext: NormalizedRecordingContext
-  promptResolution: PromptResolution
+  promptResolution: PromptResolution | null
   selectionAiConfig: Awaited<ReturnType<typeof loadSelectionAiConfig>>
 }
 
@@ -145,6 +146,7 @@ export class RecorderOrchestrator {
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
+  private readonly askAnswerFlow = new AskAnswerFlow(this.overlayService)
   private readonly microphone = new MicrophoneMonitor(this.overlayService, (runId) => {
     void this.cancelRecording(runId, { showCanceled: false, reason: 'mic_muted_timeout' })
   })
@@ -154,6 +156,7 @@ export class RecorderOrchestrator {
       paste: new PasteService(),
       history: this.history,
       settings: this.settings,
+      ask: this.askAnswerFlow,
     },
     {
       isRunCurrent: (runId) => this.isRunCurrent(runId),
@@ -955,34 +958,37 @@ export class RecorderOrchestrator {
     selectedMicId: string
     targetCapture: TextInsertionAttempt
     appContext: ActiveAppContext | null
-    promptResolution: PromptResolution
+    promptResolution: PromptResolution | null
     textContextLog: TextContextLog | null
+    intent: RunIntent
   }) {
+    const resolution = input.promptResolution
+    const promptRouting = resolution ? {
+      appId: resolution.appId,
+      appName: resolution.appName,
+      presetId: resolution.preset.id,
+      presetName: resolution.preset.name,
+      promptRuleId: resolution.matchedRule?.id,
+      summary: resolution.summary,
+    } : null
     addRuntimeEvent('info', 'recorder', 'Recording started', {
       micId: input.selectedMicId || 'default',
-      preset: input.promptResolution.preset.id || input.promptResolution.preset.name || 'none',
+      ...(resolution && {
+        preset: resolution.preset.id || resolution.preset.name || 'none',
+        promptRouting,
+      }),
       targetCapture: input.targetCapture,
       appContext: this.summarizeAppContext(input.appContext),
-      promptRouting: {
-        appId: input.promptResolution.appId,
-        appName: input.promptResolution.appName,
-        presetId: input.promptResolution.preset.id,
-        presetName: input.promptResolution.preset.name,
-        promptRuleId: input.promptResolution.matchedRule?.id,
-        summary: input.promptResolution.summary,
-      },
+      intent: input.intent,
       // Reason codes and counts only; see describeTextContextForLog.
       ...(input.textContextLog && { textContext: input.textContextLog }),
     })
-    addRuntimeEvent('info', 'personalization', 'Prompt routing resolved', {
-      appContext: this.summarizeAppContext(input.appContext),
-      appId: input.promptResolution.appId,
-      appName: input.promptResolution.appName,
-      presetId: input.promptResolution.preset.id,
-      presetName: input.promptResolution.preset.name,
-      promptRuleId: input.promptResolution.matchedRule?.id,
-      summary: input.promptResolution.summary,
-    })
+    if (promptRouting) {
+      addRuntimeEvent('info', 'personalization', 'Prompt routing resolved', {
+        appContext: this.summarizeAppContext(input.appContext),
+        ...promptRouting,
+      })
+    }
   }
 
   private async abortFailedStart(
@@ -1026,9 +1032,10 @@ export class RecorderOrchestrator {
   // This run keeps the AI settings it started with: changing them mid-recording must not
   // change what this run does or what the overlay says.
   private freezeRunAiConfig() {
+    const policy = runIntentPolicy(this.run.intent, this.settings.current)
     const runAi = {
-      aiEnabled: this.settings.current.aiEnabled,
-      aiMinDurationSec: this.settings.current.aiMinDurationSec,
+      aiEnabled: policy.aiEnabled,
+      aiMinDurationSec: policy.aiMinDurationSec,
     }
     this.run.aiConfig = runAi
     return runAi
@@ -1037,6 +1044,7 @@ export class RecorderOrchestrator {
   private async startRecordingInner(trigger?: StartTrigger) {
     const provider = this.provider
     const providerMode = provider.mode
+    const intent = intentOfTrigger(trigger)
     // The key event is the origin when it is known; a start without one counts from its entry.
     const timeline = createStartTimeline(trigger?.receivedAtPerf ?? performance.now())
     if (!this.admitStart(provider, providerMode)) return
@@ -1058,7 +1066,7 @@ export class RecorderOrchestrator {
 
     const runId = ++this.runSequence
     this.activeRunId = runId
-    this.run = createRunContext(providerMode)
+    this.run = createRunContext(providerMode, intent)
     this.startHandshake.begin()
     const startSession: StartCaptureSession = { runId, captureStop: null }
     this.startSession = startSession
@@ -1066,7 +1074,7 @@ export class RecorderOrchestrator {
     // Give the user immediate visual feedback; the overlay does not take focus, so the later
     // native context capture still targets the original window.
     // The first WebView was prewarmed during idle, so normally only a light show + emit remains.
-    this.overlayService.showWaiting()
+    this.overlayService.showWaiting({ ask: intent === 'ask' })
     timeline.mark('overlayRequested')
     // Watches the system mute state early, before the microphone stream opens.
     this.microphone.begin(runId, this.settings.current.micId)
@@ -1075,13 +1083,9 @@ export class RecorderOrchestrator {
       preserveExistingOnFailure: true,
     })
     const selectedMicId = this.settings.current.micId
-    // AI is the only consumer of editor text. If cleanup is off, do not read the text even when
-    // the preference remains enabled, so the privacy boundary matches actual behavior.
-    const includeTextContext = this.settings.current.contextAwareWriting && this.settings.current.aiEnabled
-    // Prompt routing matches process name, window title and window class, which the window
-    // capture has without UI Automation. Only editor text, the selection lookup that depends on it
-    // and a rule that matches on an automationId need UI Automation before provider.start.
-    const needsUiaBeforeStart = includeTextContext || appRulesNeedUia(this.settings.current.appPromptRules)
+    const intentPolicy = runIntentPolicy(intent, this.settings.current)
+    const includeTextContext = intentPolicy.includeTextContext
+    const needsUiaBeforeStart = intentPolicy.needsUiaBeforeStart
     const timing: RunStartTiming = {
       timeline,
       trigger: trigger?.source ?? 'other',
@@ -1105,7 +1109,7 @@ export class RecorderOrchestrator {
     // application, so a busy app would otherwise hold recognition back for seconds. connect() waits
     // for neither.
     const captures = this.beginRecordingCaptures(runId, includeTextContext, timeline)
-    const contextSetup = this.prepareStartContext({ runId, needsUiaBeforeStart, ...captures }).then(
+    const contextSetup = this.prepareStartContext({ runId, intent, needsUiaBeforeStart, ...captures }).then(
       (value) => ({ ok: true as const, value }),
       (error) => ({ ok: false as const, error }),
     )
@@ -1244,6 +1248,7 @@ export class RecorderOrchestrator {
         appContext: normalizedContext.appContext,
         promptResolution,
         textContextLog: normalizedContext.textContextLog,
+        intent,
       })
 
       const runAi = this.freezeRunAiConfig()
@@ -1255,6 +1260,7 @@ export class RecorderOrchestrator {
         appContext: activeAppContext,
         textContext,
         selectionAiConfig,
+        disableAiCause: intentPolicy.disableAiCause,
       })
 
       const started = provider.start(promptOpts)
@@ -1375,6 +1381,7 @@ export class RecorderOrchestrator {
    */
   private async prepareStartContext(input: {
     runId: number
+    intent: RunIntent
     needsUiaBeforeStart: boolean
     windowCapture: Promise<RecordingCapture>
     fullCapture: Promise<RecordingCapture>
@@ -1412,21 +1419,22 @@ export class RecorderOrchestrator {
         recordingContextFailed = true
       }
     }
+    const policy = runIntentPolicy(input.intent, this.settings.current)
     const normalizedContext = normalizeRecordingContext(activeAppContext, {
       featureOn: this.settings.current.contextAwareWriting,
-      aiOn: this.settings.current.aiEnabled,
+      aiOn: policy.aiEnabled,
       captureFailed: recordingContextFailed,
     })
-    const promptResolution = resolveRunPrompt({
+    const promptResolution = policy.routePrompt ? resolveRunPrompt({
       appContext: normalizedContext.appContext,
       textContext: normalizedContext.textContext,
       settings: this.settings.current,
-    })
+    }) : null
 
     // Freeze the selection-edit service for this run: editing settings mid-recording must not
     // change the model an in-flight request uses. The lookup needs a usable selection, so the
     // common dictation path pays only the selection check.
-    const selectionAiConfig = this.settings.current.aiEnabled
+    const selectionAiConfig = policy.aiEnabled
       ? await loadSelectionAiConfig(normalizedContext.textContext)
       : null
 
@@ -1599,9 +1607,10 @@ export class RecorderOrchestrator {
   /** The stopped run as its result will need it, now or after a timeout. Read synchronously, so a
    *  later await cannot mix in another run. */
   private snapshotRun(): RunSnapshot {
-    const { promptResolution, appContext, probeResult, probeReady } = this.run
+    const { intent, promptResolution, appContext, probeResult, probeReady } = this.run
     return {
       runId: this.activeRunId,
+      intent,
       workMode: this.provider.mode,
       ...this.recording.snapshot(),
       promptResolution: promptResolution ? { ...promptResolution } : null,

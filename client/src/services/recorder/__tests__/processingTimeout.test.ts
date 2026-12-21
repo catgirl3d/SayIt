@@ -8,6 +8,7 @@ import {
 function makeContext(runId = 1, timedOutAt = Date.now()): TimedOutProcessingContext {
   return {
     runId,
+    intent: 'dictate',
     timedOutAt,
     audioDurationSec: 1,
     wallTimeSec: 1,

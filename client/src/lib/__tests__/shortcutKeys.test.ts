@@ -13,6 +13,7 @@ import {
   pttShortcutHasModifier,
   pttShortcutToAccelerator,
   resolveDictationTrigger,
+  sameAccelerator,
 } from '../shortcutKeys'
 
 describe('PTT 物理组合键', () => {
@@ -218,5 +219,25 @@ describe('实际触发键的解析', () => {
         expect(trigger.keyLabels.length).toBeGreaterThan(0)
       }
     }
+  })
+})
+
+describe('sameAccelerator', () => {
+  it('treats empty accelerators as never conflicting', () => {
+    expect(sameAccelerator('', '')).toBe(false)
+    expect(sameAccelerator('', 'CommandOrControl+K')).toBe(false)
+    expect(sameAccelerator('CommandOrControl+K', '')).toBe(false)
+  })
+
+  it('compares normalized aliases and modifier order', () => {
+    expect(sameAccelerator('Ctrl+K', 'CommandOrControl+K')).toBe(true)
+    expect(sameAccelerator('Alt+CommandOrControl+K', 'Control+Alt+K')).toBe(true)
+    expect(sameAccelerator('Ctrl+Enter', 'Control+Return')).toBe(true)
+    expect(sameAccelerator('Meta+Shift+ArrowUp', 'Shift+Command+Up')).toBe(true)
+  })
+
+  it('rejects different combinations', () => {
+    expect(sameAccelerator('CommandOrControl+K', 'CommandOrControl+L')).toBe(false)
+    expect(sameAccelerator('Alt+K', 'CommandOrControl+K')).toBe(false)
   })
 })

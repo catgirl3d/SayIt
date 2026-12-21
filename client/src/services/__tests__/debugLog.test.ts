@@ -67,6 +67,25 @@ describe('runtime event allowlist', () => {
     expect(getRuntimeEvents()).toHaveLength(1)
   })
 
+  it('keeps and mirrors an info event from the ask source but still drops an unlisted source', () => {
+    addRuntimeEvent('info', 'ask', 'Ask request started', { provider: 'openai', questionLen: 12 })
+    addRuntimeEvent('info', 'unlisted-source', 'Unlisted event', { detail: 1 })
+
+    expect(getRuntimeEvents()).toHaveLength(1)
+    expect(getRuntimeEvents()[0]).toMatchObject({
+      source: 'ask',
+      message: 'Ask request started',
+      level: 'info',
+      detail: { provider: 'openai', questionLen: 12 },
+    })
+    expect(appendDebugLog).toHaveBeenCalledTimes(1)
+    expect(appendDebugLog).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'runtime',
+      source: 'ask',
+      message: 'Ask request started',
+    }))
+  })
+
   it('keeps and mirrors only the named subtitle drop diagnostics written by system-audio', () => {
     addRuntimeEvent('info', 'system-audio', 'Subtitle shown untranslated', { reason: 'identical', asrChars: 15 })
     addRuntimeEvent('info', 'system-audio', 'Subtitle fragment empty', { reason: 'no_text', speechMs: 640 })

@@ -10,6 +10,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Computer subtitles
 - Computer subtitles can use their own speech recognition, separate from dictation: choose Auto (follow the Voice engine), a downloaded local model, or a cloud service in the new Recognition engine selector. Auto shows the engine that subtitles will follow.
 
+#### Ask AI
+- Set an Ask AI shortcut in Shortcuts, press it and ask a question out loud, then press it again. The answer from your AI service appears in a card and nothing is typed into the app. The question is kept in History. Ask AI answers from the model's own knowledge, without web search.
+
 ### Changed
 #### Computer subtitles
 - The output device for computer subtitles is now chosen in the page's Settings card instead of the main start row.

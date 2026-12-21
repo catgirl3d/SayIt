@@ -27,6 +27,18 @@ export interface FailureOverlayPayload {
   cardToken: number
 }
 
+export type AnswerCardPhase = 'pending' | 'ready' | 'error'
+
+export interface AnswerOverlayPayload {
+  state: 'answer'
+  cardToken: number
+  answerPhase: AnswerCardPhase
+  answerQuestion: string
+  answerText?: string
+  answerErrorTitle?: string
+  answerErrorDetail?: string
+}
+
 export const OVERLAY_WIDTH_PRESET_VALUES = ['short', 'medium', 'long'] as const
 
 export type OverlayWidthPreset = (typeof OVERLAY_WIDTH_PRESET_VALUES)[number]
@@ -97,7 +109,7 @@ export interface PTTEventPayload {
 
 /** The key event that asked for a recording start, for the start-timing record. */
 export interface StartTrigger {
-  source: 'ptt' | 'hands_free'
+  source: 'ptt' | 'hands_free' | 'ask'
   /** When the key event happened, in epoch milliseconds, as reported by the keyboard hook. */
   keyTimestampMs?: number
   /** performance.now() when the event reached this listener. */

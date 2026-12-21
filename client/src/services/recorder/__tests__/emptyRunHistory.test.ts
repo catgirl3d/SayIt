@@ -71,6 +71,7 @@ const WRITTEN_WITH_AUDIO: WriteRunHistoryResult = {
 function makeRun(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
   return {
     runId: 41,
+    intent: 'dictate',
     workMode: 'cloud_api',
     audioDurationSec: 1.1,
     wallTimeSec: 2.2,
@@ -254,6 +255,24 @@ describe('writeNoSpeechRun', () => {
       failReason: t('recorder.noTranscript'),
       failReasonCode: 'no_transcript',
     })
+  })
+
+  it('marks the no-speech, timeout and failed records of an ask run with intent ask', async () => {
+    const noSpeechFake = fakeHistory()
+    await writeNoSpeechRun(noSpeechFake.history, makeRun({ intent: 'ask' }), { text: '', asrMs: 0, durationSec: 0 })
+    expect((await onlyCall(noSpeechFake.calls).buildRecord()).intent).toBe('ask')
+
+    const timeoutFake = fakeHistory()
+    await writeTimedOutRun(timeoutFake.history, makeRun({ intent: 'ask' }), 'grace_expired')
+    expect((await onlyCall(timeoutFake.calls).buildRecord()).intent).toBe('ask')
+
+    const failedFake = fakeHistory()
+    await writeFailedRun(failedFake.history, makeRun({ intent: 'ask' }), FAILURE)
+    expect((await onlyCall(failedFake.calls).buildRecord()).intent).toBe('ask')
+
+    const dictationFake = fakeHistory()
+    await writeNoSpeechRun(dictationFake.history, makeRun(), { text: '', asrMs: 0, durationSec: 0 })
+    expect(await onlyCall(dictationFake.calls).buildRecord()).not.toHaveProperty('intent')
   })
 
   it('leaves out what a bare result does not report', async () => {

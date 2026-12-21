@@ -21,6 +21,7 @@ export interface ResultDeliveryServices {
   paste: PasteService
   history: RunHistoryWriter
   settings: RecorderSettings
+  ask: { begin(runId: number, question: string): void }
 }
 
 export interface ResultDeliveryPorts extends TextInsertionPorts {
@@ -93,8 +94,11 @@ export class ResultDelivery {
       if (!(await this.admitSuppressed(runId))) return
     }
 
+    // An Ask AI question goes to the model, not into a document, so it gets only the user's
+    // replacements: the formatting rules could remove its question mark.
+    const transformRawAsr = run.intent === 'ask' ? false : rawAsr
     const text = selectedEditWasApplied
-      ? await this.transformText(baseText, rawAsr, delivery)
+      ? await this.transformText(baseText, transformRawAsr, delivery)
       : baseText
     if (text === null || !this.ports.isRunCurrent(runId)) return
 
@@ -120,6 +124,7 @@ export class ResultDelivery {
       textLen: text ? text.length : 0,
       source: late ? 'late_after_timeout' : 'processing',
       contextApplied: result.contextApplied,
+      intent: run.intent,
     })
 
     const written = await this.writeHistory(delivery, text, hasText)
@@ -141,6 +146,11 @@ export class ResultDelivery {
     if (suppressInsertion) {
       this.ports.settleRun(runId)
       if (delivery.warning && written.status === 'written') this.services.overlay.showAsrWarning()
+      return
+    }
+    if (run.intent === 'ask') {
+      this.services.ask.begin(runId, text)
+      this.ports.settleRun(runId, { keepOverlay: true })
       return
     }
     await this.insertText(delivery, text)
@@ -219,7 +229,7 @@ export class ResultDelivery {
           charCount: hasText ? text.length : 0,
           isEmpty: !hasText,
           ...finalFailReason(hasText, result.asrText),
-          ...buildRunHistoryMetadata(run.promptResolution, run.appContext, run.workMode),
+          ...buildRunHistoryMetadata(run.promptResolution, run.appContext, run.workMode, run.intent),
           ...providerMeta,
         }
       },

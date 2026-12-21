@@ -36,6 +36,7 @@ const SETTINGS_EXPORT_KEYS = [
   'selectedMic',
   'shortcutHandsFree',
   'shortcutToggleAi',
+  'shortcutAsk',
   'shortcutKey',
   'shortcutPTT',
   'shortcutPTTCombo',

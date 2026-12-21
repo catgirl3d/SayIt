@@ -16,6 +16,7 @@ import {
   formatRecordingLimit,
   isOverlayWidthPreset,
   OVERLAY_WIDTH_PRESETS,
+  type AnswerOverlayPayload,
   type OverlayCommonPayload,
   type FailureOverlayPayload,
   type FailureRecovery,
@@ -25,7 +26,7 @@ import {
 } from './types'
 import type { MicSourceMode } from './micSourceReminder'
 
-type OverlayVisualState = 'waiting' | 'listening' | 'thinking' | 'fallback' | 'failure' | 'error' | 'toast'
+type OverlayVisualState = 'waiting' | 'listening' | 'thinking' | 'fallback' | 'failure' | 'answer' | 'error' | 'toast'
 
 interface MicSourceHint {
   mode: MicSourceMode
@@ -114,6 +115,10 @@ export class OverlayService {
   private overlayGeneration = 0
   private activeCardToken = 0
   private failurePayload: (FailureOverlayPayload & { warning?: string }) | null = null
+  private answerPayload: AnswerOverlayPayload | null = null
+  /** Settles once the native side has handled the show of the latest answer card. */
+  private answerPresented: Promise<unknown> = Promise.resolve()
+  private askRunActive = false
   /** Pending animated-exit native hide; any presentation cancels it. */
   private deferredHideId: ReturnType<typeof setTimeout> | null = null
   private deferredHideResolve: (() => void) | null = null
@@ -333,6 +338,13 @@ export class OverlayService {
       }
   }
 
+  private getHintRowPayload() {
+    return {
+      ...this.getMicSourceHintPayload(),
+      askRun: this.askRunActive,
+    }
+  }
+
   private clearMicSourceHint() {
     this.micSourceHintGeneration++
     if (this.micSourceHintHideId) {
@@ -367,6 +379,8 @@ export class OverlayService {
     this.currentThinkingAi = false
     this.activeCardToken = 0
     this.failurePayload = null
+    this.answerPayload = null
+    this.askRunActive = false
     this.clearFallbackHideTimer()
     this.clearMicSourceHint()
     return this.overlayGeneration
@@ -395,16 +409,17 @@ export class OverlayService {
     } catch { /* A missing native hook does not affect text insertion */ }
   }
 
-  showWaiting() {
+  showWaiting(options: { ask?: boolean } = {}) {
     // A recording attempt begins: wake the ready-tone context now so the tone is not delayed.
     this.prepareReadySound()
     this.beginPresentation('waiting')
+    this.askRunActive = options.ask === true
     this.setEscapeMode('off', 0)
     this.clearFallbackHideTimer()
     void bridge.presentOverlay({
       state: 'waiting',
       elapsedSec: 0,
-      ...this.getMicSourceHintPayload(),
+      ...this.getHintRowPayload(),
       ...this.getCommonPayload(),
     })
   }
@@ -474,7 +489,7 @@ export class OverlayService {
       ...(this.activeWarning ? { warning: this.activeWarning } : {}),
       ...(this.streamingActive ? { streaming: true } : {}),
       ...(this.streamingText ? { streamingText: this.streamingText } : {}),
-      ...this.getMicSourceHintPayload(),
+      ...this.getHintRowPayload(),
       ...this.getCommonPayload(),
     })
   }
@@ -487,7 +502,7 @@ export class OverlayService {
       warning: text,
       warningTone: tone,
       elapsedSec: clampSec(this.getElapsedSec()),
-      ...this.getMicSourceHintPayload(),
+      ...this.getHintRowPayload(),
       ...this.getCommonPayload(),
     })
   }
@@ -509,7 +524,7 @@ export class OverlayService {
       state: 'thinking',
       ...(options.ai && { thinkingAi: true }),
       elapsedSec: clampSec(elapsedSec),
-      ...this.getMicSourceHintPayload(),
+      ...this.getHintRowPayload(),
       ...this.getCommonPayload(),
     })
   }
@@ -604,6 +619,59 @@ export class OverlayService {
     }, 10000)
   }
 
+  showAnswerPending(token: number, question: string) {
+    this.beginPresentation('answer')
+    this.activeCardToken = token
+    this.answerPayload = {
+      state: 'answer',
+      cardToken: token,
+      answerPhase: 'pending',
+      answerQuestion: question,
+    }
+    this.setEscapeMode(token > 0 ? 'dismiss_fallback' : 'off', token)
+    this.answerPresented = bridge.presentOverlay({
+      ...this.answerPayload,
+      ...this.getCommonPayload(),
+    })
+  }
+
+  private settlePendingAnswer(
+    token: number,
+    patch: Pick<AnswerOverlayPayload, 'answerPhase'> & Partial<Pick<AnswerOverlayPayload, 'answerText' | 'answerErrorTitle' | 'answerErrorDetail'>>,
+  ): boolean {
+    const current = this.answerPayload
+    if (
+      this.currentState !== 'answer'
+      || this.activeCardToken !== token
+      || !current
+      || current.answerPhase !== 'pending'
+    ) return false
+
+    this.answerPayload = { ...current, ...patch }
+    this.setEscapeMode(token > 0 ? 'dismiss_fallback' : 'off', token)
+    const update = { ...this.answerPayload, ...this.getCommonPayload() }
+    // The native commands run in parallel, and an update that overtakes the show is refused: its
+    // card is not there yet. An outcome that comes at once, such as a missing AI service, would
+    // then leave the card pending for good. The native token check refuses an outdated update.
+    void this.answerPresented.then(() => bridge.updateOverlay(update))
+    return true
+  }
+
+  showAnswer(token: number, text: string): boolean {
+    return this.settlePendingAnswer(token, {
+      answerPhase: 'ready',
+      answerText: text,
+    })
+  }
+
+  showAnswerError(token: number, title: string, detail: string): boolean {
+    return this.settlePendingAnswer(token, {
+      answerPhase: 'error',
+      answerErrorTitle: title,
+      answerErrorDetail: detail,
+    })
+  }
+
   showFailure(payload: Omit<FailureOverlayPayload, 'state'> & { warning?: string }) {
     const generation = this.beginPresentation('failure')
     this.activeCardToken = payload.cardToken
@@ -678,6 +746,7 @@ export class OverlayService {
   hide(options: { animate?: boolean } = {}) {
     const stateBefore = this.currentState
     const thinkingAiBefore = this.currentThinkingAi
+    const askRunBefore = this.askRunActive
     const hadPendingExit = this.deferredHideId !== null
     const supersededHideResolve = this.cancelDeferredHide(false)
 
@@ -686,6 +755,8 @@ export class OverlayService {
     this.currentThinkingAi = false
     this.activeCardToken = 0
     this.failurePayload = null
+    this.answerPayload = null
+    this.askRunActive = false
     this.clearMicSourceHint()
     this.clearFallbackHideTimer()
     this.setEscapeMode('off', 0)
@@ -708,6 +779,7 @@ export class OverlayService {
     void bridge.updateOverlay({
       state: stateBefore,
       ...(stateBefore === 'thinking' && thinkingAiBefore ? { thinkingAi: true } : {}),
+      ...(askRunBefore ? { askRun: true } : {}),
       exit: true,
       ...this.getCommonPayload(),
     }).catch(() => { /* The native hide below still closes the window */ })
@@ -739,14 +811,23 @@ export class OverlayService {
     }, durationMs)
   }
 
+  /**
+   * Confirm a setting that a shortcut has changed. An Ask AI card stays instead: the answer is
+   * stored nowhere else, so a toast in its place would lose it.
+   */
+  private showSettingToast(text: string, durationMs: number) {
+    if (this.currentState === 'answer') return
+    this.showToast(text, 'info', durationMs)
+  }
+
   /** Briefly show the current text-polishing mode after its shortcut is pressed, then hide the overlay after about 1.6 seconds. */
   showPresetSwitched(name: string) {
-    this.showToast(t('overlay.toastPresetSwitched', { name }), 'info', 1600)
+    this.showSettingToast(t('overlay.toastPresetSwitched', { name }), 1600)
   }
 
   /** Lightweight confirmation for the global AI-cleanup shortcut; it does not interrupt active recording. */
   showAiCleanupToggled(enabled: boolean) {
-    this.showToast(t(enabled ? 'overlay.toastAiCleanupOn' : 'overlay.toastAiCleanupOff'), 'info', 1400)
+    this.showSettingToast(t(enabled ? 'overlay.toastAiCleanupOn' : 'overlay.toastAiCleanupOff'), 1400)
   }
 
   /**

@@ -9,7 +9,7 @@ import { ComboShortcutInput } from './ShortcutInputs'
 import { useEffect, useState } from 'react'
 import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
 import { refreshRecorderSettings } from '@/services/recorder'
-import { pttShortcutConflictsWithAccelerator } from '@/lib/shortcutKeys'
+import { pttShortcutConflictsWithAccelerator, sameAccelerator } from '@/lib/shortcutKeys'
 import * as bridge from '@/services/bridge'
 import { MAX_RECORDING_SEC, normalizeAiMinDurationSec } from '@/services/recorder/types'
 
@@ -30,13 +30,15 @@ export default function AIProofreadToggle() {
   }, [])
 
   const validateShortcut = async (value: string) => {
-    const [ptt, handsFree, presetShortcuts] = await Promise.all([
+    const [ptt, handsFree, ask, presetShortcuts] = await Promise.all([
       getSetting<string>('shortcutPTT'),
       getSetting<string>('shortcutHandsFree'),
+      getSetting<string>('shortcutAsk'),
       getPresetShortcuts(),
     ])
     if (pttShortcutConflictsWithAccelerator(ptt, value)) return t('aiProofread.shortcutConflictPtt')
     if (handsFree === value) return t('aiProofread.shortcutConflictHandsFree')
+    if (sameAccelerator(value, ask)) return t('aiProofread.shortcutConflictAsk')
     if (Object.values(presetShortcuts).includes(value)) return t('aiProofread.shortcutConflictPreset')
     return null
   }

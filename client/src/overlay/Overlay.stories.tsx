@@ -1,6 +1,8 @@
+import { fireEvent } from '@testing-library/react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { emit } from '@tauri-apps/api/event'
+import { emit, listen } from '@tauri-apps/api/event'
 import { expect, waitFor } from 'storybook/test'
+import { t } from '@/i18n'
 import { getTauriJournal } from '@/storybook/tauriMock'
 import Overlay from './Overlay'
 
@@ -16,6 +18,7 @@ const meta = {
         hide_overlay: () => undefined,
         set_escape_action_mode: () => undefined,
         copy_text: () => undefined,
+        append_debug_log: () => undefined,
       },
     },
   },
@@ -30,6 +33,14 @@ const SHOW = { _overlayShowId: 1, _overlayGeneration: 0, _overlayProbe: false, a
 function Stage() {
   return (
     <div className="flex h-[220px] w-full items-end justify-center bg-black p-4">
+      <Overlay />
+    </div>
+  )
+}
+
+function FrameStage() {
+  return (
+    <div className="h-[244px] w-[600px] overflow-hidden bg-black">
       <Overlay />
     </div>
   )
@@ -294,5 +305,92 @@ export const HiddenBetweenShows: Story = {
     await waitFor(() => {
       expect(document.querySelector('[data-overlay-content]')).not.toBeNull()
     })
+  },
+}
+
+async function waitUntilAskListening(micSourceLabel?: string) {
+  await waitUntilReady()
+  await emitState({
+    state: 'waiting',
+    ...SHOW,
+    askRun: true,
+    micSourceMode: micSourceLabel ? 'fixed' : null,
+    micSourceLabel: micSourceLabel ?? '',
+  })
+  await emitState({
+    state: 'listening',
+    ...SHOW,
+    askRun: true,
+    bars: BARS,
+    barCount: BARS.length,
+    showDuration: true,
+    micSourceMode: micSourceLabel ? 'fixed' : null,
+    micSourceLabel: micSourceLabel ?? '',
+  })
+  await waitFor(() => {
+    expect(document.querySelector('.overlay-pill-recording-listening')).not.toBeNull()
+  })
+  await waitFor(() => {
+    expect(document.querySelector('[data-overlay-ask-chip]')?.textContent).toContain(t('overlay.askLabel'))
+  })
+}
+
+export const AskRunWithChip: Story = {
+  render: () => <FrameStage />,
+  play: async () => {
+    await waitUntilAskListening()
+
+    const chip = document.querySelector('[data-overlay-ask-chip]')
+    expect(chip?.textContent).toContain(t('overlay.askLabel'))
+    expect(document.body.textContent).not.toContain('USB Headset')
+  },
+}
+
+export const AskRunWithChipAndMicHint: Story = {
+  render: () => <FrameStage />,
+  play: async () => {
+    await waitUntilAskListening('USB Headset')
+
+    const chip = document.querySelector('[data-overlay-ask-chip]')
+    expect(chip?.textContent).toContain(t('overlay.askLabel'))
+    expect(document.body.textContent).toContain('USB Headset')
+    expect(chip?.parentElement?.textContent).toContain('USB Headset')
+  },
+}
+
+export const AnswerCardEndToEnd: Story = {
+  render: () => <FrameStage />,
+  play: async () => {
+    await waitUntilReady()
+    let resolveDismissed: (token: number) => void
+    const dismissed = new Promise<number>((resolve) => { resolveDismissed = resolve })
+    const unlisten = await listen<{ token: number }>('overlay-card-dismissed', (event) => {
+      resolveDismissed(event.payload.token)
+    })
+    try {
+      await emitState({
+        state: 'answer',
+        ...SHOW,
+        cardToken: 42,
+        answerPhase: 'ready',
+        answerQuestion: 'What is the capital of France?',
+        answerText: 'Paris is the capital of France.',
+      })
+
+      await waitFor(() => {
+        expect(document.body.textContent).toContain('Paris is the capital of France.')
+      })
+      const content = document.querySelector('[data-overlay-content]')
+      expect(content?.classList.contains('pointer-events-auto')).toBe(true)
+      const closeButton = Array.from(document.querySelectorAll('button')).find(
+        (button) => button.getAttribute('aria-label') === t('overlay.dismissAnswer'),
+      )
+      if (!closeButton) throw new Error('answer close button is missing')
+      fireEvent.click(closeButton)
+
+      expect(await dismissed).toBe(42)
+    } finally {
+      unlisten()
+    }
   },
 }

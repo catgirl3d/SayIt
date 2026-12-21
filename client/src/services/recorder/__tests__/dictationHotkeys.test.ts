@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Listener = (data?: unknown) => void
-type KeyEvent = 'down' | 'up' | 'hands_free' | 'timeout_warning'
+type KeyEvent = 'down' | 'up' | 'hands_free' | 'ask' | 'timeout_warning'
 
 const harness = vi.hoisted(() => ({
   listeners: {} as Partial<Record<KeyEvent, Listener>>,
@@ -11,6 +11,7 @@ vi.mock('@/services/bridge', () => ({
   onPTTDown: (cb: Listener) => { harness.listeners.down = cb },
   onPTTUp: (cb: Listener) => { harness.listeners.up = cb },
   onToggleHandsFree: (cb: Listener) => { harness.listeners.hands_free = cb },
+  onToggleAsk: (cb: Listener) => { harness.listeners.ask = cb },
   onPTTTimeoutWarning: (cb: Listener) => { harness.listeners.timeout_warning = cb },
 }))
 vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: harness.runtimeEvents }))
@@ -230,6 +231,17 @@ describe('start trigger', () => {
     })
   })
 
+  it('marks an Ask AI start as ask', () => {
+    const { startRecording } = createHotkeys()
+    emit('ask', { timestamp: NOW - 9 })
+    expect(startRecording).toHaveBeenCalledWith({
+      source: 'ask',
+      keyTimestampMs: NOW - 9,
+      receivedAtPerf: 5_000,
+      receivedAtMs: NOW,
+    })
+  })
+
   it.each([
     { name: 'no timestamp', payload: {} },
     { name: 'a timestamp that is not a number', payload: { timestamp: Number.NaN } },
@@ -317,6 +329,73 @@ describe('hands-free mode', () => {
     vi.advanceTimersByTime(500)
     emit('down')
     expect(startRecording).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ask AI key', () => {
+  it('starts an ask run in hands-free mode from idle', () => {
+    const { finishStart, hotkeys, startRecording } = createHotkeys()
+    emit('ask')
+    expect(startRecording).toHaveBeenCalledTimes(1)
+    expect(startRecording).toHaveBeenCalledWith(expect.objectContaining({ source: 'ask' }))
+    finishStart()
+    expect(hotkeys.handsFree).toBe(true)
+  })
+
+  it('stops an ask recording with the ask key', () => {
+    const setup = createHotkeys()
+    emit('ask')
+    setup.finishStart()
+    vi.advanceTimersByTime(500)
+    emit('ask')
+    expect(setup.stopRecording).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops an ask recording with the hands-free key', () => {
+    const setup = createHotkeys()
+    emit('ask')
+    setup.finishStart()
+    vi.advanceTimersByTime(500)
+    emit('hands_free')
+    expect(setup.stopRecording).toHaveBeenCalledTimes(1)
+    expect(setup.hotkeys.handsFree).toBe(false)
+  })
+
+  it('stops a dictation recording with the ask key without starting a new ask run', () => {
+    const { recorder, startRecording, stopRecording } = createHotkeys()
+    recorder.state = 'recording'
+    emit('ask')
+    expect(stopRecording).toHaveBeenCalledTimes(1)
+    expect(startRecording).not.toHaveBeenCalled()
+  })
+
+  it('is ignored in processing and while computer subtitles are active', () => {
+    const { recorder, startRecording, stopRecording } = createHotkeys()
+    recorder.state = 'processing'
+    emit('ask')
+    expect(takeIgnoreReasons()).toEqual(['state_not_toggleable'])
+
+    recorder.state = 'idle'
+    recorder.subtitlesActive = true
+    emit('ask')
+    expect(startRecording).not.toHaveBeenCalled()
+    expect(stopRecording).not.toHaveBeenCalled()
+    expect(harness.runtimeEvents).not.toHaveBeenCalled()
+  })
+
+  it('shares the 500 ms cooldown with the hands-free key', () => {
+    const { recorder, startRecording, stopRecording } = createHotkeys()
+    recorder.state = 'recording'
+    emit('hands_free')
+    expect(stopRecording).toHaveBeenCalledTimes(1)
+    recorder.state = 'idle'
+    vi.advanceTimersByTime(499)
+    emit('ask')
+    expect(takeIgnoreReasons()).toEqual(['cooldown'])
+    expect(startRecording).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    emit('ask')
+    expect(startRecording).toHaveBeenCalledTimes(1)
   })
 })
 

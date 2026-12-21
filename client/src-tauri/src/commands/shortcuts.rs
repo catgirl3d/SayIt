@@ -15,87 +15,99 @@ pub fn shortcuts_changed(
     hook: State<KeyboardHookManager>,
 ) {
     // Read settings
-    let ptt_setting = storage.get("shortcutPTT", None);
-    // Fallbacks are defined in crate::defaults.
-    let ptt_str = ptt_setting
-        .as_str()
-        .unwrap_or(crate::defaults::SHORTCUT_PTT);
-    let hf_val = storage.get("shortcutHandsFree", None);
-    let hf_key = hf_val
-        .as_str()
-        .unwrap_or(crate::defaults::SHORTCUT_HANDS_FREE);
-    let ai_toggle_val = storage.get("shortcutToggleAi", None);
-    let ai_toggle_key = ai_toggle_val
-        .as_str()
-        .unwrap_or(crate::defaults::SHORTCUT_TOGGLE_AI);
+    let ptt_str = shortcut_setting(&storage, "shortcutPTT", crate::defaults::SHORTCUT_PTT);
+    let hf_key = shortcut_setting(
+        &storage,
+        "shortcutHandsFree",
+        crate::defaults::SHORTCUT_HANDS_FREE,
+    );
+    let ai_toggle_key = shortcut_setting(
+        &storage,
+        "shortcutToggleAi",
+        crate::defaults::SHORTCUT_TOGGLE_AI,
+    );
 
     // Reconfigure PTT + hands-free + AI cleanup single-key/mouse hook
-    hook.reconfigure(&app, ptt_str, hf_key, ai_toggle_key);
+    hook.reconfigure(&app, &ptt_str, &hf_key, &ai_toggle_key);
 
-    // 重新注册所有 global_shortcut（免提组合键 + 各润色模式切换快捷键）
+    // Re-register every global shortcut: hands-free combos, AI-cleanup toggle, Ask AI and presets.
     register_all_global_shortcuts(&app, storage.inner());
 }
 
-/// 集中注册所有 global_shortcut：免提组合键、AI 整理开关和各润色模式切换快捷键。
+/// Reads a shortcut setting, falling back to its default.
+/// Fallbacks are defined in crate::defaults.
+fn shortcut_setting(storage: &Storage, key: &str, default: &str) -> String {
+    storage
+        .get(key, None)
+        .as_str()
+        .unwrap_or(default)
+        .to_string()
+}
+
+/// Registers a global key combination that emits `event` when it is pressed. An empty accelerator
+/// or one without `+` is skipped: single keys are handled by the low-level keyboard hook.
+fn register_combo(app: &AppHandle, accelerator: &str, event: &'static str, name: &str) {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+    if accelerator.is_empty() || !accelerator.contains('+') {
+        return;
+    }
+    if let Err(e) =
+        app.global_shortcut()
+            .on_shortcut(accelerator, move |app, _shortcut, key_event| {
+                if key_event.state == ShortcutState::Pressed {
+                    let _ = app.emit(event, serde_json::json!({ "source": "globalShortcut" }));
+                }
+            })
+    {
+        log::warn!(
+            "Failed to register {} shortcut '{}': {}",
+            name,
+            accelerator,
+            e
+        );
+    } else {
+        log::info!("Registered {} shortcut: {}", name, accelerator);
+    }
+}
+
+/// Centrally registers every global shortcut: hands-free combos, the AI-cleanup toggle, Ask AI
+/// and prompt-preset switches.
 ///
-/// `unregister_all` 会清空全部已注册的 global_shortcut，因此这两类必须在同一处
-/// 一次性重注册，否则会互相覆盖。单键（PTT/免提单键）不走这里，由底层键盘钩子处理。
+/// `unregister_all` clears every registered global shortcut, so all of these must be
+/// re-registered together in one place; otherwise one group silently wipes out another.
+/// Single-key PTT and hands-free bindings do not pass through here; the low-level keyboard
+/// hook handles them.
 pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    // 免提组合键
-    let hf_val = storage.get("shortcutHandsFree", None);
-    let hf_key = hf_val
-        .as_str()
-        .unwrap_or(crate::defaults::SHORTCUT_HANDS_FREE)
-        .to_string();
-    if !hf_key.is_empty() && hf_key.contains('+') {
-        if let Err(e) = gs.on_shortcut(hf_key.as_str(), move |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                let _ = app.emit(
-                    "toggle-hands-free",
-                    serde_json::json!({ "source": "globalShortcut" }),
-                );
-            }
-        }) {
-            log::warn!("Failed to register hands-free shortcut '{}': {}", hf_key, e);
-        } else {
-            log::info!("Registered hands-free shortcut: {}", hf_key);
-        }
-    }
+    // Hands-free key combination
+    let hf_key = shortcut_setting(
+        storage,
+        "shortcutHandsFree",
+        crate::defaults::SHORTCUT_HANDS_FREE,
+    );
+    register_combo(app, &hf_key, "toggle-hands-free", "hands-free");
 
     // The AI-cleanup toggle shortcut is registered only when it is non-empty. The empty default
     // means an upgrade never grabs a global combo the user already owns; see
     // crate::defaults::SHORTCUT_TOGGLE_AI.
-    let ai_toggle = storage.get("shortcutToggleAi", None);
-    let ai_toggle_key = ai_toggle
-        .as_str()
-        .unwrap_or(crate::defaults::SHORTCUT_TOGGLE_AI)
-        .to_string();
-    if !ai_toggle_key.is_empty() && ai_toggle_key.contains('+') {
-        let ai_toggle_for_log = ai_toggle_key.clone();
-        if let Err(e) = gs.on_shortcut(ai_toggle_key.as_str(), move |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                let _ = app.emit(
-                    "toggle-ai-cleanup",
-                    serde_json::json!({ "source": "globalShortcut" }),
-                );
-            }
-        }) {
-            log::warn!(
-                "Failed to register AI cleanup shortcut '{}': {}",
-                ai_toggle_for_log,
-                e
-            );
-        } else {
-            log::info!("Registered AI cleanup shortcut: {}", ai_toggle_for_log);
-        }
-    }
+    let ai_toggle_key = shortcut_setting(
+        storage,
+        "shortcutToggleAi",
+        crate::defaults::SHORTCUT_TOGGLE_AI,
+    );
+    register_combo(app, &ai_toggle_key, "toggle-ai-cleanup", "AI cleanup");
 
-    // 润色模式切换快捷键：presetShortcuts = { presetId: 组合键 }
+    // Ask AI shortcut: like the AI-cleanup toggle, it stays unregistered until the user sets a
+    // non-empty key combination.
+    let ask_key = shortcut_setting(storage, "shortcutAsk", crate::defaults::SHORTCUT_ASK);
+    register_combo(app, &ask_key, "toggle-ask", "Ask AI");
+
+    // Prompt-preset switches: presetShortcuts = { presetId: accelerator }
     let preset_map = storage.get("presetShortcuts", None);
     if let Some(obj) = preset_map.as_object() {
         for (preset_id, val) in obj {
@@ -171,7 +183,7 @@ pub fn test_shortcut(
         }
     };
 
-    // 恢复本应用自己的全部注册（免提 + 各预设快捷键）
+    // Restore all of this app's own registrations (hands-free, AI toggle, Ask AI and presets).
     register_all_global_shortcuts(&app, storage.inner());
 
     Ok(available)
