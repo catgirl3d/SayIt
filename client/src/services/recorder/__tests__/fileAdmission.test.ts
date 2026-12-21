@@ -125,6 +125,7 @@ describe('file transcription recorder admission', () => {
       busy: (seam: RecorderTestSeam) => {
         seam.timedOutProcessingContext = {
           runId: 83,
+          intent: 'dictate',
           timedOutAt: 0,
           workMode: 'cloud_api',
           audioDurationSec: 0,

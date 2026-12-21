@@ -4,6 +4,7 @@ import type { RunContext } from '../runContext'
 
 const DEFAULT_RUN_CONTEXT: RunContext = {
   mode: null,
+  intent: 'dictate',
   aiConfig: null,
   processingCancelable: false,
   completion: 'open',
@@ -30,6 +31,11 @@ describe('createRunContext', () => {
 
   it('records the provider mode for a new run', () => {
     expect(createRunContext('cloud_api').mode).toBe('cloud_api')
+  })
+
+  it('defaults the intent to dictate and keeps an explicit ask intent', () => {
+    expect(createRunContext().intent).toBe('dictate')
+    expect(createRunContext('cloud_api', 'ask').intent).toBe('ask')
   })
 
   it('returns a fresh object on every call', () => {

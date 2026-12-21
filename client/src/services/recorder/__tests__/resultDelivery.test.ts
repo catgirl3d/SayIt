@@ -84,6 +84,7 @@ function makeResult(overrides: Partial<FinalResult> = {}): FinalResult {
 function makeRun(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
   return {
     runId: 51,
+    intent: 'dictate',
     workMode: 'cloud_api',
     audioDurationSec: 1.5,
     wallTimeSec: 2,
@@ -109,7 +110,7 @@ function createDeliveryFixture() {
   const overlay = new OverlayService(() => 0)
   const showFailureCard = vi.spyOn(overlay, 'showFailureCard').mockImplementation(() => {})
   const showFallback = vi.spyOn(overlay, 'showFallback').mockImplementation(() => {})
-  vi.spyOn(overlay, 'showNoSpeech').mockImplementation(() => {})
+  const showNoSpeech = vi.spyOn(overlay, 'showNoSpeech').mockImplementation(() => {})
   const showAsrWarning = vi.spyOn(overlay, 'showAsrWarning').mockImplementation(() => {})
   const showAiCleanupFailed = vi.spyOn(overlay, 'showAiCleanupFailed').mockImplementation(() => {})
   vi.spyOn(overlay, 'updateFailureRecovery').mockImplementation(() => {})
@@ -132,18 +133,21 @@ function createDeliveryFixture() {
 
   const isRunCurrent = vi.fn((_runId: number) => true)
   const settleRun = vi.fn()
+  const askBegin = vi.fn()
   const ports: ResultDeliveryPorts = {
     isRunCurrent,
     settleRun,
     closeCancelWindow: () => {},
     waitForModifierRelease: async () => {},
   }
-  const delivery = new ResultDelivery({ overlay, paste, history, settings }, ports)
+  const delivery = new ResultDelivery({ overlay, paste, history, settings, ask: { begin: askBegin } }, ports)
 
   return {
     delivery,
     showFailureCard,
     showFallback,
+    showNoSpeech,
+    askBegin,
     showAsrWarning,
     showAiCleanupFailed,
     disableEscapeAction,
@@ -463,5 +467,144 @@ describe('ResultDelivery', () => {
     )
 
     expect(fixture.pasteText).toHaveBeenCalledWith('hello', decisive, expect.anything())
+  })
+})
+
+describe('ResultDelivery for Ask AI', () => {
+  it('shows the pending answer, settles immediately and writes ask History without preset metadata', async () => {
+    const fixture = createDeliveryFixture()
+    let record: RunHistoryFields | undefined
+    fixture.write.mockImplementation(async (options) => {
+      record = await options.buildRecord()
+      return { status: 'written', recordId: 'rec-1' }
+    })
+    const appContext = {
+      processName: 'Code.exe',
+      windowTitle: 'SayIt.ts - Code',
+      windowClass: 'Editor',
+    }
+    const question = 'What is the capital of France?'
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: question, llmText: question, aiSource: 'none', aiStatus: 'skipped' }),
+      makeRun({ intent: 'ask', promptResolution: null, appContext }),
+      makeOptions(),
+    )
+
+    expect(harness.applyTextTransforms).toHaveBeenCalledWith(question, { rawAsr: false })
+    expect(fixture.askBegin).toHaveBeenCalledWith(51, question)
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(harness.recordUsage).not.toHaveBeenCalled()
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.showAiCleanupFailed).not.toHaveBeenCalled()
+    if (!record) throw new Error('expected a History record')
+    expect(record).toMatchObject({
+      intent: 'ask',
+      llmText: question,
+      windowTitle: 'SayIt.ts - Code',
+      processName: 'Code.exe',
+      windowClass: 'Editor',
+    })
+    expect(record.promptPresetId).toBeUndefined()
+    expect(record.promptPresetName).toBeUndefined()
+    expect(record.promptRuleId).toBeUndefined()
+    expect(record.promptSummary).toBeUndefined()
+    expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Final result received',
+      expect.objectContaining({ intent: 'ask' }),
+    )
+  })
+
+  it('shows no-speech for an empty ask final without starting an answer request', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: '', llmText: '' }),
+      makeRun({ intent: 'ask' }),
+      makeOptions(),
+    )
+
+    expect(fixture.askBegin).not.toHaveBeenCalled()
+    expect(fixture.showNoSpeech).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'final_empty', runId: 51 }),
+      undefined,
+    )
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(harness.recordUsage).not.toHaveBeenCalled()
+  })
+
+  it('keeps a suppressed late ask final in History only', async () => {
+    const fixture = createDeliveryFixture()
+    let record: RunHistoryFields | undefined
+    fixture.write.mockImplementation(async (options) => {
+      record = await options.buildRecord()
+      return { status: 'written', recordId: 'rec-1' }
+    })
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'What is this?', llmText: 'What is this?' }),
+      makeRun({ intent: 'ask' }),
+      makeOptions({ late: true, suppressInsertion: true }),
+    )
+
+    expect(fixture.askBegin).not.toHaveBeenCalled()
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(harness.recordUsage).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51)
+    expect(fixture.write).toHaveBeenCalledTimes(1)
+    expect(record?.intent).toBe('ask')
+  })
+
+  it('uses the shared fallback path with the question when transforms fail', async () => {
+    const fixture = createDeliveryFixture()
+    harness.applyTextTransforms.mockRejectedValue(new Error('transform failed'))
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'What is this?', llmText: 'What is this?' }),
+      makeRun({ intent: 'ask' }),
+      makeOptions(),
+    )
+
+    expect(fixture.showFallback).toHaveBeenCalledWith('What is this?', 'text_transform_failed', 51, undefined)
+    expect(fixture.askBegin).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('keeps the question mark and applies replacements for an ask, while dictation is still stripped', async () => {
+    const actual = await vi.importActual<typeof import('@/services/textPostProcess')>('@/services/textPostProcess')
+    harness.applyTextTransforms.mockImplementation(actual.applyTextTransforms)
+    harness.getSetting.mockImplementation(async (key: string, fallback?: unknown) => {
+      if (key === 'textPostProcess') {
+        return {
+          autoSegment: false,
+          normalizeNumbers: false,
+          stripTrailingPunctuation: true,
+          punctuationToSpace: false,
+        }
+      }
+      if (key === 'textReplacements') return [{ id: 'r1', from: 'colour', to: 'color', enabled: true }]
+      return fallback
+    })
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'What is the colour?', llmText: 'What is the colour?' }),
+      makeRun({ intent: 'ask' }),
+      makeOptions(),
+    )
+
+    expect(fixture.askBegin).toHaveBeenCalledWith(51, 'What is the color?')
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'This is colour.', llmText: 'This is colour.' }),
+      makeRun(),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).toHaveBeenCalledWith('This is color', expect.anything(), expect.anything())
   })
 })

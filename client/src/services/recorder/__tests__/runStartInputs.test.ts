@@ -302,6 +302,22 @@ describe('buildStartOptions', () => {
     expect(options.disableAi).toBe(false)
   })
 
+  it('passes disableAiCause only when a cause is given', () => {
+    const base = {
+      runId: 46,
+      ai: { aiEnabled: false, aiMinDurationSec: 0 },
+      promptResolution: null,
+      settings: { clientRuntimeInfo, hotwords: [], language: 'auto' as const, streamingDisplay: false },
+      appContext: null,
+      textContext: null,
+      selectionAiConfig: null,
+    }
+
+    expect(buildStartOptions(base)).not.toHaveProperty('disableAiCause')
+    expect(buildStartOptions({ ...base, disableAiCause: 'ask_question' }))
+      .toMatchObject({ disableAi: true, disableAiCause: 'ask_question' })
+  })
+
   it('passes hotwords only when the list is not empty', () => {
     const settings = { clientRuntimeInfo, hotwords: ['Kubernetes'], language: 'auto' as const, streamingDisplay: false }
     const withHotwords = buildStartOptions({

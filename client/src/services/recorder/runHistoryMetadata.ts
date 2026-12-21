@@ -4,12 +4,14 @@ import type { PromptResolution } from '../personalization/types'
 import { getSetting } from '../store'
 import type { FinalResult, WorkMode } from '../transcription'
 import { resolveServerModeAiProvider } from '../transcription/aiOutcome'
+import type { RunIntent } from './runIntent'
 
 /** The History fields that say where a run was dictated and which prompt it used. */
 export function buildRunHistoryMetadata(
   promptResolution: PromptResolution | null,
   appContext: ActiveAppContext | null,
   workMode: WorkMode,
+  intent: RunIntent,
 ) {
   return {
     appId: promptResolution?.appId,
@@ -23,6 +25,7 @@ export function buildRunHistoryMetadata(
     promptRuleId: promptResolution?.matchedRule?.id,
     promptSummary: promptResolution?.summary,
     workMode,
+    ...(intent === 'ask' ? { intent: 'ask' as const } : {}),
   }
 }
 

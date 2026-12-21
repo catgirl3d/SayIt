@@ -170,8 +170,10 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+// Lets a finished fragment go through recognition, translation and the journal. The longest path takes
+// about 30 microtasks, and any added `await` on it costs one or more, so the count has headroom.
 async function settle() {
-  for (let index = 0; index < 30; index++) await Promise.resolve()
+  for (let index = 0; index < 60; index++) await Promise.resolve()
 }
 
 let session: SystemAudioSession

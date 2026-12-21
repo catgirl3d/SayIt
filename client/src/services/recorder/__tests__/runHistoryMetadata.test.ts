@@ -35,7 +35,7 @@ const APP_CONTEXT: ActiveAppContext = {
 
 describe('runHistoryMetadata', () => {
   it('builds every History metadata field from the prompt resolution and app context', () => {
-    expect(buildRunHistoryMetadata(PROMPT_RESOLUTION, APP_CONTEXT, 'cloud_api')).toEqual({
+    expect(buildRunHistoryMetadata(PROMPT_RESOLUTION, APP_CONTEXT, 'cloud_api', 'dictate')).toEqual({
       appId: 'snapshot-app',
       appName: 'Snapshot App',
       windowTitle: 'Notes',
@@ -50,7 +50,7 @@ describe('runHistoryMetadata', () => {
   })
 
   it('keeps only the work mode when both inputs are null', () => {
-    const metadata = buildRunHistoryMetadata(null, null, 'local')
+    const metadata = buildRunHistoryMetadata(null, null, 'local', 'dictate')
 
     expect(metadata).toEqual({
       appId: undefined,
@@ -71,12 +71,27 @@ describe('runHistoryMetadata', () => {
       processName: '',
       windowTitle: '',
       windowClass: '',
-    }, 'cloud_api')
+    }, 'cloud_api', 'dictate')
 
     expect(metadata.processName).toBeUndefined()
     expect(metadata.windowTitle).toBeUndefined()
     expect(metadata.windowClass).toBeUndefined()
     expect(metadata.workMode).toBe('cloud_api')
+  })
+
+  it('adds the ask intent only for an ask run', () => {
+    const ask = buildRunHistoryMetadata(null, APP_CONTEXT, 'cloud_api', 'ask')
+    const dictate = buildRunHistoryMetadata(null, APP_CONTEXT, 'cloud_api', 'dictate')
+
+    expect(ask).toMatchObject({
+      intent: 'ask',
+      windowTitle: 'Notes',
+      processName: 'Editor.exe',
+      windowClass: 'EditorClass',
+      promptPresetId: undefined,
+      promptRuleId: undefined,
+    })
+    expect(dictate).not.toHaveProperty('intent')
   })
 
   it('labels server runs with server AI and omits the model from the record', async () => {

@@ -115,7 +115,7 @@ async function writeEmptyRun(
       charCount: 0,
       isEmpty: true,
       ...fields,
-      ...buildRunHistoryMetadata(run.promptResolution, run.appContext, run.workMode),
+      ...buildRunHistoryMetadata(run.promptResolution, run.appContext, run.workMode, run.intent),
     }
   } catch (error) {
     addRuntimeEvent('warn', 'recorder', writeFailureLog, { error: String(error) })

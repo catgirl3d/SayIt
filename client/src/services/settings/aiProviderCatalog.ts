@@ -466,6 +466,15 @@ export function assessAiConfig(
 }
 
 /**
+ * The model to put into a request. A blank model is normalized to the empty string the native layer
+ * reads as "use this provider's default" (Ollama falls back to qwen2.5:7b), so only keyed
+ * providers treat it as a hard stop. The backend, not this function, owns the default.
+ */
+export function modelToSend(config: Pick<AiProfile, 'model'>): string {
+  return config.model.trim() ? config.model : ''
+}
+
+/**
  * One model from a provider's remote catalog, as returned by `list_remote_models`.
  * Prices are USD per million tokens; a missing price means the provider did not
  * report a usable value.

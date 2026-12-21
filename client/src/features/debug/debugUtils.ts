@@ -13,7 +13,12 @@ import {
   type LLMMessage,
 } from './types'
 
-const PTT_KINDS = new Set(['down', 'up', 'hands_free'])
+const PTT_LABELS: Record<PTTEventKind, string> = {
+  down: 'DOWN',
+  up: 'UP',
+  hands_free: 'HANDS-FREE',
+  ask: 'ASK AI',
+}
 
 export const USEFUL_LOG_TYPES = new Set(['start', 'ready', 'stop', 'asr', 'final', 'error', 'done'])
 
@@ -39,7 +44,7 @@ export function formatMs(ms: number) {
 function normalizePTTKind(message: string): PTTEventKind | null {
   if (!message.startsWith('event:')) return null
   const raw = message.slice(6).trim()
-  if (!PTT_KINDS.has(raw)) return null
+  if (!Object.keys(PTT_LABELS).includes(raw)) return null
   return raw as PTTEventKind
 }
 
@@ -107,9 +112,7 @@ export function getPTTBadgeTone(kind: PTTEventKind) {
 }
 
 export function getPTTLabel(kind: PTTEventKind) {
-  if (kind === 'down') return 'DOWN'
-  if (kind === 'up') return 'UP'
-  return 'HANDS-FREE'
+  return PTT_LABELS[kind]
 }
 
 function getFirstMessage<T>(session: DebugSession, type: string) {

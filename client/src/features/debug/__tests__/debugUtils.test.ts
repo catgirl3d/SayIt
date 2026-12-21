@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinPCMChunks } from '../debugUtils'
+import { getPTTLabel, joinPCMChunks, parsePTTEvent } from '../debugUtils'
 
 function rawBytes(pcm: Int16Array): number[] {
   return Array.from(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
@@ -34,5 +34,26 @@ describe('joinPCMChunks', () => {
 
   it('returns null for a single byte', () => {
     expect(joinPCMChunks([new Uint8Array([7]).buffer])).toBeNull()
+  })
+})
+
+describe('parsePTTEvent', () => {
+  function parse(message: string) {
+    return parsePTTEvent({ time: 1, level: 'info', source: 'ptt', message })
+  }
+
+  it.each([
+    { kind: 'down', label: 'DOWN' },
+    { kind: 'up', label: 'UP' },
+    { kind: 'hands_free', label: 'HANDS-FREE' },
+    { kind: 'ask', label: 'ASK AI' },
+  ] as const)('puts the $kind key event on the timeline as $label', ({ kind, label }) => {
+    expect(parse(`event:${kind}`)?.kind).toBe(kind)
+    expect(getPTTLabel(kind)).toBe(label)
+  })
+
+  it('leaves out the outcome of a key event and other messages', () => {
+    expect(parse('event:ask accepted')).toBeNull()
+    expect(parse('toggle -> startRecording')).toBeNull()
   })
 })

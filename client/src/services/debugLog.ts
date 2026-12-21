@@ -68,6 +68,7 @@ function shouldMirrorPayload(payload: unknown): boolean {
       || source === 'websocket' && WEBSOCKET_KEY_EVENT.test(message)
       || isSubtitleDiagnosticInfo(source, message)
       || source === 'backend'
+      || source === 'ask'
       // update is let through entirely: the whole update chain is invisible to the user (background check,
       // background download, install on exit), so when something goes wrong the log is the only clue. The
       // volume is tiny too: once at startup plus once every 6 hours. Without this branch, "no new version"
@@ -90,6 +91,7 @@ function shouldKeepRuntimeEvent(event: RuntimeEvent): boolean {
   // See the matching branch in shouldMirrorPayload: the update chain is invisible to the user, so diagnosis
   // can only rely on the log.
   if (event.source === 'update') return true
+  if (event.source === 'ask') return true
   if (event.message === AI_OUTCOME_EVENT) return true
   if (isSubtitleDiagnosticInfo(event.source, event.message)) return true
   if (event.source === 'websocket') {

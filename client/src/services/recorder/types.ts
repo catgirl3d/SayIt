@@ -109,7 +109,7 @@ export interface PTTEventPayload {
 
 /** The key event that asked for a recording start, for the start-timing record. */
 export interface StartTrigger {
-  source: 'ptt' | 'hands_free'
+  source: 'ptt' | 'hands_free' | 'ask'
   /** When the key event happened, in epoch milliseconds, as reported by the keyboard hook. */
   keyTimestampMs?: number
   /** performance.now() when the event reached this listener. */

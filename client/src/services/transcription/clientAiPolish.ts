@@ -1,9 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { addRuntimeEvent } from '../debugLog'
 import { loadRuntimeAiConfig } from '../aiRuntimeConfig'
-import { assessAiConfig, buildAiProviderConfig } from '@/services/settings/aiProviderCatalog'
+import { assessAiConfig, buildAiProviderConfig, modelToSend } from '@/services/settings/aiProviderCatalog'
 import { hasErrorCode } from '@/lib/errorMessages'
+import { CloudPolishTimeoutError, invokeCloudPolish, withCloudPolishTimeout } from './cloudPolishCommand'
 import {
   logAiOutcome,
   outcomeToResultFields,
@@ -12,11 +12,6 @@ import {
   type AiSkipCause,
 } from './aiOutcome'
 import type { AiExecutionSource, AiExecutionStatus, AiFailureReason, StartOptions } from './types'
-
-interface AiResult {
-  text: string
-  elapsed_ms: number
-}
 
 // The dictation UI gives up after 8s. A reasoning response that outlives this falls back
 // to raw ASR regardless of the native output-token cap, so wall time is the effective ceiling.
@@ -130,10 +125,7 @@ export async function polishWithClientAi(
     ?? await loadRuntimeAiConfig()
   if (!isCurrent()) return null
 
-  // A blank model is normalized to the empty string the native layer reads as
-  // "use this provider's default" (Ollama falls back to qwen2.5:7b), so only keyed
-  // providers treat it as a hard stop. The backend, not this check, owns the default.
-  const model = config.model.trim() ? config.model : ''
+  const model = modelToSend(config)
   // The single place that turns this run's evidence into metadata and its `ai.outcome` record;
   // the provider and model names are the only configuration that reaches the log.
   const conclude = (evidence: AiOutcomeEvidence, llmMs: number) => {
@@ -184,31 +176,16 @@ export async function polishWithClientAi(
     }
   }
 
-  let timeoutId: ReturnType<typeof setTimeout> | undefined
-  let timedOut = false
   try {
-    const request = invoke<AiResult>('cloud_polish', {
-      request: {
-        text: asrText,
-        ai_config: buildAiProviderConfig({ ...config, model }),
-        system_prompt: startOptions?.systemPrompt || null,
-        text_context: startOptions?.textContext || null,
-        stream,
-        request_id: requestId ?? null,
-      },
+    const request = invokeCloudPolish({
+      text: asrText,
+      ai_config: buildAiProviderConfig({ ...config, model }),
+      system_prompt: startOptions?.systemPrompt || null,
+      text_context: startOptions?.textContext || null,
+      stream,
+      request_id: requestId ?? null,
     })
-    const result = await Promise.race([
-      request,
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(
-          () => {
-            timedOut = true
-            reject(new Error(`Custom AI timed out after ${CLIENT_AI_TIMEOUT_MS}ms`))
-          },
-          CLIENT_AI_TIMEOUT_MS,
-        )
-      }),
-    ])
+    const result = await withCloudPolishTimeout(request, CLIENT_AI_TIMEOUT_MS, 'Custom AI')
     if (!isCurrent()) return null
 
     const succeeded = Boolean(result.text)
@@ -225,6 +202,7 @@ export async function polishWithClientAi(
     }
   } catch (error) {
     if (!isCurrent()) return null
+    const timedOut = error instanceof CloudPolishTimeoutError
     addRuntimeEvent('warn', logSource, 'Custom AI cleanup failed; using raw ASR text', {
       error: String(error),
       provider: config.provider,
@@ -244,7 +222,6 @@ export async function polishWithClientAi(
       aiModel: model || undefined,
     }
   } finally {
-    if (timeoutId !== undefined) clearTimeout(timeoutId)
     unlisten?.()
   }
 }

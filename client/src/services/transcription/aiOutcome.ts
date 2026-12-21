@@ -6,7 +6,7 @@ import type { AiExecutionSource, AiExecutionStatus, AiFailureReason, StartOption
  * because that type drives the user-visible overlay notice and the History mark, and a
  * deliberate skip is not a failure to explain.
  */
-export type AiSkipCause = 'empty_asr' | 'ai_disabled' | 'below_min_duration' | 'integrated'
+export type AiSkipCause = 'empty_asr' | 'ai_disabled' | 'below_min_duration' | 'integrated' | 'ask_question'
 
 /**
  * Content-free projection of the server's `llm_debug`. Transport layers normalize the wire

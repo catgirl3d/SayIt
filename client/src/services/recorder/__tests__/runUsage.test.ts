@@ -39,6 +39,7 @@ const NEXT_PROFILE: UserStats = {
 
 const RUN: RunSnapshot = {
   runId: 7,
+  intent: 'dictate',
   workMode: 'cloud_api',
   audioDurationSec: 1.5,
   wallTimeSec: 2,

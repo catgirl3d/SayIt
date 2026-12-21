@@ -97,12 +97,14 @@ export function buildStartOptions(input: {
   appContext: ActiveAppContext | null
   textContext: TextContext | null
   selectionAiConfig: StartOptions['selectionAiConfig']
+  disableAiCause?: StartOptions['disableAiCause']
 }): StartOptions {
-  const { runId, ai, promptResolution, settings, appContext, textContext, selectionAiConfig } = input
+  const { runId, ai, promptResolution, settings, appContext, textContext, selectionAiConfig, disableAiCause } = input
   return {
     runId,
     systemPrompt: ai.aiEnabled && promptResolution ? promptResolution.systemPrompt : undefined,
     disableAi: !ai.aiEnabled,
+    ...(disableAiCause ? { disableAiCause } : {}),
     aiMinDurationSec: ai.aiMinDurationSec,
     clientMeta: settings.clientRuntimeInfo,
     appContext,

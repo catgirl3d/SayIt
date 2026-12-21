@@ -3,6 +3,7 @@ import type { AsrWarningCode } from '../transcription/types'
 import type { ActiveAppContext } from '../../types/appContext'
 import type { PromptResolution } from '../personalization/types'
 import type { ProbeResult } from './PasteService'
+import type { RunIntent } from './runIntent'
 import type { StartTimeline } from './startTimeline'
 import type { StartTrigger } from './types'
 
@@ -27,6 +28,7 @@ export interface RunStartTiming {
 
 export interface RunContext {
   mode: WorkMode | null
+  intent: RunIntent
   /** AI settings frozen when this run started; see freezeRunAiConfig in the orchestrator. */
   aiConfig: { aiEnabled: boolean; aiMinDurationSec: number; providerAiExpected?: boolean } | null
   /** Esc may cancel only during the reversible part of processing; it is closed for good before the system paste starts. */
@@ -66,6 +68,7 @@ export interface RunContext {
  *  happens to the recorder afterwards can change it. */
 export interface RunSnapshot {
   runId: number
+  intent: RunIntent
   /** Mode the recording was made in. The provider mode can change before the result is delivered
    *  or recorded, and the History record and the usage log must keep this one. */
   workMode: WorkMode
@@ -80,9 +83,10 @@ export interface RunSnapshot {
   probeReady: Promise<ProbeResult | null>
 }
 
-export function createRunContext(mode: WorkMode | null = null): RunContext {
+export function createRunContext(mode: WorkMode | null = null, intent: RunIntent = 'dictate'): RunContext {
   return {
     mode,
+    intent,
     aiConfig: null,
     processingCancelable: false,
     completion: 'open',

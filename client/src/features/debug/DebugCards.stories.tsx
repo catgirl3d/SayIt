@@ -38,6 +38,11 @@ const timelineEvents: PTTTimelineEvent[] = [
   },
 ]
 
+const toggleEvents: PTTTimelineEvent[] = [
+  { time: now - 5_000, kind: 'hands_free', source: 'rust_hook', reason: '-' },
+  { time: now - 3_000, kind: 'ask', source: 'globalShortcut', reason: '-' },
+]
+
 const runtimeIssues: RuntimeEvent[] = [
   {
     time: now - 5_000,
@@ -117,6 +122,11 @@ type Story = StoryObj<typeof meta>
 export const TimelineWithDanglingHold: Story = {
   args: { events: [] },
   render: () => <PTTTimelineCard pttEvents={timelineEvents} holdPairs={buildPTTHoldPairs(timelineEvents)} />,
+}
+
+export const TimelineWithToggleKeys: Story = {
+  args: { events: [] },
+  render: () => <PTTTimelineCard pttEvents={toggleEvents} holdPairs={buildPTTHoldPairs(toggleEvents)} />,
 }
 
 export const RuntimeIssues: Story = {

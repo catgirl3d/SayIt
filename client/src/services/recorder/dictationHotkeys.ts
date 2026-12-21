@@ -12,8 +12,8 @@ import {
 
 /** Text inserted sooner after the release of a modifier key could still be read as a shortcut. */
 const MODIFIER_RELEASE_GUARD_MS = 200
-/** Two presses of the hands-free key closer than this count as one. */
-const HANDS_FREE_COOLDOWN_MS = 500
+/** Two toggle presses closer than this count as one. The hands-free and Ask AI keys share it. */
+const TOGGLE_COOLDOWN_MS = 500
 /** Dictation keys stay ignored this long after a hands-free start. */
 const PAUSE_AFTER_HANDS_FREE_START_MS = 500
 
@@ -33,12 +33,12 @@ type ReceivedAt = Pick<StartTrigger, 'receivedAtPerf' | 'receivedAtMs'>
 
 /**
  * Turns the dictation keys into recorder commands. The hold key (PTT) records while it is held;
- * the hands-free key starts a recording and stops it with the next press.
+ * the hands-free and Ask AI keys start a recording and stop it with the next press.
  */
 export class DictationHotkeys {
   private suppressed = false
   private handsFreeActive = false
-  private lastHandsFreePressAt = 0
+  private lastTogglePressAt = 0
   private lastReleaseAt = 0
   private lastReleaseUsedModifier = false
   private limitTimer: ReturnType<typeof setTimeout> | null = null
@@ -64,7 +64,10 @@ export class DictationHotkeys {
     )))
     bridge.onPTTUp(this.keyListener('up', (log, payload) => this.handleUp(log, payload)))
     bridge.onToggleHandsFree(this.keyListener('hands_free', (log, payload, receivedAt) => (
-      this.handleHandsFreePress(log, this.startTrigger('hands_free', payload, receivedAt))
+      this.handleTogglePress(log, this.startTrigger('hands_free', payload, receivedAt))
+    )))
+    bridge.onToggleAsk(this.keyListener('ask', (log, payload, receivedAt) => (
+      this.handleTogglePress(log, this.startTrigger('ask', payload, receivedAt))
     )))
     // The Rust keyboard hook warns before it releases a key held up to the recording limit.
     bridge.onPTTTimeoutWarning(() => {
@@ -125,7 +128,7 @@ export class DictationHotkeys {
    * and its outcome.
    */
   private keyListener(
-    event: 'down' | 'up' | 'hands_free',
+    event: 'down' | 'up' | 'hands_free' | 'ask',
     handle: (log: HotkeyLog, payload: PTTEventPayload, receivedAt: ReceivedAt) => void,
   ): (data?: unknown) => void {
     return (data) => {
@@ -191,7 +194,7 @@ export class DictationHotkeys {
     return true
   }
 
-  private handleHandsFreePress(log: HotkeyLog, trigger: StartTrigger): void {
+  private handleTogglePress(log: HotkeyLog, trigger: StartTrigger): void {
     if (this.suppressed) {
       log('ignored', { ignoreReason: 'ptt_suppressed' })
       return
@@ -199,11 +202,11 @@ export class DictationHotkeys {
     log('accepted')
     const recorderState = this.ports.recorderState()
     const now = Date.now()
-    if (now - this.lastHandsFreePressAt < HANDS_FREE_COOLDOWN_MS) {
+    if (now - this.lastTogglePressAt < TOGGLE_COOLDOWN_MS) {
       addRuntimeEvent('info', 'ptt', 'Ignored toggle request', { ignoreReason: 'cooldown', recorderState })
       return
     }
-    this.lastHandsFreePressAt = now
+    this.lastTogglePressAt = now
 
     if (recorderState === 'idle') {
       this.startHandsFree(trigger)
