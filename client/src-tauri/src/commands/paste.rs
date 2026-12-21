@@ -3,7 +3,8 @@ use crate::inject;
 use crate::window::WindowState;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use tauri::{AppHandle, Manager};
 
 #[derive(Serialize)]
 pub struct PasteResult {
@@ -19,64 +20,76 @@ pub struct PasteResult {
 /// paste_text accepts optional pre-probed hwnd/focusHwnd from the frontend.
 /// When provided, it uses inject_text_to_hwnd which skips re-capturing context
 /// (avoids the stale-foreground-window problem after PTT release).
+///
+/// The paste runs off the main thread: WM_PASTE goes through SendMessageTimeoutW with a 2 s
+/// timeout, so a busy target application would freeze the overlay and the microphone permission
+/// callback if the paste ran inline in the WebView2 IPC callback.
 #[tauri::command]
-pub fn paste_text(
+pub async fn paste_text(
     text: String,
     hwnd: Option<String>,
     focus_hwnd: Option<String>,
     restore_clipboard: Option<bool>,
     app: AppHandle,
-    window_state: State<WindowState>,
 ) -> Result<PasteResult, String> {
-    let restore_clipboard = restore_clipboard.unwrap_or(false);
-    let result = match hwnd.as_deref() {
-        Some(h) if !h.is_empty() && h != "0" => {
-            let target_val = h.parse::<isize>().unwrap_or(0);
-            let focus_val = focus_hwnd
-                .as_deref()
-                .and_then(|f| f.parse::<isize>().ok())
-                .unwrap_or(0);
-            crate::logging::write_log_line(&format!(
-                "[RUST] [paste] pre-probed hwnd target={} focus={}",
-                target_val, focus_val
-            ));
-            inject::inject_text_to_hwnd(&text, target_val, focus_val, restore_clipboard)
-        }
-        _ => {
-            crate::logging::write_log_line(
-                "[RUST] [paste] no pre-probed hwnd, fallback to inject_text",
-            );
-            inject::inject_text(&text, restore_clipboard)
-        }
-    };
+    run_off_main_thread(move || {
+        // Pastes must run one at a time, as they did when this command ran on the main thread.
+        // The blocking pool runs them concurrently, and two overlapping pastes must never
+        // interleave: each one saves and restores the clipboard around its own SendInput
+        // sequence, so an interleaving would paste the wrong text or restore the wrong content.
+        let _one_paste_at_a_time = lock_ignoring_poison(&PASTE_LOCK);
+        let window_state = app.state::<WindowState>();
+        let restore_clipboard = restore_clipboard.unwrap_or(false);
+        let result = match hwnd.as_deref() {
+            Some(h) if !h.is_empty() && h != "0" => {
+                let target_val = h.parse::<isize>().unwrap_or(0);
+                let focus_val = focus_hwnd
+                    .as_deref()
+                    .and_then(|f| f.parse::<isize>().ok())
+                    .unwrap_or(0);
+                crate::logging::write_log_line(&format!(
+                    "[RUST] [paste] pre-probed hwnd target={} focus={}",
+                    target_val, focus_val
+                ));
+                inject::inject_text_to_hwnd(&text, target_val, focus_val, restore_clipboard)
+            }
+            _ => {
+                crate::logging::write_log_line(
+                    "[RUST] [paste] no pre-probed hwnd, fallback to inject_text",
+                );
+                inject::inject_text(&text, restore_clipboard)
+            }
+        };
 
-    // If injection failed because target is not editable, trigger overlay fallback
-    if !result.ok {
-        if result.reason.as_deref() == Some("not_editable") {
-            let _ = inject_to_clipboard(&text);
+        // If injection failed because target is not editable, trigger overlay fallback
+        if !result.ok {
+            if result.reason.as_deref() == Some("not_editable") {
+                let _ = inject_to_clipboard(&text);
 
-            let fallback_data = serde_json::json!({
-                "state": "fallback",
-                "text": text,
-                "reason": "not_editable",
-            });
-            window_state.update_overlay_state(&app, &fallback_data);
+                let fallback_data = serde_json::json!({
+                    "state": "fallback",
+                    "text": text,
+                    "reason": "not_editable",
+                });
+                window_state.update_overlay_state(&app, &fallback_data);
+            }
         }
-    }
 
-    Ok(PasteResult {
-        ok: result.ok,
-        strategy: result.strategy,
-        reason: result.reason,
-        detail: result.detail,
-        uncertain: result.uncertain,
+        PasteResult {
+            ok: result.ok,
+            strategy: result.strategy,
+            reason: result.reason,
+            detail: result.detail,
+            uncertain: result.uncertain,
+        }
     })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_probe_result() -> Result<Value, String> {
     let started_at = chrono::Utc::now().timestamp_millis();
-    let ctx = capture_off_main_thread(|| crate::context::capture_context("probe")).await?;
+    let ctx = run_off_main_thread(|| crate::context::capture_context("probe")).await?;
     let completed_at = chrono::Utc::now().timestamp_millis();
 
     Ok(probe_result_for_context(&ctx, started_at, completed_at))
@@ -97,7 +110,7 @@ pub async fn get_probe_result() -> Result<Value, String> {
 pub async fn get_recording_context(include_text_context: Option<bool>) -> Result<Value, String> {
     let started_at = chrono::Utc::now().timestamp_millis();
     let include_text_context = include_text_context.unwrap_or(false);
-    let ctx = capture_off_main_thread(move || {
+    let ctx = run_off_main_thread(move || {
         crate::context::capture_context_with_text("recording_start", include_text_context)
     })
     .await?;
@@ -127,8 +140,7 @@ pub async fn get_recording_context(include_text_context: Option<bool>) -> Result
 pub async fn get_recording_window() -> Result<Value, String> {
     let started_at = chrono::Utc::now().timestamp_millis();
     let ctx =
-        capture_off_main_thread(|| crate::context::capture_window_context("recording_window"))
-            .await?;
+        run_off_main_thread(|| crate::context::capture_window_context("recording_window")).await?;
     let completed_at = chrono::Utc::now().timestamp_millis();
 
     recording_capture_value(&ctx, started_at, completed_at)
@@ -200,7 +212,7 @@ fn probe_result_for_context(ctx: &AppContext, started_at: i64, completed_at: i64
 
 #[tauri::command]
 pub async fn get_active_app_context() -> Result<Option<Value>, String> {
-    let ctx = capture_off_main_thread(|| crate::context::capture_context("query")).await?;
+    let ctx = run_off_main_thread(|| crate::context::capture_context("query")).await?;
     let val = serde_json::to_value(&ctx).map_err(|e| e.to_string())?;
     Ok(Some(val))
 }
@@ -228,20 +240,30 @@ fn inject_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
-/// Runs a blocking capture on the blocking pool, off the main thread and off the async workers.
+/// Serializes the blocking part of `paste_text`; see the comment there.
+static PASTE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Takes the lock even when an earlier holder panicked: the lock only orders pastes and guards no
+/// data, so a paste that panicked must not make every later paste fail.
+fn lock_ignoring_poison(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs blocking work on the blocking pool, off the main thread and off the async workers.
 ///
-/// The capture waits on the target application through UI Automation, so it must not run inline
-/// in a WebView2 IPC callback: the main thread also drives the overlay and the microphone
-/// permission callback. Async commands such as present_overlay share the async workers, so a
-/// multi-second capture must not pin one of those either.
-async fn capture_off_main_thread<T, F>(capture: F) -> Result<T, String>
+/// Captures wait on the target application through UI Automation, and the paste waits on it
+/// through SendMessageTimeoutW, so neither may run inline in a WebView2 IPC callback: the main
+/// thread also drives the overlay and the microphone permission callback. Async commands such as
+/// present_overlay share the async workers, so a multi-second wait must not pin one of those
+/// either.
+async fn run_off_main_thread<T, F>(work: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(capture)
+    tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|error| format!("context capture task failed: {error}"))
+        .map_err(|error| format!("blocking task failed: {error}"))
 }
 
 fn recording_context_log_line(
@@ -260,36 +282,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocking_capture_runs_off_the_calling_thread_and_returns_its_value() {
+    fn blocking_work_runs_off_the_calling_thread_and_returns_its_value() {
         let caller_thread = std::thread::current().id();
-        let result = tauri::async_runtime::block_on(capture_off_main_thread(move || {
+        let result = tauri::async_runtime::block_on(run_off_main_thread(move || {
             (std::thread::current().id(), 41u32)
         }))
-        .expect("the capture task must succeed");
+        .expect("the blocking task must succeed");
 
         assert_ne!(
             result.0, caller_thread,
-            "the capture closure must not run on the calling thread"
+            "the closure must not run on the calling thread"
         );
         assert_eq!(result.1, 41);
     }
 
     #[test]
-    fn blocking_capture_turns_a_panic_into_an_error() {
-        let result = tauri::async_runtime::block_on(capture_off_main_thread(|| {
-            panic!("UI Automation capture failed");
+    fn blocking_work_turns_a_panic_into_an_error() {
+        let result = tauri::async_runtime::block_on(run_off_main_thread(|| {
+            panic!("blocking work failed");
         }));
 
         assert!(
             result.is_err(),
-            "a panicking capture must return an error instead of panicking the caller"
+            "a panicking task must return an error instead of panicking the caller"
         );
     }
 
     #[test]
-    fn recording_context_commands_are_async_and_share_the_blocking_capture_helper() {
+    fn blocking_commands_are_async_and_share_the_off_main_thread_helper() {
         const SOURCE: &str = include_str!("paste.rs");
         for command in [
+            "paste_text",
             "get_recording_context",
             "get_recording_window",
             "get_probe_result",
@@ -307,9 +330,15 @@ mod tests {
                 .expect("the command body must exist");
 
             assert!(
-                body.contains("capture_off_main_thread"),
-                "{command} must run its capture through capture_off_main_thread"
+                body.contains("run_off_main_thread"),
+                "{command} must run its work through run_off_main_thread"
             );
+            if command == "paste_text" {
+                assert!(
+                    body.contains("lock_ignoring_poison(&PASTE_LOCK)"),
+                    "paste_text must hold PASTE_LOCK: on the blocking pool two pastes can overlap"
+                );
+            }
         }
     }
 
@@ -355,6 +384,50 @@ mod tests {
         assert_eq!(decisive["decisive"], serde_json::json!(true));
         assert_eq!(decisive["editable"], serde_json::json!(true));
         assert_eq!(undecided["decisive"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn paste_lock_makes_a_second_acquire_wait_until_the_first_guard_is_dropped() {
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let first = lock_ignoring_poison(&lock);
+        let (acquired, acquired_receiver) = std::sync::mpsc::channel();
+        let contender = {
+            let lock = std::sync::Arc::clone(&lock);
+            std::thread::spawn(move || {
+                let _second = lock_ignoring_poison(&lock);
+                acquired.send(()).expect("the test must still be listening");
+            })
+        };
+
+        assert!(
+            acquired_receiver
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "a second paste must wait while the first one holds the lock"
+        );
+        drop(first);
+        acquired_receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the second paste must proceed once the first guard is dropped");
+        contender.join().expect("the contender must not panic");
+    }
+
+    #[test]
+    fn paste_lock_recovers_after_a_paste_panicked_while_holding_it() {
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let poisoner = {
+            let lock = std::sync::Arc::clone(&lock);
+            std::thread::spawn(move || {
+                let _guard = lock.lock().expect("a fresh lock must not be poisoned");
+                panic!("paste panicked while holding the lock");
+            })
+        };
+        assert!(poisoner.join().is_err());
+        assert!(lock.is_poisoned(), "the setup must have poisoned the lock");
+
+        let guard = lock_ignoring_poison(&lock);
+
+        drop(guard);
     }
 
     #[test]
