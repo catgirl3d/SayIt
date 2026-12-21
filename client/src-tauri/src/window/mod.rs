@@ -119,14 +119,23 @@ impl WindowState {
         self.create_overlay(app, layout, base_width, false);
     }
 
-    /// 原子地保存状态、显示原生窗口并请求 Overlay 确认本次渲染。
+    /// Makes `show_id` the active show and reports whether another show was already active, in
+    /// one atomic step. The overlay window is not asked: a visibility query is a main-thread
+    /// round trip that would run before the window is even shown, and the log only needs to know
+    /// whether this present replaces a show that was still up.
+    fn activate_show(&self, show_id: u64) -> bool {
+        self.active_show_id.swap(show_id, Ordering::SeqCst) != 0
+    }
+
+    /// Atomically stores the state, shows the native window and asks the overlay to confirm that
+    /// it rendered this show.
     pub fn present_overlay(&self, app: &AppHandle, data: Value) -> u64 {
         self.apply_payload_layout(&data);
         self.capture_overlay_monitor();
         *self.latest_overlay_payload.lock().unwrap() = Some(data);
 
         let show_id = SHOW_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-        self.active_show_id.store(show_id, Ordering::SeqCst);
+        let was_showing = self.activate_show(show_id);
         self.active_generation.store(0, Ordering::SeqCst);
         self.show_started_at_ms.store(now_ms(), Ordering::SeqCst);
         self.last_ack_show_id.store(0, Ordering::SeqCst);
@@ -136,17 +145,13 @@ impl WindowState {
 
         let state_name = self.latest_state_name();
         let (gdi, user_obj) = gui_resource_counts();
-        let overlay_visible = app
-            .get_webview_window("overlay")
-            .and_then(|o| o.is_visible().ok());
-        write_log_line(&format!(
-            "[overlay-health] present show_id={} state={} generation=0 uptimeSec={} gdi={} user={} overlayVisible={:?}",
+        write_log_line(&present_log_line(
             show_id,
-            state_name,
+            &state_name,
             self.created_at.elapsed().as_secs(),
             gdi,
             user_obj,
-            overlay_visible,
+            was_showing,
         ));
 
         if self.ensure_visible(app, show_id) {
@@ -864,6 +869,21 @@ fn gui_resource_counts() -> (u32, u32) {
     (0, 0)
 }
 
+/// The `[overlay-health] present` line. `was_showing` is whether a show was still active when this
+/// present began.
+fn present_log_line(
+    show_id: u64,
+    state_name: &str,
+    uptime_secs: u64,
+    gdi: u32,
+    user_obj: u32,
+    was_showing: bool,
+) -> String {
+    format!(
+        "[overlay-health] present show_id={show_id} state={state_name} generation=0 uptimeSec={uptime_secs} gdi={gdi} user={user_obj} wasShowing={was_showing}"
+    )
+}
+
 fn event_age_ms(current_ms: i64, event_ms: i64) -> i64 {
     if event_ms <= 0 {
         -1
@@ -982,7 +1002,7 @@ fn set_overlay_interactivity(overlay: &tauri::WebviewWindow, interactive: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::{OverlayLayout, WindowState, classify_overlay_failure};
+    use super::{OverlayLayout, WindowState, classify_overlay_failure, present_log_line};
     use serde_json::json;
     use std::sync::atomic::Ordering;
 
@@ -1119,6 +1139,40 @@ mod tests {
 
         state.active_show_id.store(0, Ordering::SeqCst);
         assert!(state.payload_for_emit(true).is_none());
+    }
+
+    #[test]
+    fn activating_a_show_reports_whether_one_was_already_active() {
+        let state = WindowState::new();
+
+        assert!(
+            !state.activate_show(5),
+            "nothing was showing before the first show"
+        );
+        assert_eq!(state.active_show_id.load(Ordering::SeqCst), 5);
+
+        assert!(
+            state.activate_show(6),
+            "a show was active when the next one began"
+        );
+        assert_eq!(state.active_show_id.load(Ordering::SeqCst), 6);
+
+        // hide_overlay swaps the active show id to 0.
+        state.active_show_id.store(0, Ordering::SeqCst);
+        assert!(!state.activate_show(7), "the previous show was hidden");
+        assert_eq!(state.active_show_id.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn the_present_log_line_names_whether_a_show_was_already_active() {
+        assert_eq!(
+            present_log_line(3, "listening", 12, 40, 50, true),
+            "[overlay-health] present show_id=3 state=listening generation=0 uptimeSec=12 gdi=40 user=50 wasShowing=true"
+        );
+        assert!(
+            present_log_line(4, "waiting", 0, 1, 2, false).ends_with(" wasShowing=false"),
+            "a present on a hidden overlay says so"
+        );
     }
 
     #[test]
