@@ -57,6 +57,7 @@ const RUN: RunSnapshot = {
   appContext: { processName: 'Snapshot.exe', windowTitle: 'Notes' },
   audioChunks: [],
   probeResult: null,
+  probeReady: Promise.resolve(null),
 }
 
 async function flushMicrotasks() {

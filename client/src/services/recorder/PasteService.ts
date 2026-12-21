@@ -3,6 +3,11 @@ import type { TextInsertionAttempt, TextInsertionResult } from '../textInsertion
 
 export interface ProbeResult {
   editable: boolean
+  /**
+   * True when Win32 data alone settled `editable`, so UI Automation fields cannot change it.
+   * When false, `editable` may come from the process-name fallback only; the full probe decides.
+   */
+  decisive?: boolean
   hwnd: string
   process: string
   detail: string

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchesAppPromptRule, resolvePromptRouting } from '../promptRouter'
+import { appRulesNeedUia, matchesAppPromptRule, resolvePromptRouting } from '../promptRouter'
 import { BUILTIN_APP_RULES } from '../defaults'
 import type { AppPromptRule } from '../types'
 import type { ActiveAppContext } from '@/types/appContext'
@@ -70,6 +70,49 @@ describe('matchesAppPromptRule', () => {
 
   it('无上下文时不命中', () => {
     expect(matchesAppPromptRule(ruleById('teams'), null)).toBe(false)
+  })
+})
+
+function ruleWithMatcher(matcher: Partial<AppPromptRule['matcher']>, overrides: Partial<AppPromptRule> = {}): AppPromptRule {
+  return {
+    id: 'custom',
+    appId: 'custom',
+    name: 'Custom',
+    enabled: true,
+    promptAppend: '',
+    matcher: { processNames: [], ...matcher },
+    ...overrides,
+  }
+}
+
+describe('appRulesNeedUia', () => {
+  it('is false when no rule matches on an automationId', () => {
+    expect(appRulesNeedUia([])).toBe(false)
+    expect(appRulesNeedUia(BUILTIN_APP_RULES)).toBe(false)
+    expect(appRulesNeedUia([ruleWithMatcher({ processNames: ['code.exe'], automationIds: [] })])).toBe(false)
+  })
+
+  it('is true when an enabled rule has an automationId', () => {
+    expect(appRulesNeedUia([ruleWithMatcher({ automationIds: ['x'] })])).toBe(true)
+  })
+
+  it('ignores a disabled rule: routing never matches it', () => {
+    expect(appRulesNeedUia([ruleWithMatcher({ automationIds: ['x'] }, { enabled: false })])).toBe(false)
+  })
+
+  it('treats a rule saved without the automationIds field as not needing it', () => {
+    expect(appRulesNeedUia([ruleWithMatcher({ processNames: ['code.exe'] })])).toBe(false)
+  })
+
+  it('leaves every other matcher decided by the window fields, whatever UI Automation reports', () => {
+    const rule = ruleWithMatcher({ windowTitleIncludes: ['notes'], windowClasses: ['notewnd'], automationIds: [] })
+    const windowOnly: ActiveAppContext = { windowTitle: 'My Notes', windowClass: 'Other' }
+    const withUia: ActiveAppContext = { ...windowOnly, automationId: 'x', controlType: 'Edit' }
+    expect(matchesAppPromptRule(rule, windowOnly)).toBe(true)
+    expect(matchesAppPromptRule(rule, withUia)).toBe(true)
+    const noMatch: ActiveAppContext = { windowTitle: 'Other', windowClass: 'Other' }
+    expect(matchesAppPromptRule(rule, noMatch)).toBe(false)
+    expect(matchesAppPromptRule(rule, { ...noMatch, automationId: 'notes', controlType: 'Edit' })).toBe(false)
   })
 })
 

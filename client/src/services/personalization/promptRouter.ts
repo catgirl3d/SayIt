@@ -58,6 +58,18 @@ export function matchesAppPromptRule(rule: AppPromptRule, context: ActiveAppCont
   return false
 }
 
+/**
+ * Whether routing reads a UI Automation field of the recording target. The only one is the
+ * `automationId`, matched by a rule that lists automationIds; process name, window title and
+ * window class are Win32 data that the window capture already has. The rule editor always writes
+ * an empty automationIds list, so this holds only for rules saved some other way.
+ *
+ * A disabled rule is never matched by resolvePromptRouting, so it does not count.
+ */
+export function appRulesNeedUia(rules: AppPromptRule[]) {
+  return rules.some((rule) => rule.enabled && (rule.matcher.automationIds?.length ?? 0) > 0)
+}
+
 function pickPreset(presetId: string | undefined, presets: PromptRoutingInput['presets'], activePresetId: string) {
   const fallback = presets.find((preset) => preset.id === activePresetId)
     || BUILTIN_PRESETS.find((preset) => preset.id === activePresetId)

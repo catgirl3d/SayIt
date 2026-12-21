@@ -91,6 +91,7 @@ function makeRun(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
     appContext: null,
     audioChunks: [],
     probeResult: EDITABLE,
+    probeReady: Promise.resolve(null),
     ...overrides,
   }
 }
@@ -430,5 +431,37 @@ describe('ResultDelivery', () => {
     await Promise.resolve()
     expect(settled).toBe(true)
     expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: false })
+  })
+
+  it('passes the run\'s pending full probe to the insertion: an undecided probe waits for it', async () => {
+    const fixture = createDeliveryFixture()
+    const full = deferred<ProbeResult | null>()
+    const fullProbe: ProbeResult = { ...EDITABLE, hwnd: '0x2', decisive: false }
+
+    const pending = fixture.delivery.deliver(
+      makeResult(),
+      makeRun({ probeResult: { ...EDITABLE, decisive: false }, probeReady: full.promise }),
+      makeOptions(),
+    )
+    await flushUntil(() => fixture.pasteText.mock.calls.length > 0)
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+
+    full.resolve(fullProbe)
+    await pending
+
+    expect(fixture.pasteText).toHaveBeenCalledWith('hello', fullProbe, expect.anything())
+  })
+
+  it('pastes a decisive probe without waiting for the pending full probe', async () => {
+    const fixture = createDeliveryFixture()
+    const decisive: ProbeResult = { ...EDITABLE, decisive: true }
+
+    await fixture.delivery.deliver(
+      makeResult(),
+      makeRun({ probeResult: decisive, probeReady: new Promise<ProbeResult | null>(() => {}) }),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).toHaveBeenCalledWith('hello', decisive, expect.anything())
   })
 })

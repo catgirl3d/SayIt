@@ -26,9 +26,36 @@ export type InsertionOutcome =
   | { status: 'stale' }
 
 /**
+ * Picks the probe the insertion decides with; see insertFinalText for the order. `waitedForFullProbe`
+ * says that the full probe was awaited, and `probeWaitMs` how long that took: close to zero when
+ * the full capture had already landed.
+ */
+async function chooseInsertionProbe(
+  input: { probe: ProbeResult | null; probeReady?: Promise<ProbeResult | null> },
+  services: Pick<TextInsertionServices, 'paste'>,
+) {
+  if (input.probe?.decisive) {
+    return { probe: input.probe, usedCapturedProbe: true, waitedForFullProbe: false, probeWaitMs: 0 }
+  }
+  const waitStartedAt = Date.now()
+  const fullProbe = input.probeReady ? await input.probeReady : null
+  const probeWaitMs = Date.now() - waitStartedAt
+  const waitedForFullProbe = input.probeReady !== undefined
+  const captured = fullProbe ?? input.probe
+  if (captured) return { probe: captured, usedCapturedProbe: true, waitedForFullProbe, probeWaitMs }
+  return { probe: await services.paste.getProbeResult(), usedCapturedProbe: false, waitedForFullProbe, probeWaitMs }
+}
+
+/**
  * Inserts the final text into the window that was focused when the recording started: decides
  * whether that target is editable, then pastes through the native side. Shows no card and
  * settles no run; the caller acts on the outcome.
+ *
+ * The probe is chosen in this order. A decisive probe, one that Win32 data alone settled, is used
+ * at once: UI Automation could not change its verdict. Otherwise the paste waits for the full
+ * probe of the recording start, which may still be in flight when the target application is
+ * busy, and uses it unless that capture failed. Last, the probe captured at the start is used if
+ * there is one, else the target is probed now.
  */
 export async function insertFinalText(
   input: {
@@ -37,6 +64,9 @@ export async function insertFinalText(
     /** The probe snapshot that came with this final. Never read the live one: the next recording
      *  may already have replaced it. Null makes the insertion probe the target now. */
     probe: ProbeResult | null
+    /** Resolves with the full probe of the recording start, or null when that capture failed; it
+     *  never rejects. Absent means that no full probe is pending. */
+    probeReady?: Promise<ProbeResult | null>
     /** When the final arrived, for the timing logs. */
     receivedAt: number
   },
@@ -45,7 +75,7 @@ export async function insertFinalText(
 ): Promise<InsertionOutcome> {
   const { runId, text, receivedAt } = input
   const insertionStartedAt = Date.now()
-  const probe = input.probe ?? await services.paste.getProbeResult()
+  const { probe, usedCapturedProbe, waitedForFullProbe, probeWaitMs } = await chooseInsertionProbe(input, services)
   if (!ports.isRunCurrent(runId)) return { status: 'stale' }
 
   const probeAgeMs = typeof probe.completedAt === 'number' ? Date.now() - probe.completedAt : undefined
@@ -67,7 +97,9 @@ export async function insertFinalText(
     isCurrentAppProcess: probe.isCurrentAppProcess,
     windowClass: probe.windowClass,
     focusClass: probe.focusClass,
-    usedCapturedProbe: input.probe !== null,
+    usedCapturedProbe,
+    waitedForFullProbe,
+    probeWaitMs,
     probeAgeMs,
     probeDurationMs,
     finalToDecisionMs: insertionStartedAt - receivedAt,

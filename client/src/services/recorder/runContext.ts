@@ -16,14 +16,28 @@ export interface RunContext {
    *  final has not, and onDone finishes that run silently. */
   completion: RunCompletion
   asrWarning: AsrWarningCode | null
-  /** Audio callbacks are ignored until provider.start succeeds. */
+  /** provider.start succeeded: captured audio is sent live instead of being held for start. */
   acceptingAudio: boolean
+  /** This run's final capture is open; audio callbacks are recorded while provider.start pends. */
+  captureReady: boolean
+  /**
+   * PTT was released before provider.start. The value is the performance.now() moment of the
+   * release; 0 means the release was latched before listening started, so no hold time is known.
+   * Later audio is dropped and the run stops after provider.start.
+   */
+  earlyReleaseAtPerf: number | null
   appContext: ActiveAppContext | null
   promptResolution: PromptResolution | null
-  /** Probe result captured at startRecording time (before audio capture begins).
+  /** Insertion probe captured at the recording start, while the microphone opens.
    *  The insertion uses it to paste into the window that was focused when the user
-   *  started speaking, not whatever happens to be focused later. */
+   *  started speaking, not whatever happens to be focused later. It is the full probe once that
+   *  capture lands. Before that it is the window probe if Win32 data alone settled its verdict
+   *  (`decisive`), and otherwise null: an undecided window probe is not acted on. */
   probeResult: ProbeResult | null
+  /** Resolves with the full probe of the recording start, or null when that capture failed. The
+   *  full capture waits on UI Automation, so it may land long after provider.start and even
+   *  after the recording ends; an undecided insertion waits for it here. Never rejects. */
+  probeReady: Promise<ProbeResult | null>
   startPerf: number
 }
 
@@ -41,6 +55,8 @@ export interface RunSnapshot {
   appContext: ActiveAppContext | null
   audioChunks: ArrayBuffer[]
   probeResult: ProbeResult | null
+  /** The run's own `probeReady`: it keeps resolving for this run after a new one has started. */
+  probeReady: Promise<ProbeResult | null>
 }
 
 export function createRunContext(mode: WorkMode | null = null): RunContext {
@@ -51,9 +67,13 @@ export function createRunContext(mode: WorkMode | null = null): RunContext {
     completion: 'open',
     asrWarning: null,
     acceptingAudio: false,
+    captureReady: false,
+    earlyReleaseAtPerf: null,
     appContext: null,
     promptResolution: null,
     probeResult: null,
+    // No full capture is pending until the recording start requests one.
+    probeReady: Promise.resolve(null),
     startPerf: 0,
   }
 }

@@ -221,25 +221,33 @@ fn is_likely_editable(ctx: &context::AppContext) -> bool {
     is_likely_editable_pub(ctx)
 }
 
-pub fn is_likely_editable_pub(ctx: &context::AppContext) -> bool {
+/// The editability verdict that Win32 data alone settles, in the order the full heuristic applies
+/// it, or `None` when only UI Automation or the process-name fallback can decide.
+///
+/// UI Automation fields never change a decisive verdict: the explorer desktop is rejected, a
+/// caret means editable and the native edit classes mean editable, all before
+/// `is_likely_editable_pub` reads any UIA field. A caller that has only the Win32 part of a
+/// capture can therefore trust a `Some` verdict.
+pub fn win32_editable_verdict(ctx: &context::AppContext) -> Option<bool> {
     let fc = ctx.focus_class.to_lowercase();
     let wc = ctx.window_class.to_lowercase();
     let proc = ctx.process_name.to_lowercase();
 
-    // Windows 桌面也属于 explorer.exe，但 Progman / WorkerW 下的图标列表不是文本
-    // 输入目标。必须在 caret/进程兜底之前明确拒绝，否则 SendInput 只会报告“按键已
-    // 入队”，前端会误以为粘贴成功而不展示兜底卡片。
+    // The Windows desktop also belongs to explorer.exe, but the icon list under Progman /
+    // WorkerW is not a text input target. It must be rejected explicitly before the caret and
+    // process-name fallbacks: otherwise SendInput would only report that the keys were queued,
+    // and the frontend would wrongly treat the paste as done and never show the fallback card.
     let explorer_desktop_classes = ["progman", "workerw", "shelldll_defview", "syslistview32"];
     if proc.contains("explorer")
         && explorer_desktop_classes
             .iter()
             .any(|class_name| fc == *class_name || wc == *class_name)
     {
-        return false;
+        return Some(false);
     }
 
     if ctx.has_caret {
-        return true;
+        return Some(true);
     }
 
     // Native Win32 editable controls — always considered editable
@@ -255,9 +263,21 @@ pub fn is_likely_editable_pub(ctx: &context::AppContext) -> bool {
     ];
     for cls in &native_editable_classes {
         if fc.contains(cls) || wc.contains(cls) {
-            return true;
+            return Some(true);
         }
     }
+
+    None
+}
+
+pub fn is_likely_editable_pub(ctx: &context::AppContext) -> bool {
+    if let Some(verdict) = win32_editable_verdict(ctx) {
+        return verdict;
+    }
+
+    let fc = ctx.focus_class.to_lowercase();
+    let wc = ctx.window_class.to_lowercase();
+    let proc = ctx.process_name.to_lowercase();
 
     // UIA-based detection: if control_type is populated, use it as primary signal.
     // This works for both Chromium and native windows.
@@ -1060,7 +1080,7 @@ unsafe fn native_get_clipboard_text() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_likely_editable_pub;
+    use super::{is_likely_editable_pub, win32_editable_verdict};
     use crate::context::AppContext;
 
     #[test]
@@ -1096,5 +1116,125 @@ mod tests {
             ..Default::default()
         };
         assert!(!is_likely_editable_pub(&explorer_desktop));
+    }
+
+    fn context(
+        process: &str,
+        window_class: &str,
+        focus_class: &str,
+        has_caret: bool,
+    ) -> AppContext {
+        AppContext {
+            process_name: process.to_string(),
+            window_class: window_class.to_string(),
+            focus_class: focus_class.to_string(),
+            has_caret,
+            ..Default::default()
+        }
+    }
+
+    /// Targets whose verdict Win32 data alone settles, with the expected verdict, plus targets
+    /// it leaves to UI Automation or the process-name fallback (`None`).
+    fn win32_verdict_cases() -> Vec<(&'static str, AppContext, Option<bool>)> {
+        vec![
+            (
+                "explorer desktop by focus class",
+                context("explorer.exe", "", "Progman", false),
+                Some(false),
+            ),
+            (
+                "explorer desktop by window class",
+                context("explorer.exe", "WorkerW", "", false),
+                Some(false),
+            ),
+            (
+                "explorer desktop even with a caret",
+                context("explorer.exe", "WorkerW", "SysListView32", true),
+                Some(false),
+            ),
+            (
+                "caret",
+                context("chrome.exe", "Chrome_WidgetWin_1", "", true),
+                Some(true),
+            ),
+            (
+                "edit focus class",
+                context("app.exe", "", "Edit", false),
+                Some(true),
+            ),
+            (
+                "windows forms edit focus class",
+                context(
+                    "app.exe",
+                    "",
+                    "WindowsForms10.EDIT.app.0.1fa26fa_r9_ad1",
+                    false,
+                ),
+                Some(true),
+            ),
+            (
+                "rich edit focus class",
+                context("app.exe", "", "RICHEDIT50W", false),
+                Some(true),
+            ),
+            (
+                "chromium without a caret",
+                context("chrome.exe", "", "Chrome_WidgetWin_1", false),
+                None,
+            ),
+            (
+                "classless without a caret",
+                context("app.exe", "", "", false),
+                None,
+            ),
+        ]
+    }
+
+    #[test]
+    fn win32_editable_verdict_decides_from_win32_data_alone() {
+        for (name, ctx, expected) in win32_verdict_cases() {
+            assert_eq!(win32_editable_verdict(&ctx), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn uia_fields_cannot_override_a_decisive_win32_verdict() {
+        let uia_field_sets: [(&str, fn(&mut AppContext)); 4] = [
+            ("no uia fields", |_| {}),
+            ("an enabled writable edit", |ctx| {
+                ctx.control_type = "Edit".to_string();
+                ctx.is_enabled = true;
+                ctx.is_read_only = Some(false);
+            }),
+            ("an enabled read-only edit", |ctx| {
+                ctx.control_type = "Edit".to_string();
+                ctx.is_enabled = true;
+                ctx.is_read_only = Some(true);
+            }),
+            ("a button", |ctx| {
+                ctx.control_type = "Button".to_string();
+            }),
+        ];
+
+        let mut decisive_cases = 0;
+        for (name, ctx, expected) in win32_verdict_cases() {
+            let Some(verdict) = expected else { continue };
+            decisive_cases += 1;
+            for (uia_name, apply) in uia_field_sets {
+                let mut with_uia = ctx.clone();
+                apply(&mut with_uia);
+                assert_eq!(
+                    win32_editable_verdict(&with_uia),
+                    Some(verdict),
+                    "{name} with {uia_name}: the Win32 verdict must not read UIA fields"
+                );
+                assert_eq!(
+                    is_likely_editable_pub(&with_uia),
+                    verdict,
+                    "{name} with {uia_name}"
+                );
+            }
+        }
+        assert_eq!(decisive_cases, 7, "the table must keep its decisive cases");
     }
 }

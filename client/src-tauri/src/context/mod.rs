@@ -138,19 +138,6 @@ impl ContextDetector {
         }
     }
 
-    /// Capture the current foreground window context
-    pub fn capture(&self, reason: &str) -> AppContext {
-        capture_context_with_text(reason, false)
-    }
-
-    /// Capture the recording target, optionally including a bounded slice of editor text.
-    /// This separate entry point is intentional: editor text is read only when the caller asks
-    /// for it here, never by `capture` or `capture_context`, and never merely because the
-    /// feature exists.
-    pub fn capture_recording(&self, reason: &str, include_text_context: bool) -> AppContext {
-        capture_context_with_text(reason, include_text_context)
-    }
-
     /// Start the WinEvent hook that watches foreground window changes and, while the overlay is
     /// visible, re-raises it above the new foreground window. The hook does not capture or
     /// publish any application context.
@@ -239,8 +226,17 @@ pub fn capture_context(reason: &str) -> AppContext {
     capture_context_with_text(reason, false)
 }
 
+/// Captures what Win32 reports about the foreground window without any UI Automation call: the
+/// window handle, process and thread ids, title, class, process name and path, and the focus
+/// handle, focus class and caret from `GetGUIThreadInfo`.
+///
+/// This part never waits on the target application, so a busy or hung app cannot delay it.
+/// `GetWindowText` on another process's window reads the caption the system stores for it
+/// without sending `WM_GETTEXT`, and `GetClassName`, `GetGUIThreadInfo` and the process queries
+/// send no messages to the target. UI Automation is the part that waits on the target, and it
+/// stays in `capture_context_with_text`.
 #[cfg(windows)]
-fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
+pub(crate) fn capture_window_context(reason: &str) -> AppContext {
     let mut ctx = AppContext {
         reason: reason.to_string(),
         timestamp: chrono::Utc::now().timestamp_millis(),
@@ -250,10 +246,6 @@ fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppCon
     unsafe {
         let foreground = GetForegroundWindow();
         if foreground.0 == std::ptr::null_mut() {
-            if include_text_context {
-                ctx.text_context_diag =
-                    Some(text_diag("no_foreground", None, std::time::Instant::now()));
-            }
             return ctx;
         }
         ctx.hwnd = format!("{}", foreground.0 as isize);
@@ -283,10 +275,27 @@ fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppCon
                 ctx.has_caret = (rc.right - rc.left) > 0 || (rc.bottom - rc.top) > 0;
             }
         }
+    }
+    ctx
+}
 
-        // UI Automation: get focused element's ControlType, ValuePattern, etc.
-        // This is critical for Chromium-class windows where GetGUIThreadInfo
-        // doesn't report caret/focus reliably.
+/// Capture the foreground window context. Editor text is read only when the caller asks for it;
+/// ordinary foreground tracking and diagnostics always pass `false`.
+#[cfg(windows)]
+pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
+    let mut ctx = capture_window_context(reason);
+    if ctx.hwnd.is_empty() {
+        if include_text_context {
+            ctx.text_context_diag =
+                Some(text_diag("no_foreground", None, std::time::Instant::now()));
+        }
+        return ctx;
+    }
+
+    // UI Automation: get focused element's ControlType, ValuePattern, etc.
+    // This is critical for Chromium-class windows where GetGUIThreadInfo
+    // doesn't report caret/focus reliably.
+    unsafe {
         populate_uia_fields(&mut ctx, include_text_context);
     }
     ctx
@@ -340,7 +349,11 @@ unsafe fn populate_uia_fields(ctx: &mut AppContext, include_text_context: bool) 
         UIA_IsTextPattern2AvailablePropertyId, UIA_IsTextPatternAvailablePropertyId,
         UIA_IsValuePatternAvailablePropertyId, UIA_ValueIsReadOnlyPropertyId,
     };
-    // CoInitialize for this thread (may already be initialized — that's ok)
+    // CoInitialize for this thread (may already be initialized — that's ok).
+    // This runs on Tauri's reused blocking-pool threads. The pairing below stays safe there:
+    // only an init that succeeded is balanced, while RPC_E_CHANGED_MODE means another owner
+    // already left the thread in the MTA, which UI Automation supports, and nothing is
+    // uninitialized.
     let co_init_result = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let need_co_uninit = co_init_result.is_ok();
 
@@ -815,11 +828,21 @@ fn uia_control_type_name(id: i32) -> String {
 
 #[cfg(not(windows))]
 pub fn capture_context(reason: &str) -> AppContext {
+    capture_context_with_text(reason, false)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_window_context(reason: &str) -> AppContext {
     AppContext {
         reason: reason.to_string(),
         timestamp: chrono::Utc::now().timestamp_millis(),
         ..Default::default()
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_context_with_text(reason: &str, _include_text_context: bool) -> AppContext {
+    capture_window_context(reason)
 }
 
 #[cfg(not(windows))]

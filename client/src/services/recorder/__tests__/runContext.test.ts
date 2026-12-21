@@ -9,15 +9,22 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   completion: 'open',
   asrWarning: null,
   acceptingAudio: false,
+  captureReady: false,
+  earlyReleaseAtPerf: null,
   appContext: null,
   promptResolution: null,
   probeResult: null,
+  probeReady: expect.any(Promise),
   startPerf: 0,
 }
 
 describe('createRunContext', () => {
   it('starts every per-run field at its idle default', () => {
     expect(createRunContext()).toStrictEqual(DEFAULT_RUN_CONTEXT)
+  })
+
+  it('starts with no full probe pending: probeReady resolves null', async () => {
+    await expect(createRunContext().probeReady).resolves.toBeNull()
   })
 
   it('records the provider mode for a new run', () => {

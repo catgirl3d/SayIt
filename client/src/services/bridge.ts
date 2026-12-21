@@ -138,12 +138,28 @@ export function getProbeResult() {
   return invoke<Record<string, unknown>>('get_probe_result')
 }
 
-/** 一次原生捕获同时返回录音目标上下文与插字探测结果。 */
+/** One native capture of the recording target: its app context and the insertion probe. */
+export interface RecordingCapture {
+  appContext: Record<string, unknown>
+  probe: Record<string, unknown>
+}
+
+/**
+ * The full capture of the recording target, including UI Automation. It waits on the target
+ * application, so recording start awaits it only when it needs the UI Automation fields.
+ */
 export function getRecordingContext(includeTextContext = false) {
-  return invoke<{
-    appContext: Record<string, unknown>
-    probe: Record<string, unknown>
-  }>('get_recording_context', { includeTextContext })
+  return invoke<RecordingCapture>('get_recording_context', { includeTextContext })
+}
+
+/**
+ * The window part of the recording target capture: process, title, class and caret from Win32
+ * alone, without UI Automation, so it answers at once even when the target application is busy.
+ * Its probe carries `decisive`; when that is false, `editable` may come from the process-name
+ * fallback only and must not be acted on.
+ */
+export function getRecordingWindow() {
+  return invoke<RecordingCapture>('get_recording_window')
 }
 
 export function getActiveAppContext() {
