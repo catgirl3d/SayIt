@@ -16,7 +16,9 @@ use tokio::sync::{oneshot, watch};
 /// "prompt" state and newer WebView2 builds hide device names and deviceIds from
 /// enumerateDevices. Microphone access is granted by the PermissionRequested handler in
 /// main.rs instead (an explicit Allow becomes a persistent grant and restores device
-/// enumeration).
+/// enumeration). That handler is answered on the main thread, so once the main page has
+/// loaded, webview_permission.rs also writes the grant into the WebView2 profile and removes
+/// the handler when the write succeeds; the handler stays as the fallback otherwise.
 pub const DEFAULT_WEBVIEW2_BROWSER_ARGS: &str = "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
 
 /// Exact browser arguments set by every fork release before v0.4.0 (v0.1.8 through v0.3.1).
