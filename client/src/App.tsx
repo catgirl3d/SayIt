@@ -6,6 +6,7 @@ import TitleBar from './components/TitleBar'
 import WelcomeGuide from './components/WelcomeGuide'
 import WorkModeMigrationDialog from './components/WorkModeMigrationDialog'
 import Home from './pages/Home'
+import AskAi from './pages/AskAi'
 import FileTranscription from './pages/FileTranscription'
 import SystemAudio from './pages/SystemAudio'
 import History from './pages/History'
@@ -135,6 +136,7 @@ export default function App({ runtimeConfigReady, needsWorkModeChoice }: AppProp
           <div key={location.pathname} data-direction={pageDirection} className="page-enter">
             <Routes>
               <Route path="/" element={<Home />} />
+              <Route path="/ask-ai" element={<AskAi />} />
               <Route path="/files" element={<FileTranscription />} />
               <Route path="/system-audio" element={<SystemAudio />} />
               <Route path="/history" element={<History />} />

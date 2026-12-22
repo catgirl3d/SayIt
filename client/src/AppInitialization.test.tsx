@@ -32,6 +32,7 @@ vi.mock('./components/Sidebar', () => ({ default: () => null, SIDEBAR_ROUTE_ORDE
 vi.mock('./components/TitleBar', () => ({ default: () => null }))
 vi.mock('./components/WelcomeGuide', () => ({ default: () => null }))
 vi.mock('./pages/Home', () => ({ default: () => null }))
+vi.mock('./pages/AskAi', () => ({ default: () => null }))
 vi.mock('./pages/FileTranscription', () => ({ default: () => null }))
 vi.mock('./pages/SystemAudio', () => ({ default: () => null }))
 vi.mock('./pages/History', () => ({ default: () => null }))

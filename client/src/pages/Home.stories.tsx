@@ -10,6 +10,7 @@ import {
   setRuntimeServerAiSource,
 } from '@/services/transcription/serverAiSource'
 import { getAiEnabled, setAiEnabled } from '@/stores/aiEnabled'
+import { displayShortcut } from '@/lib/shortcutKeys'
 import type { UsageSummary } from '@/types/usage'
 import Home from './Home'
 
@@ -85,6 +86,28 @@ export const WithUsage: Story = {
         dismissedNoticeIds: [],
       },
     },
+  },
+}
+
+export const AskShortcutSet: Story = {
+  parameters: {
+    tauri: {
+      commands: {
+        usage_summary: () => usageSummary,
+      },
+      settings: {
+        shortcutHandsFree: 'AltRight',
+        shortcutPTT: 'ControlRight',
+        shortcutAsk: 'CommandOrControl+Alt+K',
+        dismissedNoticeIds: [],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const keyLabel = displayShortcut('CommandOrControl+Alt+K').join(' + ')
+    await expect(await canvas.findByText(keyLabel)).toBeVisible()
+    await expect(canvas.queryByRole('link', { name: t('home.askEnable') })).toBeNull()
   },
 }
 

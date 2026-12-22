@@ -265,6 +265,7 @@ export function ComboShortcutInput({
   description,
   comboOnly = false,
   allowMouseShortcut = false,
+  emptyLabel,
   validate,
 }: {
   value: string
@@ -275,6 +276,8 @@ export function ComboShortcutInput({
   comboOnly?: boolean
   /** 组合键为主的设置也可额外允许鼠标侧键/中键（AI 整理开关）。 */
   allowMouseShortcut?: boolean
+  /** Call-to-action shown in the primary style while the value is empty and the input is not recording. */
+  emptyLabel?: string
   validate?: ShortcutValidate
 }) {
   const [recording, setRecording] = useState(false)
@@ -393,11 +396,12 @@ export function ComboShortcutInput({
     }
   }, [recording, handleKeyDown, handleKeyUp, comboOnly, allowMouseShortcut, cancelRecording, onChange, validate, showConflict])
 
-  // 显示：单键用 getSingleKeyDisplay，组合键用 displayAccelerator
+  const callToAction = !value && !recording ? emptyLabel : undefined
+  // Display: single keys use getSingleKeyDisplay, combinations use displayAccelerator.
   const isSingleKey = resolveSingleKeyShortcut(tempValue || value) !== undefined
   const displayValue = tempValue || value || ''
   const keys = !displayValue
-    ? [t('shortcut.notSet')]
+    ? [callToAction || t('shortcut.notSet')]
     : isSingleKey
       ? [getSingleKeyDisplay(displayValue)]
       : displayAccelerator(displayValue)
@@ -419,7 +423,9 @@ export function ComboShortcutInput({
             }}
             className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-md border px-2 py-1.5 text-sm transition-colors ${recording
               ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
-              : 'border-input bg-muted hover:bg-accent'
+              : callToAction
+                ? 'border-primary bg-primary text-primary-foreground hover:bg-primary/90'
+                : 'border-input bg-muted hover:bg-accent'
               }`}
           >
             {recording && !tempValue ? (
@@ -428,13 +434,13 @@ export function ComboShortcutInput({
               keys.map((key, index) => (
                 <span key={index}>
                   {index > 0 && <span className="mx-0.5 text-muted-foreground">+</span>}
-                  <span className={!displayValue ? 'text-muted-foreground' : undefined}>{key}</span>
+                  <span className={!displayValue && !callToAction ? 'text-muted-foreground' : undefined}>{key}</span>
                 </span>
               ))
             )}
           </button>
 
-          {!recording && (
+          {!recording && !callToAction && (
             <button
               onClick={() => onChange('')}
               className="rounded p-1 hover:bg-accent"

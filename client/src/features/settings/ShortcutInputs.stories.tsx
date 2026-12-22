@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
+import { t } from '@/i18n'
 import { ComboShortcutInput, PTTShortcutInput } from './ShortcutInputs'
 
 const meta = {
@@ -50,4 +52,16 @@ export const Unset: Story = {
 export const MiddleMouseShortcut: Story = {
   args: baseArgs,
   render: () => <Inputs ptt="MButton" combo="Alt+Shift+M" />,
+}
+
+export const UnsetWithCallToAction: Story = {
+  args: {
+    ...baseArgs,
+    emptyLabel: 'Set shortcut',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('button', { name: 'Set shortcut' })).toBeVisible()
+    await expect(canvas.queryByRole('button', { name: t('shortcutInput.clear') })).toBeNull()
+  },
 }
