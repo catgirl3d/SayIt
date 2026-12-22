@@ -3864,7 +3864,7 @@ describe('start handshake', () => {
 
     expect(harness.stopCapture).toHaveBeenCalledTimes(1)
     expect(harness.runtimeEvents.mock.calls.filter(([, , message]) => (
-      message === 'PTT released before the recording started; stopping after start'
+      message === 'Key released before the recording started; stopping after start'
     ))).toHaveLength(1)
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(stop).not.toHaveBeenCalled()
@@ -3888,7 +3888,7 @@ describe('start handshake', () => {
     await flushMicrotasks()
 
     expect(harness.runtimeEvents.mock.calls.some(([, , message]) => (
-      message === 'PTT released before the recording started; stopping after start'
+      message === 'Key released before the recording started; stopping after start'
     ))).toBe(false)
     expect(recorder.getState()).toBe('idle')
     expect(testSeam(recorder).startRecordingLock).toBe(false)

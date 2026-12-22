@@ -17,7 +17,8 @@ const PTT_LABELS: Record<PTTEventKind, string> = {
   down: 'DOWN',
   up: 'UP',
   hands_free: 'HANDS-FREE',
-  ask: 'ASK AI',
+  ask_down: 'ASK AI DOWN',
+  ask_up: 'ASK AI UP',
 }
 
 export const USEFUL_LOG_TYPES = new Set(['start', 'ready', 'stop', 'asr', 'final', 'error', 'done'])
@@ -106,8 +107,8 @@ export function buildPTTHoldPairs(eventsAsc: PTTTimelineEvent[]): PTTHoldPair[] 
 }
 
 export function getPTTBadgeTone(kind: PTTEventKind) {
-  if (kind === 'down') return 'border-emerald-200 bg-emerald-50 text-emerald-700'
-  if (kind === 'up') return 'border-sky-200 bg-sky-50 text-sky-700'
+  if (kind === 'down' || kind === 'ask_down') return 'border-emerald-200 bg-emerald-50 text-emerald-700'
+  if (kind === 'up' || kind === 'ask_up') return 'border-sky-200 bg-sky-50 text-sky-700'
   return 'border-amber-200 bg-amber-50 text-amber-700'
 }
 

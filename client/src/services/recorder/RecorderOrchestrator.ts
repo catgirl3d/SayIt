@@ -130,7 +130,7 @@ export class RecorderOrchestrator {
   private readonly preStartAudio = new PreStartAudioBuffer()
   /** The capture opening of the start in flight; shared by every pre-start cleanup path. */
   private startSession: StartCaptureSession | null = null
-  /** Guards against re-entrant startRecording calls during async setup and latches an early PTT release. */
+  /** Guards against re-entrant startRecording calls during async setup and latches an early key release. */
   private readonly startHandshake = new StartHandshake()
   private readonly processingTimeout = new ProcessingTimeout({
     isRunCurrent: (runId) => this.isRunCurrent(runId),
@@ -459,7 +459,7 @@ export class RecorderOrchestrator {
       handsFreeMode: this.hotkeys.handsFree,
     })
     this.processingTimeout.clearTimer()
-    this.hotkeys.endHandsFree()
+    this.hotkeys.endMode()
     this.overlayService.stopListeningTicker()
     this.overlayService.resetWarnings()
     this.overlayService.resetStreamingText()
@@ -1218,7 +1218,7 @@ export class RecorderOrchestrator {
       // The ready tone has already been triggered; mute system output a little later so the
       // tone itself is not muted.
       if (this.settings.current.muteSystemAudio) this.outputMute.schedule()
-      this.hotkeys.armHandsFreeLimit()
+      this.hotkeys.armLimit()
 
       // A release latched before listening started: no more audio belongs to this run, and the
       // stop follows provider.start below. No hold time is known, so the stop passes 0.
@@ -1226,7 +1226,7 @@ export class RecorderOrchestrator {
       if (stopRequestedDuringStart) {
         this.run.earlyReleaseAtPerf = 0
         this.overlayService.stopListeningTicker()
-        addRuntimeEvent('info', 'recorder', 'PTT released before the recording started; stopping after start')
+        addRuntimeEvent('info', 'recorder', 'Key released before the recording started; stopping after start')
       }
 
       const prepared = await contextSetup
@@ -1284,8 +1284,8 @@ export class RecorderOrchestrator {
       this.preStartAudio.flush((buffer) => provider.sendAudio(buffer))
       addRuntimeEvent('info', 'recorder', 'Start sent; audio capture beginning')
 
-      // Check if PTT up arrived before provider.start: while it waited for the microphone, the
-      // connection or the start context.
+      // Check if the key release arrived before provider.start: while it waited for the
+      // microphone, the connection or the start context.
       if (this.run.earlyReleaseAtPerf !== null) {
         await this.stopRecording()
         return
@@ -1495,7 +1495,7 @@ export class RecorderOrchestrator {
     if (!this.run.acceptingAudio) {
       if (this.run.earlyReleaseAtPerf === null) this.run.earlyReleaseAtPerf = performance.now()
       this.overlayService.stopListeningTicker()
-      addRuntimeEvent('info', 'recorder', 'PTT released before the recording started; stopping after start')
+      addRuntimeEvent('info', 'recorder', 'Key released before the recording started; stopping after start')
       return
     }
 

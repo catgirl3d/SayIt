@@ -547,8 +547,15 @@ export function onToggleHandsFree(cb: (data?: unknown) => void) {
   }
 }
 
-export function onToggleAsk(cb: (data?: unknown) => void) {
-  const unlisten = listen<unknown>('toggle-ask', (event) => cb(event.payload))
+export function onAskDown(cb: (data?: unknown) => void) {
+  const unlisten = listen<unknown>('ask-down', (event) => cb(event.payload))
+  return () => {
+    unlisten.then((fn) => fn())
+  }
+}
+
+export function onAskUp(cb: (data?: unknown) => void) {
+  const unlisten = listen<unknown>('ask-up', (event) => cb(event.payload))
   return () => {
     unlisten.then((fn) => fn())
   }

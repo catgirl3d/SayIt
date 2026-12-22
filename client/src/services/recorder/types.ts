@@ -123,7 +123,7 @@ export interface StartTrigger {
  * recognition.
  *
  * ⚠️ Must match HARD_RELEASE_AFTER_SECS in `keyboard/mod.rs` on the Rust side: the watchdog there
- * releases a held push-to-talk key, and dictationHotkeys.ts stops a hands-free recording.
+ * releases a held push-to-talk key, and dictationHotkeys.ts stops a hands-free or Ask AI recording.
  */
 export const MAX_RECORDING_SEC = 300
 

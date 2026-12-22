@@ -46,14 +46,15 @@ describe('parsePTTEvent', () => {
     { kind: 'down', label: 'DOWN' },
     { kind: 'up', label: 'UP' },
     { kind: 'hands_free', label: 'HANDS-FREE' },
-    { kind: 'ask', label: 'ASK AI' },
+    { kind: 'ask_down', label: 'ASK AI DOWN' },
+    { kind: 'ask_up', label: 'ASK AI UP' },
   ] as const)('puts the $kind key event on the timeline as $label', ({ kind, label }) => {
     expect(parse(`event:${kind}`)?.kind).toBe(kind)
     expect(getPTTLabel(kind)).toBe(label)
   })
 
   it('leaves out the outcome of a key event and other messages', () => {
-    expect(parse('event:ask accepted')).toBeNull()
+    expect(parse('event:ask_down accepted')).toBeNull()
     expect(parse('toggle -> startRecording')).toBeNull()
   })
 })
