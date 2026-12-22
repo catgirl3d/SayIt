@@ -12,7 +12,7 @@ import {
 
 /** Text inserted sooner after the release of a modifier key could still be read as a shortcut. */
 const MODIFIER_RELEASE_GUARD_MS = 200
-/** Two toggle presses closer than this count as one. The hands-free and Ask AI keys share it. */
+/** Two hands-free presses closer than this count as one. */
 const TOGGLE_COOLDOWN_MS = 500
 /** Dictation keys stay ignored this long after a hands-free start. */
 const PAUSE_AFTER_HANDS_FREE_START_MS = 500
@@ -32,12 +32,18 @@ type HotkeyLog = (outcome: string, detail?: Record<string, unknown>) => void
 type ReceivedAt = Pick<StartTrigger, 'receivedAtPerf' | 'receivedAtMs'>
 
 /**
- * Turns the dictation keys into recorder commands. The hold key (PTT) records while it is held;
- * the hands-free and Ask AI keys start a recording and stop it with the next press.
+ * What a recording started by another key than PTT waits for: the next hands-free press, or the
+ * release of the Ask AI key. PTT events do nothing meanwhile.
+ */
+type KeyMode = 'hands_free' | 'ask'
+
+/**
+ * Turns the dictation keys into recorder commands. The hold key (PTT) and the Ask AI key record
+ * while they are held; the hands-free key starts a recording and stops it with the next press.
  */
 export class DictationHotkeys {
   private suppressed = false
-  private handsFreeActive = false
+  private mode: KeyMode | null = null
   private lastTogglePressAt = 0
   private lastReleaseAt = 0
   private lastReleaseUsedModifier = false
@@ -50,7 +56,7 @@ export class DictationHotkeys {
 
   /** The current recording was started hands-free, so releasing the hold key does not stop it. */
   get handsFree(): boolean {
-    return this.handsFreeActive
+    return this.mode === 'hands_free'
   }
 
   /** Ignores the dictation keys, e.g. while the welcome guide asks the user to try one. */
@@ -66,9 +72,10 @@ export class DictationHotkeys {
     bridge.onToggleHandsFree(this.keyListener('hands_free', (log, payload, receivedAt) => (
       this.handleTogglePress(log, this.startTrigger('hands_free', payload, receivedAt))
     )))
-    bridge.onToggleAsk(this.keyListener('ask', (log, payload, receivedAt) => (
-      this.handleTogglePress(log, this.startTrigger('ask', payload, receivedAt))
+    bridge.onAskDown(this.keyListener('ask_down', (log, payload, receivedAt) => (
+      this.handleAskDown(log, this.startTrigger('ask', payload, receivedAt))
     )))
+    bridge.onAskUp(this.keyListener('ask_up', (log) => this.handleAskUp(log)))
     // The Rust keyboard hook warns before it releases a key held up to the recording limit.
     bridge.onPTTTimeoutWarning(() => {
       if (this.ports.recorderState() !== 'recording') return
@@ -78,36 +85,34 @@ export class DictationHotkeys {
   }
 
   /**
-   * Hands-free runs have no held key, so this timer enforces MAX_RECORDING_SEC: warn
-   * RECORDING_COUNTDOWN_SEC before the limit, then stop. A held PTT key is released at the same
-   * limit by the Rust keyboard hook's hard_timeout_release.
+   * Enforces MAX_RECORDING_SEC for hands-free and Ask AI recordings: warn RECORDING_COUNTDOWN_SEC
+   * before the limit, then stop. It also ends an Ask AI recording whose key release never arrived.
+   * A held PTT key is released at the same limit by the Rust keyboard hook's hard_timeout_release.
    */
-  armHandsFreeLimit(): void {
-    if (!this.handsFreeActive) return
+  armLimit(): void {
+    if (!this.mode) return
     // Derived from the same constants as the limit, so changing the limit cannot leave the
     // reminder at the old time.
     this.limitTimer = setTimeout(() => {
       // The end of a canceled recording clears this timer only after the capture has stopped.
       if (this.ports.recorderState() !== 'recording') return
-      addRuntimeEvent('warn', 'recorder', 'Hands-free recording is approaching the five-minute limit')
+      addRuntimeEvent('warn', 'recorder', 'Recording is approaching the five-minute limit')
       this.ports.showTimeoutWarning()
       this.limitTimer = setTimeout(() => {
         if (this.ports.recorderState() !== 'recording') return
-        addRuntimeEvent(
-          'warn', 'recorder', 'Hands-free recording reached five minutes and stopped automatically',
-        )
+        addRuntimeEvent('warn', 'recorder', 'Recording reached five minutes and stopped automatically')
         this.ports.stopRecording()
       }, RECORDING_COUNTDOWN_SEC * 1000)
     }, (MAX_RECORDING_SEC - RECORDING_COUNTDOWN_SEC) * 1000)
   }
 
-  /** Turns the hands-free mode and its limit off, so the hold key works again. */
-  endHandsFree(): void {
+  /** Ends the hands-free or Ask AI mode and its limit, so the hold key works again. */
+  endMode(): void {
     if (this.limitTimer) {
       clearTimeout(this.limitTimer)
       this.limitTimer = null
     }
-    this.handsFreeActive = false
+    this.mode = null
   }
 
   /** Waits until the system has seen the release of a modifier used as the hold key. */
@@ -128,7 +133,7 @@ export class DictationHotkeys {
    * and its outcome.
    */
   private keyListener(
-    event: 'down' | 'up' | 'hands_free' | 'ask',
+    event: 'down' | 'up' | 'hands_free' | 'ask_down' | 'ask_up',
     handle: (log: HotkeyLog, payload: PTTEventPayload, receivedAt: ReceivedAt) => void,
   ): (data?: unknown) => void {
     return (data) => {
@@ -175,6 +180,32 @@ export class DictationHotkeys {
       payload.altKey || payload.ctrlKey || payload.shiftKey || isModifierPTTSetting(payload.pttSetting),
     )
     if (this.isHoldKeyIgnored(log)) return
+    this.stopHeldRecording(log)
+  }
+
+  private handleAskDown(log: HotkeyLog, trigger: StartTrigger): void {
+    if (this.isHoldKeyIgnored(log)) return
+    // A start in progress belongs to the PTT key, whose release must still stop it.
+    if (this.ports.recorderState() !== 'idle' || this.startHandshake.isStarting()) {
+      log('ignored', { ignoreReason: 'state_not_idle' })
+      return
+    }
+    log('accepted -> startRecording')
+    this.startInMode('ask', trigger)
+  }
+
+  private handleAskUp(log: HotkeyLog): void {
+    // The key no longer owns a recording: the start was ignored or refused, or the recording has
+    // ended or gone hands-free while the key was held.
+    if (this.mode !== 'ask') {
+      log('ignored', { ignoreReason: 'ask_key_not_held' })
+      return
+    }
+    this.endMode()
+    this.stopHeldRecording(log)
+  }
+
+  private stopHeldRecording(log: HotkeyLog): void {
     if (this.ports.recorderState() === 'recording') {
       log('accepted -> stopRecording')
       this.ports.stopRecording()
@@ -189,8 +220,9 @@ export class DictationHotkeys {
   }
 
   private isHoldKeyIgnored(log: HotkeyLog): boolean {
-    if (!this.suppressed && !this.handsFreeActive) return false
-    log('ignored', { ignoreReason: this.suppressed ? 'ptt_suppressed' : 'hands_free_mode' })
+    if (!this.suppressed && !this.mode) return false
+    const modeReason = this.mode === 'ask' ? 'ask_key_held' : 'hands_free_mode'
+    log('ignored', { ignoreReason: this.suppressed ? 'ptt_suppressed' : modeReason })
     return true
   }
 
@@ -211,27 +243,32 @@ export class DictationHotkeys {
     if (recorderState === 'idle') {
       this.startHandsFree(trigger)
     } else if (recorderState === 'recording') {
-      this.endHandsFree()
+      this.endMode()
       addRuntimeEvent('info', 'ptt', 'toggle -> stopRecording', { recorderState })
       this.ports.stopRecording()
     } else {
       addRuntimeEvent('info', 'ptt', 'Ignored toggle request', {
         ignoreReason: 'state_not_toggleable',
         recorderState,
-        handsFreeMode: this.handsFreeActive,
+        handsFreeMode: this.handsFree,
       })
     }
   }
 
   private startHandsFree(trigger: StartTrigger): void {
-    this.handsFreeActive = true
     this.suppressed = true
     setTimeout(() => { this.suppressed = false }, PAUSE_AFTER_HANDS_FREE_START_MS)
     addRuntimeEvent('info', 'ptt', 'toggle -> startRecording', { recorderState: 'idle' })
+    // A start already in progress continues hands-free.
+    this.startInMode('hands_free', trigger)
+  }
+
+  private startInMode(mode: KeyMode, trigger: StartTrigger): void {
+    this.mode = mode
     this.ports.startRecording(trigger)
     // A refused start leaves no run whose end would end the mode, and the hold key would stay
-    // ignored. A start already in progress continues hands-free.
-    if (!this.startHandshake.isStarting()) this.endHandsFree()
+    // ignored.
+    if (!this.startHandshake.isStarting()) this.endMode()
   }
 
   private eventContext(payload: PTTEventPayload) {
@@ -248,7 +285,7 @@ export class DictationHotkeys {
       pttSetting: payload.pttSetting,
       timestamp: payload.timestamp,
       recorderState: this.ports.recorderState(),
-      handsFreeMode: this.handsFreeActive,
+      handsFreeMode: this.handsFree,
       pttSuppressed: this.suppressed,
     }
   }

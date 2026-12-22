@@ -416,7 +416,7 @@
   "settings.shortcuts.conflictAiToggle": "That key already toggles AI processing. Pick another one.",
   "settings.shortcuts.conflictAsk": "That key already starts Ask AI. Pick another one.",
   "settings.shortcuts.askTitle": "Ask AI",
-  "settings.shortcuts.askDesc": "Press the shortcut, ask out loud, then press it again. The answer from your AI service appears in a card and nothing is typed. The model answers from its own knowledge and has no internet access.",
+  "settings.shortcuts.askDesc": "Hold the shortcut, ask out loud, then let go. The answer from your AI service appears in a card and nothing is typed. The model answers from its own knowledge and has no internet access.",
   "settings.shortcuts.askShortcutLabel": "Ask AI shortcut",
   "settings.shortcuts.askShortcutDesc": "Clear it to turn Ask AI off. If the combination includes a dictation shortcut, dictation starts instead. By default, those are the right Ctrl and right Alt, so press the left ones.",
   "settings.prefs.title": "Preferences",

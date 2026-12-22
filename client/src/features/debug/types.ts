@@ -35,7 +35,7 @@ export interface StartPayload {
   system_prompt?: string
 }
 
-export type PTTEventKind = 'down' | 'up' | 'hands_free' | 'ask'
+export type PTTEventKind = 'down' | 'up' | 'hands_free' | 'ask_down' | 'ask_up'
 
 export interface PTTTimelineEvent {
   time: number

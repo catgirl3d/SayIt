@@ -260,6 +260,61 @@ fn escape_action_mode_name(mode: u32) -> &'static str {
     }
 }
 
+// ── Held Ask AI key ──
+/// Virtual key of the Ask AI combination's main key while the user holds it; 0 when none is held.
+///
+/// Windows consumes the key as a hotkey only while the whole combination is down. If the user lets
+/// go of Ctrl before the letter, auto-repeat goes on as plain letters, and the app in front would
+/// type them, over the selected text if there is any. The keyboard hook drops those repeats.
+static ASK_HELD_VK: AtomicU32 = AtomicU32::new(0);
+
+/// Marks the main key of the pressed Ask AI combination as held. `code` is its
+/// KeyboardEvent.code name. The numpad and media keys have no entry in the table, so their repeats
+/// are not dropped.
+pub fn hold_ask_key(code: &str) {
+    ASK_HELD_VK.store(vk_for_ask_code(code).unwrap_or(0), Ordering::SeqCst);
+}
+
+/// Ends the hold when global_shortcut reports the release. The hook also ends it on key-up. Both are
+/// needed: a shortcut unregistered during the hold never reports its release, and the hook misses
+/// the key-up while SayIt's own window has focus.
+pub fn release_ask_key() {
+    ASK_HELD_VK.store(0, Ordering::SeqCst);
+}
+
+/// The PTT keys plus the punctuation keys, which an accelerator accepts and PTT does not.
+fn vk_for_ask_code(code: &str) -> Option<u32> {
+    vk_for_ptt_code(code).or(match code {
+        "Semicolon" => Some(0xBA),
+        "Equal" => Some(0xBB),
+        "Comma" => Some(0xBC),
+        "Minus" => Some(0xBD),
+        "Period" => Some(0xBE),
+        "Slash" => Some(0xBF),
+        "Backquote" => Some(0xC0),
+        "BracketLeft" => Some(0xDB),
+        "Backslash" => Some(0xDC),
+        "BracketRight" => Some(0xDD),
+        "Quote" => Some(0xDE),
+        _ => None,
+    })
+}
+
+/// Whether the hook must drop this key event as an auto-repeat of the held Ask AI key. The key-up
+/// ends the hold and passes through: Windows saw the first press, and global_shortcut reads the key
+/// state to report the release.
+fn is_ask_key_repeat(held_vk: &AtomicU32, vk: u32, is_up: bool) -> bool {
+    let held = held_vk.load(Ordering::SeqCst);
+    if held == 0 || held != vk {
+        return false;
+    }
+    if is_up {
+        held_vk.store(0, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
 // ── 看门狗写日志的节流状态 ──
 // 每 60s 采样一次是廉价的，但没必要每次都写日志：正常时全是同样的正常值，纯噪音。
 // 只在"状态翻转 / 失败计数增加 / 距上次写日志超过心跳间隔"时才落一行。
@@ -1975,6 +2030,12 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let is_kdown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_kup = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
+        // First, so that neither shortcut capture nor the synthetic filter below can hide the
+        // key-up that ends the hold.
+        if is_ask_key_repeat(&ASK_HELD_VK, vk, is_kup) {
+            return LRESULT(1);
+        }
+
         // ── 侧键录制捕获（键盘侧）：必须放在下面的“幻影过滤”之前，因为罗技等改键鼠标
         //    发出的浏览器后退/前进键通常带“注入”标志，会被幻影过滤器直接丢掉。 ──
         if SHORTCUT_CAPTURE.load(Ordering::SeqCst) {
@@ -2323,13 +2384,12 @@ mod tests {
     use super::{
         DEFAULT_PTT_SETTING, DEFAULT_PTT_VK, KeyboardHookManager, LLKHF_ALTDOWN, MODIFIER_VK_CODES,
         SINGLE_KEY_TABLE, VK_BROWSER_BACK, begin_hf_press, begin_ptt_press, claim_ptt_release,
-        complete_ptt_release, end_hf_press, is_injection_exempt_vk, is_mouse_button_setting,
-        is_mouse_vk, needs_mouse_hook, press_ptt_member, ptt_key_config, release_ptt_member,
-        should_consume_combo_main_down, single_key_blocked_by_modifiers,
+        complete_ptt_release, end_hf_press, is_ask_key_repeat, is_injection_exempt_vk,
+        is_mouse_button_setting, is_mouse_vk, needs_mouse_hook, press_ptt_member, ptt_key_config,
+        release_ptt_member, should_consume_combo_main_down, single_key_blocked_by_modifiers,
+        vk_for_ask_code,
     };
-    #[cfg(windows)]
-    use std::sync::atomic::AtomicU32;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     #[cfg(windows)]
     use std::time::Duration;
     #[cfg(windows)]
@@ -2361,6 +2421,55 @@ mod tests {
         assert!(end_hf_press(&key_down));
         assert!(!end_hf_press(&key_down), "orphan up is ignored");
         assert!(begin_hf_press(&key_down), "next physical press is re-armed");
+    }
+
+    #[test]
+    fn held_ask_key_drops_repeats_until_its_key_up() {
+        const Q: u32 = 0x51;
+        const W: u32 = 0x57;
+        let held = AtomicU32::new(Q);
+
+        assert!(is_ask_key_repeat(&held, Q, false));
+        assert!(!is_ask_key_repeat(&held, W, false), "other keys still type");
+        assert!(!is_ask_key_repeat(&held, W, true));
+        assert!(
+            is_ask_key_repeat(&held, Q, false),
+            "another key does not end the hold"
+        );
+        assert!(
+            !is_ask_key_repeat(&held, Q, true),
+            "Windows must see the key-up"
+        );
+        assert!(
+            !is_ask_key_repeat(&held, Q, false),
+            "the key types again after its release"
+        );
+        assert!(
+            !is_ask_key_repeat(&held, 0, false),
+            "no held key must not match an event without a virtual key"
+        );
+    }
+
+    #[test]
+    fn ask_codes_match_the_names_global_shortcut_reports() {
+        use tauri_plugin_global_shortcut::Shortcut;
+
+        for (accelerator, vk) in [
+            ("CommandOrControl+Q", 0x51),
+            ("CommandOrControl+Alt+1", 0x31),
+            ("Alt+Space", 0x20),
+            ("Alt+Up", 0x26),
+            ("CommandOrControl+F9", 0x78),
+            ("CommandOrControl+/", 0xBF),
+            ("CommandOrControl+`", 0xC0),
+        ] {
+            let shortcut: Shortcut = accelerator.parse().expect("the accelerator must parse");
+            assert_eq!(
+                vk_for_ask_code(&shortcut.key.to_string()),
+                Some(vk),
+                "{accelerator}"
+            );
+        }
     }
 
     #[test]

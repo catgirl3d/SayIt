@@ -2,6 +2,7 @@ use crate::keyboard::KeyboardHookManager;
 use crate::storage::Storage;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 #[tauri::command]
 pub fn set_escape_action_mode(mode: String, token: u64) -> Result<(), String> {
@@ -44,21 +45,23 @@ fn shortcut_setting(storage: &Storage, key: &str, default: &str) -> String {
         .to_string()
 }
 
-/// Registers a global key combination that emits `event` when it is pressed. An empty accelerator
-/// or one without `+` is skipped: single keys are handled by the low-level keyboard hook.
-fn register_combo(app: &AppHandle, accelerator: &str, event: &'static str, name: &str) {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-
+/// Registers a global key combination that calls `handler` when it is pressed and when its main key
+/// is released. An empty accelerator or one without `+` is skipped: single keys are handled by the
+/// low-level keyboard hook.
+fn register_combo(
+    app: &AppHandle,
+    accelerator: &str,
+    name: &str,
+    handler: impl Fn(&AppHandle, &Shortcut, ShortcutState) + Send + Sync + 'static,
+) {
     if accelerator.is_empty() || !accelerator.contains('+') {
         return;
     }
-    if let Err(e) =
-        app.global_shortcut()
-            .on_shortcut(accelerator, move |app, _shortcut, key_event| {
-                if key_event.state == ShortcutState::Pressed {
-                    let _ = app.emit(event, serde_json::json!({ "source": "globalShortcut" }));
-                }
-            })
+    if let Err(e) = app
+        .global_shortcut()
+        .on_shortcut(accelerator, move |app, shortcut, key_event| {
+            handler(app, shortcut, key_event.state)
+        })
     {
         log::warn!(
             "Failed to register {} shortcut '{}': {}",
@@ -71,6 +74,35 @@ fn register_combo(app: &AppHandle, accelerator: &str, event: &'static str, name:
     }
 }
 
+/// Handler for a combination that acts once per press.
+fn emit_on_press(
+    event: &'static str,
+) -> impl Fn(&AppHandle, &Shortcut, ShortcutState) + Send + Sync + 'static {
+    move |app, _shortcut, state| {
+        if state == ShortcutState::Pressed {
+            emit_global_shortcut(app, event);
+        }
+    }
+}
+
+/// Handler for the Ask AI combination, which records while its main key is held.
+fn emit_ask_hold(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
+    match state {
+        ShortcutState::Pressed => {
+            crate::keyboard::hold_ask_key(&shortcut.key.to_string());
+            emit_global_shortcut(app, "ask-down");
+        }
+        ShortcutState::Released => {
+            crate::keyboard::release_ask_key();
+            emit_global_shortcut(app, "ask-up");
+        }
+    }
+}
+
+fn emit_global_shortcut(app: &AppHandle, event: &str) {
+    let _ = app.emit(event, serde_json::json!({ "source": "globalShortcut" }));
+}
+
 /// Centrally registers every global shortcut: hands-free combos, the AI-cleanup toggle, Ask AI
 /// and prompt-preset switches.
 ///
@@ -79,8 +111,6 @@ fn register_combo(app: &AppHandle, accelerator: &str, event: &'static str, name:
 /// Single-key PTT and hands-free bindings do not pass through here; the low-level keyboard
 /// hook handles them.
 pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
@@ -90,7 +120,12 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
         "shortcutHandsFree",
         crate::defaults::SHORTCUT_HANDS_FREE,
     );
-    register_combo(app, &hf_key, "toggle-hands-free", "hands-free");
+    register_combo(
+        app,
+        &hf_key,
+        "hands-free",
+        emit_on_press("toggle-hands-free"),
+    );
 
     // The AI-cleanup toggle shortcut is registered only when it is non-empty. The empty default
     // means an upgrade never grabs a global combo the user already owns; see
@@ -100,12 +135,17 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
         "shortcutToggleAi",
         crate::defaults::SHORTCUT_TOGGLE_AI,
     );
-    register_combo(app, &ai_toggle_key, "toggle-ai-cleanup", "AI cleanup");
+    register_combo(
+        app,
+        &ai_toggle_key,
+        "AI cleanup",
+        emit_on_press("toggle-ai-cleanup"),
+    );
 
     // Ask AI shortcut: like the AI-cleanup toggle, it stays unregistered until the user sets a
     // non-empty key combination.
     let ask_key = shortcut_setting(storage, "shortcutAsk", crate::defaults::SHORTCUT_ASK);
-    register_combo(app, &ask_key, "toggle-ask", "Ask AI");
+    register_combo(app, &ask_key, "Ask AI", emit_ask_hold);
 
     // Prompt-preset switches: presetShortcuts = { presetId: accelerator }
     let preset_map = storage.get("presetShortcuts", None);
@@ -156,8 +196,6 @@ pub fn test_shortcut(
     storage: State<Storage>,
     accelerator: String,
 ) -> Result<bool, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
     if !accelerator.contains('+') {
         return Ok(true);
     }
@@ -197,7 +235,6 @@ pub fn test_shortcut(
 ///   webview，不注销的话按已绑定的组合键只会触发它自己，永远录不进新设置。
 #[tauri::command]
 pub fn begin_shortcut_capture(app: AppHandle) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     crate::keyboard::set_shortcut_capture(true);
     let _ = app.global_shortcut().unregister_all();
 }
