@@ -1617,6 +1617,7 @@ export class RecorderOrchestrator {
       appContext: appContext ? { ...appContext } : null,
       probeResult: probeResult ? { ...probeResult } : null,
       probeReady,
+      providerAiExpected: this.run.aiConfig?.providerAiExpected,
     }
   }
 

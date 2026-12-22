@@ -24,7 +24,7 @@
 // Model name and provider are always visible; custom hostname is shown only when non-default;
 // full URL is available in the edit modal. Latency is the primary benchmark metric and remains visible.
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { invoke } from '@tauri-apps/api/core'
 import { open as shellOpen } from '@tauri-apps/plugin-shell'
@@ -45,6 +45,10 @@ import {
   setRuntimeServerAiSource,
   type ServerAiSource,
 } from '@/services/transcription/serverAiSource'
+import {
+  getServerAiNoticeState,
+  subscribeServerAiNotice,
+} from '@/services/transcription/serverAiNotice'
 import { setEngineDraftDirty } from '@/stores/engineDraft'
 import { useAiEnabled, useAiEnabledReady } from '@/hooks/useAiEnabled'
 import { usePopover } from '@/hooks/usePopover'
@@ -411,18 +415,21 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
   const [isServerMode, setIsServerMode] = useState(false)
   const aiEnabled = useAiEnabled()
   const aiReady = useAiEnabledReady()
+  const serverAiNoticeState = useSyncExternalStore(subscribeServerAiNotice, getServerAiNoticeState)
+  const serverHasNoAi = serverAiNoticeState.serverLlm === false
   /**
    * Whether these services take part in automatic AI processing right now. The cards stay
    * editable and testable, so this is a status note, not a disabled state. The server-managed
-   * copy names the selected-text exception instead of guessing per card. Until the initial AI
-   * value is known, show nothing rather than claiming the toggle is off.
+   * copy names the Ask AI and selected-text exceptions instead of guessing per card; a server
+   * without AI processing gets its own honest line. Until the initial AI value is known, show
+   * nothing rather than claiming the toggle is off.
    */
-  const servicesInactiveReason: 'aiOff' | 'serverManaged' | null = !aiReady
+  const servicesInactiveReason: 'aiOff' | 'serverManaged' | 'serverNoAi' | null = !aiReady
     ? null
     : !aiEnabled
       ? 'aiOff'
       : serverAiSourceLoaded && isServerMode && serverAiSource === 'managed'
-        ? 'serverManaged'
+        ? serverHasNoAi ? 'serverNoAi' : 'serverManaged'
         : null
 
   /**
@@ -1061,7 +1068,11 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
                     </Tooltip>
                   </div>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    {t(serverAiSource === 'custom' ? 'ai.serverSource.descCustom' : 'ai.serverSource.descManaged')}
+                    {t(serverAiSource === 'custom'
+                      ? 'ai.serverSource.descCustom'
+                      : serverHasNoAi
+                        ? 'ai.serverSource.descManagedNoAi'
+                        : 'ai.serverSource.descManaged')}
                   </p>
                 </div>
                 <Switch
@@ -1085,7 +1096,11 @@ export default function AIProviderSection({ renderHeader = defaultHeader }: AIPr
             >
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
               <p className="min-w-0 flex-1 text-sm leading-relaxed text-foreground">
-                {t(servicesInactiveReason === 'aiOff' ? 'ai.inactiveAiOff' : 'ai.inactiveServerManaged')}
+                {t(servicesInactiveReason === 'aiOff'
+                  ? 'ai.inactiveAiOff'
+                  : servicesInactiveReason === 'serverNoAi'
+                    ? 'ai.inactiveServerNoAi'
+                    : 'ai.inactiveServerManaged')}
               </p>
             </div>
           )}

@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   supportsTextContext: vi.fn(() => false),
   polishWithClientAi: vi.fn(),
   addRuntimeEvent: vi.fn(),
+  noteServerLlm: vi.fn(),
 }))
 
 vi.mock('../../store', () => ({
@@ -40,6 +41,9 @@ vi.mock('../serverAiSource', () => ({
 }))
 vi.mock('../clientAiPolish', () => ({
   polishWithClientAi: (...args: unknown[]) => mocks.polishWithClientAi(...args),
+}))
+vi.mock('../serverAiNotice', () => ({
+  noteServerLlm: (...args: unknown[]) => mocks.noteServerLlm(...args),
 }))
 
 import { ServerProvider } from '../ServerProvider'
@@ -80,6 +84,7 @@ describe('ServerProvider AI route snapshots', () => {
     mocks.supportsTextContext.mockReset().mockReturnValue(false)
     mocks.polishWithClientAi.mockReset()
     mocks.addRuntimeEvent.mockReset()
+    mocks.noteServerLlm.mockReset()
     wireCallbacks = undefined
   })
 
@@ -161,6 +166,56 @@ describe('ServerProvider AI route snapshots', () => {
     wireCallbacks?.onReady?.({ connectionId: 'connection-1', asr: true, llm: serverLlm })
 
     expect(onReady).toHaveBeenCalledWith({ connectionId: 'connection-1', asr: true, llm: expectedLlm })
+  })
+
+  it('feeds null when a ready message omits the llm flag', async () => {
+    const provider = new ServerProvider()
+    await provider.connect({})
+    wireCallbacks?.onReady?.({ connectionId: 'connection-1', asr: true, llm: undefined } as unknown as {
+      connectionId: string
+      asr: boolean
+      llm: boolean
+    })
+
+    expect(mocks.noteServerLlm).toHaveBeenCalledWith(null)
+  })
+
+  it('feeds every ready message so a reconnect overwrites the notice state', async () => {
+    const provider = new ServerProvider()
+    await provider.connect({})
+    wireCallbacks?.onReady?.({ connectionId: 'connection-1', asr: true, llm: false })
+    wireCallbacks?.onReady?.({ connectionId: 'connection-2', asr: true, llm: true })
+
+    expect(mocks.noteServerLlm.mock.calls).toEqual([[false], [true]])
+  })
+
+  it.each([
+    { name: 'forgets the server AI flag on disconnect', method: 'disconnect' as const, calls: [[false], [null]] },
+    { name: 'keeps the server AI flag on cancel, which reconnects to the same server', method: 'cancel' as const, calls: [[false]] },
+  ])('$name', async ({ method, calls }) => {
+    const provider = new ServerProvider()
+    await provider.connect({})
+
+    wireCallbacks?.onReady?.({ connectionId: 'connection-1', asr: true, llm: false })
+    provider[method]()
+
+    expect(mocks.noteServerLlm.mock.calls).toEqual(calls)
+  })
+
+  it.each([false, true])('writes the ready llm=%s into the managed ai.outcome record', async (llm) => {
+    const onFinal = vi.fn()
+    const provider = new ServerProvider()
+    await provider.connect({ onFinal })
+    wireCallbacks?.onReady?.({ connectionId: 'connection-1', asr: true, llm })
+    expect(provider.start(startOptions)).toBe(true)
+    wireCallbacks?.onFinal?.(serverResult)
+
+    expect(mocks.addRuntimeEvent).toHaveBeenCalledWith(
+      'info',
+      'server',
+      'ai.outcome',
+      expect.objectContaining({ serverLlm: llm }),
+    )
   })
 
   it.each([

@@ -14,6 +14,11 @@ const harness = vi.hoisted(() => ({
   recordUsage: vi.fn(),
   getUserStats: vi.fn(),
   emit: vi.fn(),
+  noticeState: { serverLlm: null as boolean | null, dismissed: null as boolean | null },
+}))
+
+vi.mock('../../transcription/serverAiNotice', () => ({
+  getServerAiNoticeState: () => harness.noticeState,
 }))
 
 vi.mock('@/services/store', () => ({
@@ -110,6 +115,9 @@ function createDeliveryFixture() {
   const showNoSpeech = vi.spyOn(overlay, 'showNoSpeech').mockImplementation(() => {})
   const showAsrWarning = vi.spyOn(overlay, 'showAsrWarning').mockImplementation(() => {})
   const showAiCleanupFailed = vi.spyOn(overlay, 'showAiCleanupFailed').mockImplementation(() => {})
+  const showServerAiUnavailable = vi
+    .spyOn(overlay, 'showServerAiUnavailable')
+    .mockImplementation(() => {})
   vi.spyOn(overlay, 'updateFailureRecovery').mockImplementation(() => {})
   const disableEscapeAction = vi.spyOn(overlay, 'disableEscapeAction').mockResolvedValue(undefined)
 
@@ -147,6 +155,7 @@ function createDeliveryFixture() {
     askBegin,
     showAsrWarning,
     showAiCleanupFailed,
+    showServerAiUnavailable,
     disableEscapeAction,
     write,
     discard,
@@ -165,6 +174,7 @@ beforeEach(() => {
   harness.recordUsage.mockReset().mockResolvedValue(undefined)
   harness.getUserStats.mockReset().mockResolvedValue(PROFILE)
   harness.emit.mockReset().mockResolvedValue(undefined)
+  harness.noticeState = { serverLlm: null, dismissed: null }
 })
 
 describe('ResultDelivery', () => {
@@ -603,5 +613,155 @@ describe('ResultDelivery for Ask AI', () => {
     )
 
     expect(fixture.pasteText).toHaveBeenCalledWith('This is color', expect.anything(), expect.anything())
+  })
+})
+
+describe('ResultDelivery server AI unavailable toast', () => {
+  const unavailableResult = makeResult({ aiSource: 'server', aiStatus: 'unavailable' })
+  const affectedRun = (overrides: Partial<RunSnapshot> = {}) => makeRun({
+    providerAiExpected: false,
+    ...overrides,
+  })
+
+  beforeEach(() => {
+    harness.noticeState = { serverLlm: false, dismissed: false }
+  })
+
+  it('shows the toast after a successful insertion and keeps the overlay', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(unavailableResult, affectedRun(), makeOptions())
+
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith('raw_text')
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.showAiCleanupFailed).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('shows the toast for an inserted late final even if the live server now reports AI', async () => {
+    harness.noticeState = { serverLlm: true, dismissed: false }
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      unavailableResult,
+      affectedRun(),
+      makeOptions({ late: true, suppressInsertion: false }),
+    )
+
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not show the toast on a failed insertion and does not consume it', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      unavailableResult,
+      affectedRun({ probeResult: { ...EDITABLE, editable: false } }),
+      makeOptions(),
+    )
+
+    expect(fixture.showFallback).toHaveBeenCalledTimes(1)
+    expect(fixture.showServerAiUnavailable).not.toHaveBeenCalled()
+
+    await fixture.delivery.deliver(
+      unavailableResult,
+      affectedRun({ runId: 52 }),
+      makeOptions(),
+    )
+
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { name: 'custom AI', result: { aiSource: 'custom' as const, aiStatus: 'unavailable' as const } },
+    { name: 'no AI source', result: { aiSource: 'none' as const, aiStatus: 'skipped' as const } },
+    { name: 'applied server AI', result: { aiSource: 'server' as const, aiStatus: 'applied' as const } },
+  ])('does not show the toast for $name', async ({ result }) => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(makeResult(result), affectedRun(), makeOptions())
+
+    expect(fixture.showServerAiUnavailable).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'AI was expected', value: true },
+    { name: 'AI expectation is unknown', value: undefined },
+  ])('does not show the toast when $name', async ({ value }) => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      unavailableResult,
+      makeRun({ providerAiExpected: value }),
+      makeOptions(),
+    )
+
+    expect(fixture.showServerAiUnavailable).not.toHaveBeenCalled()
+  })
+
+  it('shows the toast only once per ResultDelivery instance', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(unavailableResult, affectedRun(), makeOptions())
+    await fixture.delivery.deliver(unavailableResult, affectedRun({ runId: 52 }), makeOptions())
+
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
+    expect(fixture.settleRun).toHaveBeenNthCalledWith(1, 51, { keepOverlay: true })
+    expect(fixture.settleRun).toHaveBeenNthCalledWith(2, 52, { keepOverlay: false })
+  })
+
+  it('does not show the toast when the banner was dismissed', async () => {
+    harness.noticeState = { serverLlm: false, dismissed: true }
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(unavailableResult, affectedRun(), makeOptions())
+
+    expect(fixture.showServerAiUnavailable).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: false })
+  })
+
+  it('leaves the once-per-launch allowance unused while dismissal is unknown', async () => {
+    harness.noticeState = { serverLlm: false, dismissed: null }
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(unavailableResult, affectedRun(), makeOptions())
+    expect(fixture.showServerAiUnavailable).not.toHaveBeenCalled()
+
+    harness.noticeState = { serverLlm: false, dismissed: false }
+    await fixture.delivery.deliver(unavailableResult, affectedRun({ runId: 52 }), makeOptions())
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    {
+      name: 'a selection the server did not edit',
+      selectedText: 'original selection',
+      pasted: 'original selection',
+      inserted: 'original_selection',
+    },
+    { name: 'caret-only context', selectedText: '', pasted: 'hello', inserted: 'raw_text' },
+  ])('words the toast as $inserted for $name', async ({ selectedText, pasted, inserted }) => {
+    const fixture = createDeliveryFixture()
+    const run = affectedRun({
+      appContext: {
+        textContext: {
+          source: 'uia',
+          textBefore: '',
+          selectedText,
+          textAfter: '',
+          selectionTruncated: false,
+        },
+      },
+    })
+
+    await fixture.delivery.deliver(
+      makeResult({ aiSource: 'server', aiStatus: 'unavailable', contextApplied: false }),
+      run,
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).toHaveBeenCalledWith(pasted, EDITABLE, expect.any(Boolean))
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith(inserted)
   })
 })

@@ -9,6 +9,7 @@ import * as ws from '../websocket'
 import { polishWithClientAi } from './clientAiPolish'
 import { resolveAiPolishRoute, type AiPolishRoute } from './aiPolicy'
 import { logAiOutcome, outcomeToResultFields, resolveAiOutcome, resolveServerModeAiProvider } from './aiOutcome'
+import { noteServerLlm } from './serverAiNotice'
 import {
   getRuntimeServerAiSource,
   loadServerAiSource,
@@ -77,6 +78,7 @@ export class ServerProvider implements TranscriptionProvider {
       },
       onReady: (data) => {
         this.serverLlmAvailable = data.llm
+        noteServerLlm(typeof data.llm === 'boolean' ? data.llm : null)
         callbacks.onReady?.({
           connectionId: data.connectionId,
           asr: data.asr,
@@ -121,7 +123,11 @@ export class ServerProvider implements TranscriptionProvider {
               ? { kind: 'skipped', cause: this.activeStartOpts?.disableAiCause ?? 'ai_disabled' }
               : { kind: 'server', llmMs: result.llmMs, llmDebug },
         )
-        logAiOutcome('server', outcome, this.activeStartOpts, { llmMs: result.llmMs, provider: llmDebug?.provider })
+        logAiOutcome('server', outcome, this.activeStartOpts, {
+          llmMs: result.llmMs,
+          provider: llmDebug?.provider,
+          serverLlm: this.serverLlmAvailable,
+        })
         callbacks.onFinal?.({
           asrText: result.asrText,
           llmText: result.llmText,
@@ -237,6 +243,8 @@ export class ServerProvider implements TranscriptionProvider {
 
   disconnect(): void {
     this.resetRun()
+    // The server's llm flag belongs to the connection being dropped; the next ready sets it again.
+    noteServerLlm(null)
     ws.disconnect()
   }
 

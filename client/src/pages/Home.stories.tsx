@@ -1,8 +1,15 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, within } from 'storybook/test'
+import { t } from '@/i18n'
 import type { RemoteNotice } from '@/services/notice'
 import { initRuntimeConfig } from '@/services/runtimeConfig'
 import { getWorkMode, switchProvider } from '@/services/transcription'
+import { noteServerLlm, resetServerAiNoticeState } from '@/services/transcription/serverAiNotice'
+import {
+  getRuntimeServerAiSource,
+  setRuntimeServerAiSource,
+} from '@/services/transcription/serverAiSource'
+import { getAiEnabled, setAiEnabled } from '@/stores/aiEnabled'
 import type { UsageSummary } from '@/types/usage'
 import Home from './Home'
 
@@ -83,6 +90,7 @@ export const WithUsage: Story = {
 
 export const ServerNotice: Story = {
   beforeEach: async () => {
+    resetServerAiNoticeState()
     const previousMode = getWorkMode()
     if (previousMode !== 'server') await switchProvider('server')
     localStorage.removeItem('__devNotice')
@@ -114,6 +122,45 @@ export const ServerNotice: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText(serverNotice.title, { exact: true })).toBeVisible()
+  },
+}
+
+export const ServerWithoutAi: Story = {
+  beforeEach: async () => {
+    const previousMode = getWorkMode()
+    const previousAiEnabled = getAiEnabled()
+    const previousSource = getRuntimeServerAiSource()
+    // Switch first: dropping a provider clears the server's llm flag.
+    if (previousMode !== 'server') await switchProvider('server')
+    resetServerAiNoticeState()
+    await setAiEnabled(true)
+    setRuntimeServerAiSource('managed')
+    noteServerLlm(false)
+    return async () => {
+      if (getWorkMode() !== previousMode) await switchProvider(previousMode)
+      setRuntimeServerAiSource(previousSource)
+      await setAiEnabled(previousAiEnabled)
+      resetServerAiNoticeState()
+    }
+  },
+  parameters: {
+    tauri: {
+      commands: {
+        usage_summary: () => usageSummary,
+        set_tray_ai_enabled: () => null,
+        wait_for_backend_tls_ready: () => undefined,
+      },
+      settings: {
+        shortcutHandsFree: 'AltRight',
+        shortcutPTT: 'ControlRight',
+        dismissedNoticeIds: [],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(t('serverAiBanner.title'))).toBeVisible()
+    await expect(canvas.getByRole('button', { name: t('serverAiBanner.configure') })).toBeVisible()
   },
 }
 

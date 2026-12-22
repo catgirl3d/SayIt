@@ -10,6 +10,7 @@ import { refreshRecorderSettings } from '@/services/recorder'
 import { getWorkMode } from '@/services/transcription'
 import ReportIssueSection from '@/components/ReportIssueSection'
 import NoticeBanner from '@/components/NoticeBanner'
+import ServerAiBanner from '@/components/ServerAiBanner'
 import { resolveDictationTrigger } from '@/lib/shortcutKeys'
 import { getLocale } from '@/i18n'
 import { useT } from '@/i18n/useT'
@@ -207,7 +208,12 @@ export default function Home() {
         />
       </p>
 
-      {getWorkMode() === 'server' && <NoticeBanner />}
+      {getWorkMode() === 'server' && (
+        <>
+          <ServerAiBanner />
+          <NoticeBanner />
+        </>
+      )}
 
       {stats === null && <p role="alert" className="mb-3 text-sm text-muted-foreground">{t('home.statsUnavailable')}</p>}
 

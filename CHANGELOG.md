@@ -7,6 +7,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ## v0.4.3 (unreleased)
 
 ### Added
+#### AI Processing
+- In Server mode, when the server doesn't provide AI processing but AI processing is on, SayIt now says so: a short notice after the text is inserted and a banner on Home that leads to AI services. The AI services page no longer claims that the server does the AI processing in that case.
+
 #### Computer subtitles
 - Computer subtitles can use their own speech recognition, separate from dictation: choose Auto (follow the Voice engine), a downloaded local model, or a cloud service in the new Recognition engine selector. Auto shows the engine that subtitles will follow.
 

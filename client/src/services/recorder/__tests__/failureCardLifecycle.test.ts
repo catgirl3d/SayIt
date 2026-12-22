@@ -110,6 +110,11 @@ import { OverlayService } from '../OverlayService'
 import { MAX_RECORDING_SEC, RECORDING_COUNTDOWN_SEC, type PTTEventPayload } from '../types'
 import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, getProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
+import {
+  getServerAiNoticeState,
+  noteServerLlm,
+  resetServerAiNoticeState,
+} from '@/services/transcription/serverAiNotice'
 import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
 import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
@@ -285,6 +290,7 @@ beforeEach(async () => {
   vi.useFakeTimers()
   vi.stubGlobal('window', globalThis)
   harness.settings.clear()
+  resetServerAiNoticeState()
   harness.settingGates.clear()
   harness.historyReadError = false
   harness.suppressLateSettingReadError = false
@@ -2101,6 +2107,40 @@ describe('overlay AI processing gate', () => {
     } else {
       expect(payload).not.toHaveProperty('thinkingAi')
     }
+  })
+
+  it.each([
+    { name: 'server reports no AI', providerAiExpected: false, expectedToasts: [t('overlay.toastServerAiUnavailable')] },
+    { name: 'AI is expected', providerAiExpected: true, expectedToasts: [] },
+    { name: 'AI expectation is unknown', providerAiExpected: undefined, expectedToasts: [] },
+  ])('$name: the server run shows the unavailable toast only for an affected run', async ({
+    providerAiExpected,
+    expectedToasts,
+  }) => {
+    configureRealPromptFixture()
+    harness.settings.set('aiMinDurationSec', 0)
+    harness.settings.set('dismissedNoticeIds', [])
+    noteServerLlm(false)
+    await flushMicrotasks()
+    expect(getServerAiNoticeState()).toEqual({ serverLlm: false, dismissed: false })
+
+    const recorder = new RecorderOrchestrator()
+    await recorder.refreshRuntimeSettings()
+    const recording = await startRealRecording(recorder, 'server', providerAiExpected)
+    prepareRun(recorder, recording.runId)
+    testSeam(recorder).cachedProbeResult = {
+      editable: true,
+      hwnd: '0x1',
+      process: 'Editor',
+      detail: 'editable',
+    }
+    callbacksFor(recorder).onFinal?.(makeFinal({ aiSource: 'server', aiStatus: 'unavailable' }))
+    await waitForCompletedFinal(recorder)
+
+    const toastTexts = overlayPayloads('present_overlay')
+      .filter((payload) => payload.state === 'toast')
+      .map((payload) => payload.toastText)
+    expect(toastTexts).toEqual(expectedToasts)
   })
 
   it('keeps a local run blocking file admission after the provider switches to cloud until the run is canceled', async () => {
