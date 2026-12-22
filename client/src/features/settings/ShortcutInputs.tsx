@@ -272,9 +272,9 @@ export function ComboShortcutInput({
   onChange: (value: string) => void
   label: ReactNode
   description: string
-  /** 仅接受"修饰键+主键"的组合键，拒绝单键/单修饰键（用于预设切换快捷键）。 */
+  /** Accepts only modifier + main-key combinations; single keys and bare modifiers are rejected. */
   comboOnly?: boolean
-  /** 组合键为主的设置也可额外允许鼠标侧键/中键（AI 整理开关）。 */
+  /** Combination-first settings can also explicitly allow a mouse side or middle button (AI processing toggle). */
   allowMouseShortcut?: boolean
   /** Call-to-action shown in the primary style while the value is empty and the input is not recording. */
   emptyLabel?: string
@@ -283,10 +283,12 @@ export function ComboShortcutInput({
   const [recording, setRecording] = useState(false)
   const [tempValue, setTempValue] = useState('')
   const [conflict, showConflict] = useTransientMessage()
-  // 仅在"本次刚绑定中键"后提示一次；重进页面（组件重挂载）不再显示。
+  // Shown once, right after a middle button is bound. It does not come back when the page is reopened
+  // (the component remounts).
   const [showMiddleHint, setShowMiddleHint] = useState(false)
-  // 一次录制只提交/探测一次：松开组合键会产生多个 keyup，
-  // 若不加守卫会对同一组合键重复调用 test_shortcut，第二次因“自己刚注册”而误报冲突。
+  // One recording commits or probes only once: releasing a combination produces several keyup events.
+  // Without this guard test_shortcut would run again for the same combination, and the second call would
+  // falsely report a conflict because we have just registered that combination ourselves.
   const committingRef = useRef(false)
 
   const cancelRecording = useCallback(() => { setRecording(false); setTempValue('') }, [])
@@ -297,7 +299,7 @@ export function ComboShortcutInput({
     event.preventDefault()
     event.stopPropagation()
 
-    // 非 comboOnly：优先接受单键（如免提用右 Alt）
+    // Not comboOnly: accept a single key first (e.g. right Alt for hands-free).
     if (!comboOnly) {
       const singleKey = resolveSingleKeyShortcut(event.code)
       if (singleKey) {
@@ -306,8 +308,8 @@ export function ComboShortcutInput({
       }
     }
 
-    // 组合键：仅当"修饰键 + 主键"时 eventToAccelerator 才返回值；
-    // 单独按修饰键（Ctrl/Alt/Shift）返回 null，不会被误提交。
+    // Combination: eventToAccelerator only returns a value for modifier + main key;
+    // pressing a modifier alone (Ctrl/Alt/Shift) returns null, so it is never submitted by mistake.
     const accelerator = eventToAccelerator(event)
     if (accelerator) setTempValue(accelerator)
   }, [cancelRecording, comboOnly])
@@ -318,7 +320,7 @@ export function ComboShortcutInput({
     event.stopPropagation()
     if (!tempValue || committingRef.current) return
 
-    // 如果是单键：comboOnly 模式拒绝，非 comboOnly 校验后保存
+    // Single key: rejected in comboOnly mode, validated and saved otherwise.
     const isSingle = resolveSingleKeyShortcut(tempValue) !== undefined
     if (isSingle) {
       if (comboOnly) return
@@ -338,8 +340,8 @@ export function ComboShortcutInput({
       return
     }
 
-    // 组合键：先查应用内部冲突，再探测是否被其他程序占用。
-    // 加守卫避免多次 keyup 重复探测。
+    // Combination: check in-app conflicts first, then probe whether another app owns it.
+    // The guard prevents repeated probing from multiple keyup events.
     committingRef.current = true
     void (async () => {
       const systemError = getAcceleratorShortcutValidationError(tempValue)
@@ -362,9 +364,9 @@ export function ComboShortcutInput({
 
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('keyup', handleKeyUp)
-    // 鼠标侧键由 Rust 底层鼠标钩子捕获后回报。少数以组合键为主的设置（AI 整理开关）
-    // 也可显式放行鼠标单键。
-    // （捕获模式由 useSuspendHotkeys 开启）。
+    // Mouse side buttons are reported by the Rust low-level mouse hook. A few combination-first settings
+    // (AI processing toggle) may explicitly allow a single mouse button too.
+    // (Capture mode is enabled by useSuspendHotkeys.)
     let off: (() => void) | undefined
     if (!comboOnly || allowMouseShortcut) {
       off = bridge.onMouseShortcutCaptured(({ setting }) => {
@@ -373,7 +375,8 @@ export function ComboShortcutInput({
         committingRef.current = true
         setRecording(false)
         setTempValue('')
-        // 见 PTT 处说明：延迟提交，避免重配钩子的空档期把侧键“抬起”漏给 webview。
+        // See the PTT note: commit after a delay so that the side button's release does not leak to the
+        // webview while the hook is being reconfigured.
         window.setTimeout(() => {
           void (async () => {
             const systemError = getAcceleratorShortcutValidationError(setting)
