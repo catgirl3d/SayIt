@@ -12,6 +12,8 @@ const nativeInvoke = vi.hoisted(() => vi.fn())
 vi.mock('../bridge', () => bridge)
 vi.mock('@tauri-apps/api/core', () => ({ invoke: nativeInvoke }))
 
+import { flushMicrotasks } from './flushMicrotasks'
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
   let reject!: (reason?: unknown) => void
@@ -26,11 +28,6 @@ async function loadRuntimeConfig(configureEnv?: () => void) {
   vi.resetModules()
   configureEnv?.()
   return import('../runtimeConfig')
-}
-
-async function flushMicrotasks() {
-  await Promise.resolve()
-  await Promise.resolve()
 }
 
 async function flushBootstrap() {

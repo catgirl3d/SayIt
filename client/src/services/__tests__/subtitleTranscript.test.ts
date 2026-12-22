@@ -6,6 +6,7 @@ import {
   transcriptFileName,
   type SubtitleTranscriptFragment,
 } from '../subtitleTranscript'
+import { flushMicrotasks } from './flushMicrotasks'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -222,7 +223,7 @@ describe('SubtitleTranscriptJournal', () => {
     const { journal, append } = createJournal()
 
     journal.record(fragment({ sequence: 2, original: 'second' }))
-    for (let index = 0; index < 10; index++) await Promise.resolve()
+    await flushMicrotasks()
     expect(append).toHaveBeenCalledTimes(0)
 
     journal.record(fragment({ sequence: 1, original: 'first' }))
@@ -260,7 +261,7 @@ describe('SubtitleTranscriptJournal', () => {
     journal.record(fragment({ sequence: 1 }))
     let finished = false
     const finish = journal.finish().then(() => { finished = true })
-    for (let index = 0; index < 10; index++) await Promise.resolve()
+    await flushMicrotasks()
     expect(append).toHaveBeenCalledTimes(1)
     expect(finished).toBe(false)
     expect(close).toHaveBeenCalledTimes(0)

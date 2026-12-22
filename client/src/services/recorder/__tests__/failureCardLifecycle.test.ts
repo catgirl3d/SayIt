@@ -112,6 +112,7 @@ import * as OverlayModule from '@/overlay/Overlay'
 import { switchProvider, getProvider, type TranscriptionCallbacks, type FinalResult, type WorkMode } from '@/services/transcription'
 import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
 import { dismissOverlayCard, onOverlayCardDismissed } from '@/services/bridge'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -121,11 +122,6 @@ function deferred<T = void>() {
     reject = fail
   })
   return { promise, resolve, reject }
-}
-
-/** Production getSetting adds async hops on top of the mocked store read; allow them to settle. */
-async function flushMicrotasks() {
-  for (let index = 0; index < 20; index++) await Promise.resolve()
 }
 
 function callbacksFor(recorder: RecorderOrchestrator): TranscriptionCallbacks {
@@ -2569,7 +2565,7 @@ const HISTORY_PATHS: HistoryPath[] = [
 
 /** Lets the fire-and-forget History write chains run to completion under fake timers. */
 async function settleHistoryWrites() {
-  for (let round = 0; round < 5; round++) await flushMicrotasks()
+  await flushMicrotasks()
 }
 
 async function runHistoryPath(path: HistoryPath, recorder = new RecorderOrchestrator()) {

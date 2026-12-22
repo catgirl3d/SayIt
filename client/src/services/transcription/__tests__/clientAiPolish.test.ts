@@ -21,6 +21,7 @@ import type { TextContext } from '@/types/appContext'
 import { resolveContextAwareOutput } from '../../contextAware'
 import { polishWithClientAi, skipPolish, skippedPolishResult } from '../clientAiPolish'
 import type { StartOptions } from '../types'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 const ASR_COMMAND = 'make this more formal'
 const ORIGINAL_SELECTION = '\tOriginal selection\r\n  '
@@ -202,8 +203,8 @@ describe('client AI polish completion handling', () => {
         startOptions: { runId: 8 },
         logSource: 'test',
       })
-      // Let the settings reads and the native invoke settle before the timeout timer exists.
-      for (let i = 0; i < 20; i++) await Promise.resolve()
+      // The timeout timer is created only after the settings reads, so let them finish before the clock moves.
+      await flushMicrotasks()
       await vi.advanceTimersByTimeAsync(8_000)
       const polished = await pending
 

@@ -40,6 +40,7 @@ import type { StartOptions } from '../types'
 import { withoutLeadingContext } from '../../subtitleSegmentation'
 import { concatByteChunks } from '@/lib/bytes'
 import { base64ToUint8Array, uint8ArrayToBase64 } from '@/lib/encoding'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 describe('CloudAPIProvider selected-profile snapshots', () => {
   beforeEach(() => {
@@ -1785,7 +1786,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
           return { error }
         },
       )
-      for (let attempt = 0; attempt < 12 && !completeOpen; attempt++) await Promise.resolve()
+      await flushMicrotasks()
       expect(completeOpen).toBeTypeOf('function')
       const openArgs = mocks.invoke.mock.calls.find(([command]) => command === 'deepgram_stream_open')?.[1] as { sessionId: string }
 
@@ -1795,7 +1796,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
         message: expect.stringMatching(/stalled/i),
       }))
       completeOpen()
-      for (let attempt = 0; attempt < 12 && !completeClose; attempt++) await Promise.resolve()
+      await flushMicrotasks()
 
       expect(completeClose).toBeTypeOf('function')
       expect(openingSettled).toBe(false)
@@ -1837,7 +1838,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       (session) => { returnedSession = session },
       (error: unknown) => { openError = error },
     )
-    for (let attempt = 0; attempt < 12 && !completeOpen; attempt++) await Promise.resolve()
+    await flushMicrotasks()
     expect(completeOpen).toBeTypeOf('function')
     const openArgs = mocks.invoke.mock.calls.find(([command]) => command === 'deepgram_stream_open')?.[1] as { sessionId: string }
     for (const listener of mocks.listeners.get('deepgram-live-error') ?? []) {
@@ -1922,7 +1923,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       const provider = new CloudAPIProvider()
       const session = await provider.openLive({ runId: 73 }, callbacks)
       session?.sendAudio(new ArrayBuffer(16000))
-      for (let attempt = 0; attempt < 12 && !releaseSend; attempt++) await Promise.resolve()
+      await flushMicrotasks()
       expect(releaseSend).toBeTypeOf('function')
 
       const closing = session?.close()
@@ -1931,7 +1932,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       expect(mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_close')).toBe(false)
 
       releaseSend()
-      for (let attempt = 0; attempt < 12 && !releaseClose; attempt++) await Promise.resolve()
+      await flushMicrotasks()
       expect(releaseClose).toBeTypeOf('function')
       await expect(provider.openLive(
         { runId: 74 },
@@ -2048,7 +2049,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       const provider = new CloudAPIProvider()
       const session = await provider.openLive({ runId: 63 }, callbacks)
       session?.sendAudio(new ArrayBuffer(16000))
-      for (let attempt = 0; attempt < 12 && !releaseSend; attempt++) await Promise.resolve()
+      await flushMicrotasks()
       expect(releaseSend).toBeTypeOf('function')
       await vi.advanceTimersByTimeAsync(5001)
 
@@ -2092,7 +2093,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
         () => { finalizeSettled = true },
         (error: unknown) => { finalizeSettled = true; finalizeError = error },
       )
-      for (let attempt = 0; attempt < 12 && !releaseFinalize; attempt++) await Promise.resolve()
+      await flushMicrotasks()
       expect(releaseFinalize).toBeTypeOf('function')
 
       await vi.advanceTimersByTimeAsync(5001)
@@ -2117,9 +2118,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       expect(closeSettled).toBe(true)
       expect(mocks.listeners.get('deepgram-live-result')?.size).toBe(0)
       expect(mocks.listeners.get('deepgram-live-error')?.size).toBe(0)
-      for (let attempt = 0; attempt < 12 && !mocks.invoke.mock.calls.some(([command]) => command === 'deepgram_stream_close'); attempt++) {
-        await Promise.resolve()
-      }
+      await flushMicrotasks()
       expect(mocks.invoke.mock.calls.filter(([command]) => command === 'deepgram_stream_close')).toEqual([
         ['deepgram_stream_close', { sessionId: session?.sessionId }],
       ])
@@ -2202,7 +2201,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
         () => { closeSettled = true },
         (error: unknown) => { closeSettled = true; closeError = error },
       )
-      for (let attempt = 0; attempt < 12 && !releaseClose; attempt++) await Promise.resolve()
+      await flushMicrotasks()
       expect(releaseClose).toBeTypeOf('function')
 
       await vi.advanceTimersByTimeAsync(5001)

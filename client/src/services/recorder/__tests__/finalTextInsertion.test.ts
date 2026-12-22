@@ -10,6 +10,7 @@ vi.mock('@/services/debugLog', () => ({
 
 import { RecorderSettings } from '../recorderSettings'
 import { insertFinalText } from '../finalTextInsertion'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 const EDITABLE: ProbeResult = {
   editable: true,
@@ -24,11 +25,6 @@ function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((done) => { resolve = done })
   return { promise, resolve }
-}
-
-/** Lets pending promise callbacks run, so a test can tell "still waiting" from "not yet checked". */
-async function flushPromises() {
-  for (let round = 0; round < 20; round++) await Promise.resolve()
 }
 
 function logged(message: string) {
@@ -321,7 +317,7 @@ describe('insertFinalText probe choice while the full probe may still be pending
       services.services,
       ports.ports,
     )
-    await flushPromises()
+    await flushMicrotasks()
 
     expect(services.pasteText).not.toHaveBeenCalled()
     expect(ports.waitForModifierRelease).not.toHaveBeenCalled()
@@ -408,7 +404,7 @@ describe('insertFinalText probe choice while the full probe may still be pending
       services.services,
       ports.ports,
     )
-    await flushPromises()
+    await flushMicrotasks()
     current = false
     full.resolve({ ...EDITABLE, decisive: false })
 

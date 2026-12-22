@@ -43,6 +43,7 @@ vi.mock('../clientAiPolish', () => ({
 }))
 
 import { ServerProvider } from '../ServerProvider'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 const serverResult: FinalResult = {
   asrText: 'Recognized speech',
@@ -55,11 +56,6 @@ const serverResult: FinalResult = {
 const startOptions: StartOptions = { runId: 1 }
 
 let wireCallbacks: TranscriptionCallbacks | undefined
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-}
 
 describe('ServerProvider AI route snapshots', () => {
   beforeEach(() => {
@@ -118,7 +114,7 @@ describe('ServerProvider AI route snapshots', () => {
     expect(callbacks.onDone).not.toHaveBeenCalled()
 
     resolvePolish(polished)
-    await flushPromises()
+    await flushMicrotasks()
 
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
       llmText: 'Client result',
@@ -366,7 +362,7 @@ describe('ServerProvider AI route snapshots', () => {
     expect(provider.stop()).toBe(true)
     wireCallbacks?.onFinal?.(serverResult)
     wireCallbacks?.onDone?.()
-    await flushPromises()
+    await flushMicrotasks()
     expect(mocks.polishWithClientAi).toHaveBeenCalledTimes(1)
     expect(onDone).toHaveBeenCalledTimes(1)
 
@@ -577,7 +573,7 @@ describe('ServerProvider AI route snapshots', () => {
         ...serverResult,
         llmDebug: { provider: 'openai', skipped: false, errored: false },
       } as FinalResult)
-      await flushPromises()
+      await flushMicrotasks()
 
       expect(onFinal).toHaveBeenCalledTimes(1)
       expect(onFinal.mock.calls[0][0]).not.toHaveProperty('llmDebug')
