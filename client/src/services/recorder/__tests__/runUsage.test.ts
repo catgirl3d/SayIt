@@ -29,6 +29,7 @@ vi.mock('@/services/personalization/store', () => ({
 }))
 
 import { recordRunUsage } from '../runUsage'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 const NEXT_PROFILE: UserStats = {
   totalWords: 5,
@@ -59,10 +60,6 @@ const RUN: RunSnapshot = {
   audioChunks: [],
   probeResult: null,
   probeReady: Promise.resolve(null),
-}
-
-async function flushMicrotasks() {
-  for (let round = 0; round < 20; round++) await Promise.resolve()
 }
 
 beforeEach(() => {

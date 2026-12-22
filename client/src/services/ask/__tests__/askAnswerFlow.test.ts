@@ -8,16 +8,13 @@ import { setLocale, t } from '@/i18n'
 import { describeProviderError } from '@/lib/errorMessages'
 import { AskAnswerFlow, type AskAnswerOverlay } from '../askAnswerFlow'
 import type { AskRequestOutcome } from '../askRequest'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (error: unknown) => void
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
   return { promise, resolve, reject }
-}
-
-async function flush() {
-  for (let index = 0; index < 10; index++) await Promise.resolve()
 }
 
 function makeOverlay() {
@@ -51,7 +48,7 @@ describe('AskAnswerFlow', () => {
     expect(requestSpy).toHaveBeenCalledWith('What is the capital of France?')
     expect(sawPendingBeforeRequest).toBe(true)
     request.resolve({ kind: 'answer', text: 'Paris.' })
-    await flush()
+    await flushMicrotasks()
     expect(overlay.showAnswer).toHaveBeenCalledWith(7, 'Paris.')
   })
 
@@ -62,7 +59,7 @@ describe('AskAnswerFlow', () => {
     }))
 
     flow.begin(7, 'Question')
-    await flush()
+    await flushMicrotasks()
 
     expect(overlay.showAnswer).toHaveBeenCalledWith(7, 'Paris.')
     expect(overlay.showAnswerError).not.toHaveBeenCalled()
@@ -77,7 +74,7 @@ describe('AskAnswerFlow', () => {
     }))
 
     flow.begin(7, 'Question')
-    await flush()
+    await flushMicrotasks()
 
     expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('info', 'ask', 'Ask answer dropped', {
       reason: 'card_inactive',
@@ -109,7 +106,7 @@ describe('AskAnswerFlow', () => {
     const flow = new AskAnswerFlow(overlay, async () => outcome)
 
     flow.begin(11, 'Question')
-    await flush()
+    await flushMicrotasks()
 
     expect(overlay.showAnswerError).toHaveBeenCalledWith(11, title, detail)
     expect(overlay.showAnswer).not.toHaveBeenCalled()
@@ -121,7 +118,7 @@ describe('AskAnswerFlow', () => {
     const flow = new AskAnswerFlow(overlay, async () => ({ kind: 'empty' }))
 
     flow.begin(12, 'Question')
-    await flush()
+    await flushMicrotasks()
 
     expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('info', 'ask', 'Ask answer dropped', {
       reason: 'card_inactive',
@@ -139,7 +136,7 @@ describe('AskAnswerFlow', () => {
     }))
 
     expect(() => flow.begin(14, 'Secret question')).not.toThrow()
-    await flush()
+    await flushMicrotasks()
 
     expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('warn', 'ask', 'Ask card update failed', {
       outcome: 'answer',
@@ -157,7 +154,7 @@ describe('AskAnswerFlow', () => {
     const flow = new AskAnswerFlow(overlay, async () => { throw error })
 
     expect(() => flow.begin(13, 'Question')).not.toThrow()
-    await flush()
+    await flushMicrotasks()
 
     expect(overlay.showAnswerError).toHaveBeenCalledWith(
       13,

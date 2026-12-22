@@ -45,6 +45,7 @@ import { OverlayService } from '../OverlayService'
 import { RecorderSettings } from '../recorderSettings'
 import { ResultDelivery } from '../resultDelivery'
 import { RunHistoryWriter } from '../runHistoryWriter'
+import { flushMicrotasks } from '@/services/__tests__/flushMicrotasks'
 
 const EDITABLE: ProbeResult = {
   editable: true,
@@ -64,10 +65,6 @@ function deferred<T = void>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((done) => { resolve = done })
   return { promise, resolve }
-}
-
-async function flushUntil(check: () => boolean) {
-  for (let round = 0; round < 100 && !check(); round++) await Promise.resolve()
 }
 
 function makeResult(overrides: Partial<FinalResult> = {}): FinalResult {
@@ -424,7 +421,7 @@ describe('ResultDelivery', () => {
 
     const pending = fixture.delivery.deliver(makeResult(), makeRun(), makeOptions())
     void pending.then(() => { settled = true })
-    await flushUntil(() => fixture.pasteText.mock.calls.length > 0)
+    await flushMicrotasks()
     expect(fixture.pasteText).toHaveBeenCalledTimes(1)
     expect(harness.recordUsage).toHaveBeenCalledTimes(1)
     expect(settled).toBe(false)
@@ -447,7 +444,7 @@ describe('ResultDelivery', () => {
       makeRun({ probeResult: { ...EDITABLE, decisive: false }, probeReady: full.promise }),
       makeOptions(),
     )
-    await flushUntil(() => fixture.pasteText.mock.calls.length > 0)
+    await flushMicrotasks()
     expect(fixture.pasteText).not.toHaveBeenCalled()
 
     full.resolve(fullProbe)

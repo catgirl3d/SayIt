@@ -44,6 +44,7 @@ import type { SubtitleOverlayPayload } from '../recorder/types'
 import { uint8ArrayToBase64 } from '@/lib/encoding'
 import { describeProviderError } from '@/lib/errorMessages'
 import { clearPipelineTrace, getPipelineSnapshot, setPipelineDebugEnabled } from '../pipelineTrace'
+import { flushMicrotasks as settle } from './flushMicrotasks'
 
 type OverlayCall =
   | { method: 'present'; payload: SubtitleOverlayPayload }
@@ -168,12 +169,6 @@ function deferred<T>() {
   let reject!: (reason?: unknown) => void
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
   return { promise, resolve, reject }
-}
-
-// Lets a finished fragment go through recognition, translation and the journal. The longest path takes
-// about 30 microtasks, and any added `await` on it costs one or more, so the count has headroom.
-async function settle() {
-  for (let index = 0; index < 60; index++) await Promise.resolve()
 }
 
 let session: SystemAudioSession

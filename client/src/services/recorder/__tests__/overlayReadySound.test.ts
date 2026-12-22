@@ -14,13 +14,11 @@ vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: vi.fn() }))
 
 import { setLocale } from '@/i18n'
 import { OverlayService } from '../OverlayService'
+import { flushMicrotasks as flush } from '@/services/__tests__/flushMicrotasks'
 
 const IDLE_SUSPEND_MS = 5000
 const PREWARM_DELAY_MS = 1500
 
-// Captured before fake timers are installed: used to give Node a real turn so that an
-// unhandled rejection raised by a test is reported before the test ends.
-const realSetImmediate = Reflect.get(globalThis, 'setImmediate') as (callback: () => void) => void
 const processEvents = Reflect.get(globalThis, 'process') as {
   on: (event: 'unhandledRejection', listener: (reason: unknown) => void) => void
   off: (event: 'unhandledRejection', listener: (reason: unknown) => void) => void
@@ -166,11 +164,6 @@ async function createOverlay(options: { readySound?: boolean } = {}) {
   return overlay
 }
 
-/** Let every queued microtask (including the whole step chain) run. */
-async function flush() {
-  for (let i = 0; i < 50; i++) await Promise.resolve()
-}
-
 function count(entry: string) {
   return harness.log.filter((item) => item === entry).length
 }
@@ -208,7 +201,8 @@ describe('overlay ready sound', () => {
   })
 
   afterEach(async () => {
-    await new Promise<void>((resolve) => realSetImmediate(() => resolve()))
+    // Give Node a real turn, so an unhandled rejection raised by the test is reported before it ends.
+    await flush()
     processEvents.off('unhandledRejection', onUnhandledRejection)
     vi.clearAllTimers()
     vi.useRealTimers()
