@@ -165,6 +165,29 @@ describe('client AI polish completion handling', () => {
   })
 
   it.each([
+    { name: 'an empty result', outcome: 'empty', selected: false, message: 'Custom AI returned an empty result; using raw ASR text' },
+    { name: 'an empty result', outcome: 'empty', selected: true, message: 'Custom AI returned an empty result; keeping the original selection' },
+    { name: 'a failed request', outcome: 'rejected', selected: false, message: 'Custom AI cleanup failed; using raw ASR text' },
+    { name: 'a failed request', outcome: 'rejected', selected: true, message: 'Custom AI cleanup failed; keeping the original selection' },
+  ])('warns about $name truthfully when a selection is present: $selected', async ({ outcome, selected, message }) => {
+    boundaries.invoke.mockImplementation(async (command: string) => {
+      if (command !== 'cloud_polish') return undefined
+      if (outcome === 'rejected') throw new Error('fixture rejection')
+      return { text: '', elapsed_ms: 9 }
+    })
+
+    await polishWithClientAi({
+      asrText: ASR_COMMAND,
+      durationSec: 2,
+      startOptions: { runId: 11, textContext: selected ? selectionContext() : undefined },
+      logSource: 'test',
+    })
+
+    const warnings = boundaries.addRuntimeEvent.mock.calls.filter(([level]) => level === 'warn')
+    expect(warnings.map(([, , text]) => text)).toEqual([message])
+  })
+
+  it.each([
     ['empty', 'sayit_error:empty_completion:AI returned no usable completion text', 'empty_result'],
     ['truncated', 'sayit_error:truncated_completion:AI response was truncated by the output token limit', 'provider_error'],
   ])('classifies a backend %s completion', async (_label, error, reason) => {

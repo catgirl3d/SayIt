@@ -81,13 +81,17 @@ describe('overlay toasts', () => {
   })
 
   it.each([
-    ['timeout', 'overlay.toastAiCleanupTimeout'],
-    ['provider_error', 'overlay.toastAiCleanupError'],
-    ['empty_result', 'overlay.toastAiCleanupEmpty'],
-    ['incomplete_profile', 'overlay.toastAiCleanupProfile'],
-  ] as const)('shows the %s AI cleanup failure toast with its own reason', (reason, key) => {
+    ['timeout', 'raw_text', 'overlay.toastAiCleanupTimeout'],
+    ['timeout', 'original_selection', 'overlay.toastAiSelectionTimeout'],
+    ['provider_error', 'raw_text', 'overlay.toastAiCleanupError'],
+    ['provider_error', 'original_selection', 'overlay.toastAiSelectionError'],
+    ['empty_result', 'raw_text', 'overlay.toastAiCleanupEmpty'],
+    ['empty_result', 'original_selection', 'overlay.toastAiSelectionEmpty'],
+    ['incomplete_profile', 'raw_text', 'overlay.toastAiCleanupProfile'],
+    ['incomplete_profile', 'original_selection', 'overlay.toastAiSelectionProfile'],
+  ] as const)('shows the %s AI cleanup failure toast with its own reason for %s', (reason, inserted, key) => {
     const overlay = new OverlayService(() => 0)
-    overlay.showAiCleanupFailed(reason)
+    overlay.showAiCleanupFailed(reason, inserted)
 
     expect(latestPayload('present_overlay')).toMatchObject({
       state: 'toast',
@@ -98,7 +102,7 @@ describe('overlay toasts', () => {
 
   it('appends the dictionary warning label and auto-hides the AI failure toast after 4000ms', async () => {
     const overlay = new OverlayService(() => 0)
-    overlay.showAiCleanupFailed('timeout', t('asr.deepgramKeytermLimitToast'))
+    overlay.showAiCleanupFailed('timeout', 'raw_text', t('asr.deepgramKeytermLimitToast'))
 
     expect(latestPayload('present_overlay')).toMatchObject({
       state: 'toast',
@@ -203,7 +207,7 @@ describe('overlay toasts', () => {
 
   it('uses the fixed window width for toast notices', () => {
     const overlay = new OverlayService(() => 0)
-    overlay.showAiCleanupFailed('provider_error')
+    overlay.showAiCleanupFailed('provider_error', 'raw_text')
 
     expect(latestPayload('present_overlay')).toMatchObject({
       state: 'toast',

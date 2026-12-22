@@ -9,7 +9,7 @@ import { DEEPGRAM_KEYTERM_LIMIT, type AsrWarningCode } from '../transcription/ty
 import { getServerAiNoticeState } from '../transcription/serverAiNotice'
 import { insertFinalText, type InsertionOutcome, type TextInsertionPorts } from './finalTextInsertion'
 import { finalFailReason, resolveAiCleanupFailure } from './helpers'
-import type { OverlayService } from './OverlayService'
+import type { InsertedWithoutAi, OverlayService } from './OverlayService'
 import type { PasteService } from './PasteService'
 import type { RecorderSettings } from './recorderSettings'
 import type { RunSnapshot } from './runContext'
@@ -311,6 +311,7 @@ export class ResultDelivery {
     // Post-insertion notices are reported only after the text is actually inserted; when the
     // Deepgram dictionary notice is also due, it rides along on the AI cleanup failure toast.
     const { overlay } = this.services
+    const insertedWithoutAi: InsertedWithoutAi = selectedEditWasApplied ? 'raw_text' : 'original_selection'
     const aiCleanupFailure = resolveAiCleanupFailure(result)
     const serverAiToast = this.shouldShowServerAiUnavailableToast(result, run)
     if (serverAiToast) this.serverAiUnavailableToastShown = true
@@ -321,10 +322,11 @@ export class ResultDelivery {
     if (aiCleanupFailure) {
       overlay.showAiCleanupFailed(
         aiCleanupFailure,
+        insertedWithoutAi,
         warning ? t('asr.deepgramKeytermLimitToast') : undefined,
       )
     } else if (serverAiToast) {
-      overlay.showServerAiUnavailable(selectedEditWasApplied ? 'raw_text' : 'original_selection')
+      overlay.showServerAiUnavailable(insertedWithoutAi)
     }
   }
 

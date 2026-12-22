@@ -24,6 +24,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Canary 1B v2 is now recommended for Ukrainian.
 
 ### Fixed
+#### AI Processing
+- When your AI service fails to edit selected text, the notice now says that the selected text was left unchanged. Before, it claimed that unprocessed text had been inserted.
+
 #### Computer subtitles
 - Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.
 

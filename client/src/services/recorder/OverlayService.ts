@@ -76,11 +76,22 @@ export const OVERLAY_EXIT_HIDE_DELAY_MS = 400
  */
 export const OVERLAY_WINDOW_WIDTH = 600
 
-const AI_CLEANUP_FAILURE_TOAST_KEYS: Record<AiFailureReason, TranslationKey> = {
-  timeout: 'overlay.toastAiCleanupTimeout',
-  provider_error: 'overlay.toastAiCleanupError',
-  empty_result: 'overlay.toastAiCleanupEmpty',
-  incomplete_profile: 'overlay.toastAiCleanupProfile',
+/** What was pasted when AI processing gave no usable result: the unprocessed text or the untouched selection. */
+export type InsertedWithoutAi = 'raw_text' | 'original_selection'
+
+const AI_CLEANUP_FAILURE_TOAST_KEYS: Record<InsertedWithoutAi, Record<AiFailureReason, TranslationKey>> = {
+  raw_text: {
+    timeout: 'overlay.toastAiCleanupTimeout',
+    provider_error: 'overlay.toastAiCleanupError',
+    empty_result: 'overlay.toastAiCleanupEmpty',
+    incomplete_profile: 'overlay.toastAiCleanupProfile',
+  },
+  original_selection: {
+    timeout: 'overlay.toastAiSelectionTimeout',
+    provider_error: 'overlay.toastAiSelectionError',
+    empty_result: 'overlay.toastAiSelectionEmpty',
+    incomplete_profile: 'overlay.toastAiSelectionProfile',
+  },
 }
 
 function normalizeWidthPreset(value: unknown): OverlayWidthPreset {
@@ -831,16 +842,18 @@ export class OverlayService {
   }
 
   /**
-   * Explain a failed AI cleanup once the recognized text has actually been inserted.
+   * Explain a failed AI cleanup once the fallback text has actually been inserted.
    *
    * The toast carries the reason (no response, provider error, empty response, incomplete
    * profile) because the inserted fallback text alone cannot tell the user whether the AI
-   * stage ran at all. `warningLabel` is a short, already translated second fact for the
-   * same single-line toast (e.g. the dictionary was dropped).
+   * stage ran at all. `inserted` says what was pasted: the unprocessed text, or the untouched
+   * selection when a selected-text edit could not be applied. `warningLabel` is a short,
+   * already translated second fact for the same single-line toast (e.g. the dictionary was
+   * dropped).
    */
-  showAiCleanupFailed(reason: AiFailureReason, warningLabel?: string) {
+  showAiCleanupFailed(reason: AiFailureReason, inserted: InsertedWithoutAi, warningLabel?: string) {
     addRuntimeEvent('warn', 'recorder', 'Showing AI cleanup failure toast', { reason })
-    const baseLabel = t(AI_CLEANUP_FAILURE_TOAST_KEYS[reason])
+    const baseLabel = t(AI_CLEANUP_FAILURE_TOAST_KEYS[inserted][reason])
     this.showToast(warningLabel ? `${baseLabel} · ${warningLabel}` : baseLabel, 'warn', 4000)
   }
 
@@ -848,7 +861,7 @@ export class OverlayService {
    * Explain once that the server provides no AI processing. `inserted` says what was pasted: the
    * unprocessed text, or the untouched selection when a selected-text edit could not be applied.
    */
-  showServerAiUnavailable(inserted: 'raw_text' | 'original_selection') {
+  showServerAiUnavailable(inserted: InsertedWithoutAi) {
     addRuntimeEvent('warn', 'recorder', 'Showing server AI unavailable toast')
     const key = inserted === 'raw_text'
       ? 'overlay.toastServerAiUnavailable'
