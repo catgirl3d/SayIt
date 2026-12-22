@@ -13,8 +13,9 @@ import {
 } from './aiOutcome'
 import type { AiExecutionSource, AiExecutionStatus, AiFailureReason, StartOptions } from './types'
 
-// The dictation UI gives up after 8s. A reasoning response that outlives this falls back
-// to raw ASR regardless of the native output-token cap, so wall time is the effective ceiling.
+// The dictation UI gives up after 8s. A reasoning response that outlives this falls back to raw
+// ASR, or to the original selection for a selected-text edit, regardless of the native
+// output-token cap, so wall time is the effective ceiling.
 const CLIENT_AI_TIMEOUT_MS = 8_000
 let streamSequence = 0
 
@@ -52,6 +53,11 @@ function safeFallbackText(asrText: string, startOptions?: Readonly<Pick<StartOpt
   // finish, putting the original selection back is the safe no-op; inserting the ASR text instead would
   // overwrite the body with the command itself (e.g. "make it more formal").
   return startOptions?.textContext?.selectedText || asrText
+}
+
+/** Log wording for what {@link safeFallbackText} returns; it never contains the text itself. */
+function fallbackDescription(startOptions?: Readonly<Pick<StartOptions, 'textContext'>>): string {
+  return startOptions?.textContext?.selectedText ? 'keeping the original selection' : 'using raw ASR text'
 }
 
 /**
@@ -190,7 +196,7 @@ export async function polishWithClientAi(
 
     const succeeded = Boolean(result.text)
     if (!succeeded) {
-      addRuntimeEvent('warn', logSource, 'Custom AI returned an empty result; using raw ASR text')
+      addRuntimeEvent('warn', logSource, `Custom AI returned an empty result; ${fallbackDescription(startOptions)}`)
     }
     return {
       llmText: succeeded ? result.text : safeFallbackText(asrText, startOptions),
@@ -203,7 +209,7 @@ export async function polishWithClientAi(
   } catch (error) {
     if (!isCurrent()) return null
     const timedOut = error instanceof CloudPolishTimeoutError
-    addRuntimeEvent('warn', logSource, 'Custom AI cleanup failed; using raw ASR text', {
+    addRuntimeEvent('warn', logSource, `Custom AI cleanup failed; ${fallbackDescription(startOptions)}`, {
       error: String(error),
       provider: config.provider,
       model,

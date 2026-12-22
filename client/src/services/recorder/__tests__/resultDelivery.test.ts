@@ -46,6 +46,7 @@ vi.mock('@/services/bridge', () => ({
   updateOverlay: vi.fn(),
 }))
 
+import { t } from '@/i18n'
 import { OverlayService } from '../OverlayService'
 import { RecorderSettings } from '../recorderSettings'
 import { ResultDelivery } from '../resultDelivery'
@@ -105,6 +106,18 @@ function makeOptions(overrides: Partial<ResultDeliveryOptions> = {}): ResultDeli
     suppressInsertion: false,
     asrWarning: null,
     ...overrides,
+  }
+}
+
+function makeAppContext(selectedText: string): NonNullable<RunSnapshot['appContext']> {
+  return {
+    textContext: {
+      source: 'uia',
+      textBefore: '',
+      selectedText,
+      textAfter: '',
+      selectionTruncated: false,
+    },
   }
 }
 
@@ -743,17 +756,7 @@ describe('ResultDelivery server AI unavailable toast', () => {
     { name: 'caret-only context', selectedText: '', pasted: 'hello', inserted: 'raw_text' },
   ])('words the toast as $inserted for $name', async ({ selectedText, pasted, inserted }) => {
     const fixture = createDeliveryFixture()
-    const run = affectedRun({
-      appContext: {
-        textContext: {
-          source: 'uia',
-          textBefore: '',
-          selectedText,
-          textAfter: '',
-          selectionTruncated: false,
-        },
-      },
-    })
+    const run = affectedRun({ appContext: makeAppContext(selectedText) })
 
     await fixture.delivery.deliver(
       makeResult({ aiSource: 'server', aiStatus: 'unavailable', contextApplied: false }),
@@ -763,5 +766,48 @@ describe('ResultDelivery server AI unavailable toast', () => {
 
     expect(fixture.pasteText).toHaveBeenCalledWith(pasted, EDITABLE, expect.any(Boolean))
     expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith(inserted)
+  })
+})
+
+describe('ResultDelivery AI cleanup failure toast', () => {
+  const failedResult = makeResult({
+    aiSource: 'custom',
+    aiStatus: 'failed',
+    aiFailureReason: 'timeout',
+    contextApplied: false,
+  })
+
+  it.each([
+    {
+      name: 'a selection the AI did not edit',
+      appContext: makeAppContext('original selection'),
+      pasted: 'original selection',
+      inserted: 'original_selection',
+    },
+    { name: 'caret-only context', appContext: makeAppContext(''), pasted: 'hello', inserted: 'raw_text' },
+    { name: 'no text context', appContext: null, pasted: 'hello', inserted: 'raw_text' },
+  ])('words the toast as $inserted for $name', async ({ appContext, pasted, inserted }) => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(failedResult, makeRun({ appContext }), makeOptions())
+
+    expect(fixture.pasteText).toHaveBeenCalledWith(pasted, EDITABLE, expect.any(Boolean))
+    expect(fixture.showAiCleanupFailed).toHaveBeenCalledWith('timeout', inserted, undefined)
+  })
+
+  it('passes the dictionary warning label along with the untouched selection', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      failedResult,
+      makeRun({ appContext: makeAppContext('original selection') }),
+      makeOptions({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }),
+    )
+
+    expect(fixture.showAiCleanupFailed).toHaveBeenCalledWith(
+      'timeout',
+      'original_selection',
+      t('asr.deepgramKeytermLimitToast'),
+    )
   })
 })
