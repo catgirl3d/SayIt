@@ -146,7 +146,7 @@ export class RecorderOrchestrator {
 
   private readonly overlayWaveState = createWaveformBarState()
   private readonly overlayService = new OverlayService(() => this.getLiveElapsedSec())
-  private readonly askAnswerFlow = new AskAnswerFlow(this.overlayService)
+  private readonly askAnswerFlow = new AskAnswerFlow(this.overlayService, this.history)
   private readonly microphone = new MicrophoneMonitor(this.overlayService, (runId) => {
     void this.cancelRecording(runId, { showCanceled: false, reason: 'mic_muted_timeout' })
   })

@@ -17,29 +17,35 @@ const mocks = vi.hoisted(() => ({
   listen: vi.fn(),
   getActivePreset: vi.fn(),
   updateHistoryRecord: vi.fn(),
+  deleteAudioFile: vi.fn(),
+  historyDelete: vi.fn(),
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => mocks.invoke(...args) }))
 vi.mock('@/services/settings/asrProfileStore', () => ({
   loadActiveAsrProfile: (...args: unknown[]) => mocks.loadActiveAsrProfile(...args),
 }))
-vi.mock('@/services/store', () => ({
-  countHistory: (...args: unknown[]) => mocks.countHistory(...args),
-  clearHistory: vi.fn(),
-  deleteHistory: vi.fn(),
-  listHistory: (...args: unknown[]) => mocks.listHistory(...args),
-  setHistoryFavorite: vi.fn(),
-  updateHistoryRecord: (...args: unknown[]) => mocks.updateHistoryRecord(...args),
-  getActivePreset: (...args: unknown[]) => mocks.getActivePreset(...args),
-  getSetting: (...args: unknown[]) => mocks.getSetting(...args),
-}))
+vi.mock('@/services/store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/store')>()
+  return {
+    ...actual,
+    countHistory: (...args: unknown[]) => mocks.countHistory(...args),
+    clearHistory: vi.fn(),
+    listHistory: (...args: unknown[]) => mocks.listHistory(...args),
+    setHistoryFavorite: vi.fn(),
+    updateHistoryRecord: (...args: unknown[]) => mocks.updateHistoryRecord(...args),
+    getActivePreset: (...args: unknown[]) => mocks.getActivePreset(...args),
+    getSetting: (...args: unknown[]) => mocks.getSetting(...args),
+  }
+})
 vi.mock('@/services/exports', () => ({
   exportHistory: (...args: unknown[]) => mocks.exportHistory(...args),
 }))
 vi.mock('@/services/bridge', () => ({
   appendDebugLog: (payload: unknown) => mocks.invoke('append_debug_log', { payload }),
-  deleteAudioFile: vi.fn(),
+  deleteAudioFile: (...args: unknown[]) => mocks.deleteAudioFile(...args),
   emit: vi.fn(),
+  historyDelete: (...args: unknown[]) => mocks.historyDelete(...args),
   getClientRuntimeInfo: vi.fn().mockResolvedValue(null),
   listen: (...args: unknown[]) => mocks.listen(...args),
   readAudioFile: vi.fn(),
@@ -1460,5 +1466,53 @@ describe('history rerun failure feedback', () => {
     expect(invokedCommands()).not.toContain('cloud_transcribe')
     expect(mocks.updateHistoryRecord).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
+  })
+})
+
+describe('history delete with recording', () => {
+  const record: HistoryRecord = {
+    id: 'history-delete-recording',
+    timestamp: Date.now(),
+    asrText: 'question text',
+    llmText: 'question text',
+    asrMs: 10,
+    llmMs: 0,
+    durationSec: 1,
+    charCount: 13,
+    workMode: 'cloud_api',
+    audioFilePath: 'C:\\recordings\\delete-me.wav',
+  }
+
+  beforeEach(() => {
+    mocks.listHistory.mockReset().mockResolvedValue([record])
+    mocks.countHistory.mockReset().mockResolvedValue(1)
+    mocks.listen.mockReset().mockResolvedValue(() => undefined)
+    mocks.exportHistory.mockReset().mockResolvedValue({ canceled: true, filePath: null })
+    mocks.getSetting.mockReset().mockResolvedValue(undefined)
+    mocks.deleteAudioFile.mockReset()
+    mocks.historyDelete.mockReset()
+  })
+
+  it('deletes the recording audio before the history record', async () => {
+    let releaseAudio!: () => void
+    const audioGate = new Promise<void>((resolve) => { releaseAudio = resolve })
+    const calls: string[] = []
+    mocks.deleteAudioFile.mockImplementation(async (path: string) => {
+      calls.push(`audio:${path}`)
+      await audioGate
+      calls.push('audio-done')
+    })
+    mocks.historyDelete.mockImplementation(async (id: string) => {
+      calls.push(`record:${id}`)
+    })
+
+    render(createElement(History))
+    fireEvent.click(await screen.findByRole('button', { name: t('record.delete') }))
+
+    await waitFor(() => expect(mocks.deleteAudioFile).toHaveBeenCalledWith(record.audioFilePath))
+    expect(mocks.historyDelete).not.toHaveBeenCalled()
+    releaseAudio()
+    await waitFor(() => expect(mocks.historyDelete).toHaveBeenCalledWith(record.id))
+    expect(calls).toEqual([`audio:${record.audioFilePath}`, 'audio-done', `record:${record.id}`])
   })
 })

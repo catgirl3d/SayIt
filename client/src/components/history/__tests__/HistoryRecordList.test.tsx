@@ -234,6 +234,43 @@ describe('history copy success', () => {
   })
 })
 
+describe('history Ask AI answer', () => {
+  afterEach(() => setLocale('en'))
+
+  it('shows the answer with the search highlight in the wide column of the details', () => {
+    setLocale('en')
+    const { container } = render(
+      <HistoryRecordList
+        records={[record({
+          intent: 'ask',
+          asrText: 'What is the capital of France?',
+          llmText: 'What is the capital of France?',
+          answerText: 'Paris is the capital of France.',
+        })]}
+        onDelete={() => undefined}
+        highlight="Paris"
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+
+    const label = screen.getByText(t('record.answerLabel'))
+    const block = label.parentElement!
+    expect(block.className).toContain('col-start-1')
+    expect(block.className).toContain('break-words')
+    expect(container.textContent).toContain('Paris is the capital of France.')
+    const mark = container.querySelector('mark')
+    expect(mark?.textContent).toBe('Paris')
+  })
+
+  it('shows no answer label for a record without an answer', () => {
+    render(<HistoryRecordList records={[record()]} onDelete={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+
+    expect(screen.queryByText(t('record.answerLabel'))).toBeNull()
+  })
+})
+
 describe('history ASR provider labels', () => {
   afterEach(() => setLocale('en'))
 

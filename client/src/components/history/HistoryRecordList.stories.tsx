@@ -238,3 +238,31 @@ export const ReprocessFailure: Story = {
     )
   },
 }
+
+const askAiAnswerRecord: HistoryRecord = {
+  ...records[0],
+  manualEditedAt: undefined,
+  id: 'history-ask-ai-answer',
+  intent: 'ask',
+  asrText: 'What is the capital of France?',
+  llmText: 'What is the capital of France?',
+  answerText: 'Paris is the capital of France.\nIt is also the most populous city in the country.',
+  charCount: 25,
+  aiProvider: null,
+  aiModel: null,
+  aiSource: 'none',
+  aiStatus: 'skipped',
+}
+
+export const AskAiAnswer: Story = {
+  args: {
+    records: [askAiAnswerRecord],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
+    await expect(await canvas.findByText(t('record.answerLabel'))).toBeVisible()
+    await expect(canvas.getByText(/Paris is the capital of France\./)).toBeVisible()
+  },
+}

@@ -4,6 +4,8 @@ import type { UsageEventInput } from '@/types/usage'
 const bridge = vi.hoisted(() => ({
   historyList: vi.fn(),
   historyCount: vi.fn(),
+  historyDelete: vi.fn(),
+  deleteAudioFile: vi.fn(),
   usageRecord: vi.fn(),
   usageSummary: vi.fn(),
   usageClear: vi.fn(),
@@ -16,7 +18,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: nativeInvoke }))
 
 vi.mock('../bridge', () => bridge)
 
-import { clearStats, countHistory, EMPTY_USAGE_SUMMARY, estimateTypingTimeSec, getSetting, getSettingOrDefault, getStats, listHistory, recordUsage, setSetting } from '../store'
+import { clearStats, countHistory, deleteHistoryWithRecording, EMPTY_USAGE_SUMMARY, estimateTypingTimeSec, getSetting, getSettingOrDefault, getStats, listHistory, recordUsage, setSetting } from '../store'
 import { getDefault } from '../defaults'
 
 describe('native app settings batch', () => {
@@ -108,6 +110,58 @@ describe('history reads', () => {
     bridge.usageSummary.mockRejectedValueOnce(failure)
 
     await expect(store.getStats()).rejects.toBe(failure)
+  })
+})
+
+describe('deleteHistoryWithRecording', () => {
+  beforeEach(() => {
+    bridge.deleteAudioFile.mockReset()
+    bridge.historyDelete.mockReset()
+  })
+
+  it('deletes the recording file before the history record', async () => {
+    const order: string[] = []
+    bridge.deleteAudioFile.mockImplementation(async (path: string) => {
+      order.push(`audio:${path}`)
+    })
+    bridge.historyDelete.mockImplementation(async (id: string) => {
+      order.push(`record:${id}`)
+    })
+
+    await deleteHistoryWithRecording({ id: 'rec-1', audioFilePath: 'C:\\recordings\\one.wav' })
+
+    expect(order).toEqual(['audio:C:\\recordings\\one.wav', 'record:rec-1'])
+  })
+
+  it('deletes the record even when deleting the recording file fails', async () => {
+    bridge.deleteAudioFile.mockRejectedValueOnce(new Error('file locked'))
+    bridge.historyDelete.mockResolvedValueOnce(undefined)
+
+    await expect(
+      deleteHistoryWithRecording({ id: 'rec-1', audioFilePath: 'C:\\recordings\\one.wav' }),
+    ).resolves.toBeUndefined()
+
+    expect(bridge.deleteAudioFile).toHaveBeenCalledExactlyOnceWith('C:\\recordings\\one.wav')
+    expect(bridge.historyDelete).toHaveBeenCalledExactlyOnceWith('rec-1')
+  })
+
+  it('does not touch the audio file when the record has no path', async () => {
+    bridge.historyDelete.mockResolvedValueOnce(undefined)
+
+    await deleteHistoryWithRecording({ id: 'rec-1' })
+
+    expect(bridge.deleteAudioFile).not.toHaveBeenCalled()
+    expect(bridge.historyDelete).toHaveBeenCalledExactlyOnceWith('rec-1')
+  })
+
+  it('propagates a failed history delete', async () => {
+    const failure = new Error('database locked')
+    bridge.deleteAudioFile.mockResolvedValueOnce(undefined)
+    bridge.historyDelete.mockRejectedValueOnce(failure)
+
+    await expect(
+      deleteHistoryWithRecording({ id: 'rec-1', audioFilePath: 'C:\\recordings\\one.wav' }),
+    ).rejects.toBe(failure)
   })
 })
 

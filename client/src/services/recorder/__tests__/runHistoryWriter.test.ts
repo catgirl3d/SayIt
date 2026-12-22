@@ -4,6 +4,7 @@ const harness = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
   addHistory: vi.fn(),
   deleteHistory: vi.fn(),
+  updateHistoryRecord: vi.fn(),
   saveRecordingAudio: vi.fn(),
   addRuntimeEvent: vi.fn(),
   emit: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock('@/services/store', () => ({
   ),
   addHistory: (...args: unknown[]) => harness.addHistory(...args),
   deleteHistory: (...args: unknown[]) => harness.deleteHistory(...args),
+  updateHistoryRecord: (...args: unknown[]) => harness.updateHistoryRecord(...args),
 }))
 vi.mock('@/services/audioFileService', () => ({
   saveRecordingAudio: (...args: unknown[]) => harness.saveRecordingAudio(...args),
@@ -62,6 +64,7 @@ beforeEach(() => {
   harness.settings.set('audioRetentionEnabled', true)
   harness.addHistory.mockReset().mockResolvedValue(undefined)
   harness.deleteHistory.mockReset().mockResolvedValue(undefined)
+  harness.updateHistoryRecord.mockReset().mockResolvedValue(undefined)
   harness.saveRecordingAudio.mockReset().mockResolvedValue('/audio.wav')
   harness.addRuntimeEvent.mockReset()
   harness.emit.mockReset()
@@ -142,5 +145,32 @@ describe('RunHistoryWriter', () => {
     await expect(writer.write(makeOptions())).resolves.toEqual({ status: 'disabled' })
     expect(harness.saveRecordingAudio).not.toHaveBeenCalled()
     expect(harness.addHistory).not.toHaveBeenCalled()
+  })
+
+  it('saveAnswer patches only answerText and notifies once', async () => {
+    const writer = new RunHistoryWriter(() => true)
+
+    await writer.saveAnswer('record-9', 'Paris.')
+
+    expect(harness.updateHistoryRecord).toHaveBeenCalledExactlyOnceWith('record-9', {
+      answerText: 'Paris.',
+    })
+    expect(harness.emit).toHaveBeenCalledExactlyOnceWith('history-updated')
+  })
+
+  it('saveAnswer logs a rejected update without notifying or rejecting', async () => {
+    const failure = new Error('disk full')
+    harness.updateHistoryRecord.mockRejectedValueOnce(failure)
+    const writer = new RunHistoryWriter(() => true)
+
+    await expect(writer.saveAnswer('record-9', 'Paris.')).resolves.toBeUndefined()
+
+    expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+      'warn',
+      'recorder',
+      expect.any(String),
+      { error: String(failure) },
+    )
+    expect(harness.emit).not.toHaveBeenCalled()
   })
 })

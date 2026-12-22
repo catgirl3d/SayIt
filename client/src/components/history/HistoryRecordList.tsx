@@ -410,6 +410,12 @@ function HistoryItem({
                     <span className="whitespace-pre-line">{highlightText(record.asrText, highlight)}</span>
                   </div>
                 )}
+                {record.answerText && (
+                  <div className="col-start-1 break-words text-muted-foreground">
+                    <span className="font-medium">{t('record.answerLabel')}</span>
+                    <span className="whitespace-pre-line">{highlightText(record.answerText, highlight)}</span>
+                  </div>
+                )}
                 <div className="col-span-2 flex flex-wrap items-center gap-2 text-muted-foreground">
                   {record.workMode && (
                     <>

@@ -3,7 +3,7 @@ import type { FinalResult } from '@/services/transcription'
 import { DEEPGRAM_KEYTERM_LIMIT } from '@/services/transcription/types'
 import type { UserStats } from '@/services/personalization/types'
 import type { PasteResult, ProbeResult } from '../PasteService'
-import type { RunHistoryFields } from '../runHistoryWriter'
+import type { RunHistoryFields, WriteRunHistoryResult } from '../runHistoryWriter'
 import type { RunSnapshot } from '../runContext'
 import type { ResultDeliveryOptions, ResultDeliveryPorts } from '../resultDelivery'
 
@@ -512,7 +512,7 @@ describe('ResultDelivery for Ask AI', () => {
     )
 
     expect(harness.applyTextTransforms).toHaveBeenCalledWith(question, { rawAsr: false })
-    expect(fixture.askBegin).toHaveBeenCalledWith(51, question)
+    expect(fixture.askBegin).toHaveBeenCalledWith(51, question, 'rec-1')
     expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
     expect(fixture.pasteText).not.toHaveBeenCalled()
     expect(harness.recordUsage).not.toHaveBeenCalled()
@@ -536,6 +536,22 @@ describe('ResultDelivery for Ask AI', () => {
       'Final result received',
       expect.objectContaining({ intent: 'ask' }),
     )
+  })
+
+  it.each<{ result: WriteRunHistoryResult }>([
+    { result: { status: 'disabled' } },
+    { result: { status: 'failed' } },
+  ])('starts the answer request without a record id when the history write is $result.status', async ({ result }) => {
+    const fixture = createDeliveryFixture()
+    fixture.write.mockResolvedValue(result)
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'What is this?', llmText: 'What is this?' }),
+      makeRun({ intent: 'ask' }),
+      makeOptions(),
+    )
+
+    expect(fixture.askBegin).toHaveBeenCalledWith(51, 'What is this?', null)
   })
 
   it('shows no-speech for an empty ask final without starting an answer request', async () => {
@@ -616,7 +632,7 @@ describe('ResultDelivery for Ask AI', () => {
       makeOptions(),
     )
 
-    expect(fixture.askBegin).toHaveBeenCalledWith(51, 'What is the color?')
+    expect(fixture.askBegin).toHaveBeenCalledWith(51, 'What is the color?', 'rec-1')
     expect(fixture.pasteText).not.toHaveBeenCalled()
 
     await fixture.delivery.deliver(

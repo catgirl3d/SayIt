@@ -22,7 +22,7 @@ export interface ResultDeliveryServices {
   paste: PasteService
   history: RunHistoryWriter
   settings: RecorderSettings
-  ask: { begin(runId: number, question: string): void }
+  ask: { begin(runId: number, question: string, recordId: string | null): void }
 }
 
 export interface ResultDeliveryPorts extends TextInsertionPorts {
@@ -153,7 +153,7 @@ export class ResultDelivery {
       return
     }
     if (run.intent === 'ask') {
-      this.services.ask.begin(runId, text)
+      this.services.ask.begin(runId, text, written.status === 'written' ? written.recordId : null)
       this.ports.settleRun(runId, { keepOverlay: true })
       return
     }

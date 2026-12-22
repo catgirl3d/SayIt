@@ -4,24 +4,38 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
+import type { HistoryRecord } from '@/services/store'
 import { recordShortcut, shortcutInputRoot } from '@/storybook/shortcutInputDom'
 
 const mocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
   setSetting: vi.fn(),
   getPresetShortcuts: vi.fn(),
+  listHistory: vi.fn(),
+  deleteHistoryWithRecording: vi.fn(),
+  listen: vi.fn(),
   notifyShortcutsChanged: vi.fn(),
-  state: { shortcut: '', failShortcutRead: false },
+  state: {
+    shortcut: '',
+    failShortcutRead: false,
+    historyEnabled: true,
+    answers: [] as HistoryRecord[],
+    historyUpdatedListener: null as (() => void) | null,
+  },
 }))
 
 vi.mock('@/services/store', () => ({
   getSetting: mocks.getSetting,
   setSetting: mocks.setSetting,
   getPresetShortcuts: mocks.getPresetShortcuts,
+  listHistory: mocks.listHistory,
+  deleteHistoryWithRecording: mocks.deleteHistoryWithRecording,
 }))
 vi.mock('@/services/bridge', () => ({
   beginShortcutCapture: vi.fn().mockResolvedValue(undefined),
+  copyText: vi.fn().mockResolvedValue(undefined),
   endShortcutCapture: vi.fn().mockResolvedValue(undefined),
+  listen: (...args: unknown[]) => mocks.listen(...args),
   notifyShortcutsChanged: mocks.notifyShortcutsChanged,
   onMouseShortcutCaptured: vi.fn(() => () => undefined),
   testShortcut: vi.fn().mockResolvedValue(true),
@@ -34,6 +48,7 @@ function readSetting(key: string, fallback?: unknown) {
     if (mocks.state.failShortcutRead) return Promise.reject(new Error('store read failed'))
     return Promise.resolve(mocks.state.shortcut)
   }
+  if (key === 'historyEnabled') return Promise.resolve(mocks.state.historyEnabled)
   if (key === 'cloudAi.provider') return Promise.resolve('openai')
   if (key === 'cloudAi.apiUrl') return Promise.resolve('https://api.openai.com')
   if (key === 'cloudAi.apiKey') return Promise.resolve('sk-test')
@@ -43,10 +58,26 @@ function readSetting(key: string, fallback?: unknown) {
   return Promise.resolve(getDefault(key, fallback))
 }
 
+function answerRecord(id: string, question: string, answerText: string): HistoryRecord {
+  return {
+    id,
+    timestamp: 1_700_000_000_000,
+    intent: 'ask',
+    asrText: question,
+    llmText: question,
+    answerText,
+    asrMs: 5,
+    llmMs: 10,
+    durationSec: 1,
+    charCount: question.length,
+  }
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function renderPage() {
@@ -57,13 +88,27 @@ function renderPage() {
   )
 }
 
+async function emitHistoryUpdated() {
+  await waitFor(() => expect(mocks.state.historyUpdatedListener).not.toBeNull())
+  act(() => { mocks.state.historyUpdatedListener?.() })
+}
+
 describe('AskAi page', () => {
   beforeEach(() => {
     mocks.state.shortcut = ''
     mocks.state.failShortcutRead = false
+    mocks.state.historyEnabled = true
+    mocks.state.answers = []
+    mocks.state.historyUpdatedListener = null
     mocks.getSetting.mockReset().mockImplementation(readSetting)
     mocks.getPresetShortcuts.mockReset().mockResolvedValue({})
     mocks.setSetting.mockReset().mockResolvedValue(undefined)
+    mocks.listHistory.mockReset().mockImplementation(async () => mocks.state.answers)
+    mocks.deleteHistoryWithRecording.mockReset().mockResolvedValue(undefined)
+    mocks.listen.mockReset().mockImplementation((event: string, callback: () => void) => {
+      if (event === 'history-updated') mocks.state.historyUpdatedListener = callback
+      return Promise.resolve(() => undefined)
+    })
     mocks.notifyShortcutsChanged.mockReset()
   })
 
@@ -139,6 +184,7 @@ describe('AskAi page', () => {
     expect(alert.textContent).toBe(t('askAi.loadFailed'))
     expect(screen.getByText(t('askAi.stepHold'))).toBeTruthy()
     expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
+    expect(screen.queryByText(t('askAi.historyOff'))).toBeNull()
 
     mocks.state.failShortcutRead = false
     mocks.state.shortcut = 'CommandOrControl+K'
@@ -147,5 +193,211 @@ describe('AskAi page', () => {
     expect(await screen.findByText(t('askAi.shortcutLabel'))).toBeTruthy()
     expect(screen.getByText(t('askAi.serviceLabel'))).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('lists recent answers without the steps and asks for one extra record', async () => {
+    mocks.state.answers = [answerRecord('a1', 'What is the capital of France?', 'Paris.')]
+    renderPage()
+
+    expect(await screen.findByText('What is the capital of France?')).toBeTruthy()
+    expect(screen.getByText('Paris.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: t('askAi.answersTitle') })).toBeTruthy()
+    expect(screen.getByRole('link', { name: t('askAi.allHistory') }).getAttribute('href')).toBe('/history')
+    expect(mocks.listHistory).toHaveBeenCalledWith({ answeredOnly: true, limit: 21, offset: 0 })
+    expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
+    expect(screen.queryByText(t('askAi.historyOff'))).toBeNull()
+  })
+
+  it('keeps the steps and shows no answers heading when there are no answers', async () => {
+    renderPage()
+
+    expect(await screen.findByText(t('askAi.stepHold'))).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: t('askAi.answersTitle') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('history.loadMore') })).toBeNull()
+  })
+
+  it.each([
+    { name: 'without answers', answers: [], shown: () => t('askAi.stepHold') },
+    { name: 'with answers', answers: [answerRecord('a1', 'Saved question', 'Saved answer')], shown: () => 'Saved question' },
+  ])('renders no steps, rows or list while the settings read is pending, $name', async ({ answers, shown }) => {
+    mocks.state.answers = answers
+    const pending = deferred<string>()
+    mocks.getSetting.mockImplementation((key: string, fallback?: unknown) => (
+      key === 'shortcutAsk' ? pending.promise : readSetting(key, fallback)
+    ))
+    renderPage()
+
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
+    expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
+    expect(screen.queryByRole('heading', { name: t('askAi.answersTitle') })).toBeNull()
+    expect(screen.queryByText('Saved question')).toBeNull()
+
+    await act(async () => { pending.resolve('') })
+    expect(await screen.findByText(shown())).toBeTruthy()
+    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+  })
+
+  it('renders no steps, rows or History note while the answers read is pending', async () => {
+    mocks.state.historyEnabled = false
+    const pending = deferred<HistoryRecord[]>()
+    mocks.listHistory.mockImplementationOnce(() => pending.promise)
+    renderPage()
+
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
+    expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
+    expect(screen.queryByText(t('askAi.historyOff'))).toBeNull()
+
+    await act(async () => { pending.resolve([]) })
+    expect(await screen.findByText(t('askAi.stepHold'))).toBeTruthy()
+    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+    expect(await screen.findByText(t('askAi.historyOff'))).toBeTruthy()
+  })
+
+  it('shows 20 of 21 answers and loads the rest on Load more', async () => {
+    mocks.state.answers = Array.from({ length: 21 }, (_, index) => (
+      answerRecord(`a${index + 1}`, `Question ${index + 1}`, `Answer ${index + 1}`)
+    ))
+    mocks.listHistory.mockImplementation(async (query?: { limit?: number }) => (
+      mocks.state.answers.slice(0, query?.limit ?? 20)
+    ))
+    renderPage()
+
+    expect(await screen.findByText('Question 20')).toBeTruthy()
+    expect(screen.queryByText('Question 21')).toBeNull()
+    expect(mocks.listHistory).toHaveBeenCalledWith({ answeredOnly: true, limit: 21, offset: 0 })
+
+    fireEvent.click(screen.getByRole('button', { name: t('history.loadMore') }))
+
+    expect(await screen.findByText('Question 21')).toBeTruthy()
+    expect(mocks.listHistory).toHaveBeenLastCalledWith({ answeredOnly: true, limit: 41, offset: 0 })
+    expect(screen.queryByRole('button', { name: t('history.loadMore') })).toBeNull()
+  })
+
+  it('reloads on history-updated and hides the steps once an answer arrives', async () => {
+    renderPage()
+    expect(await screen.findByText(t('askAi.stepHold'))).toBeTruthy()
+
+    mocks.state.answers = [answerRecord('a1', 'New question', 'New answer')]
+    await emitHistoryUpdated()
+
+    expect(await screen.findByText('New question')).toBeTruthy()
+    expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
+    expect(screen.getByRole('heading', { name: t('askAi.answersTitle') })).toBeTruthy()
+  })
+
+  it('ignores an older read that finishes after a newer one', async () => {
+    const older = deferred<HistoryRecord[]>()
+    const newer = deferred<HistoryRecord[]>()
+    mocks.listHistory
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => newer.promise)
+    renderPage()
+
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalledTimes(1))
+    await emitHistoryUpdated()
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalledTimes(2))
+    await act(async () => { newer.resolve([answerRecord('new', 'Newer question', 'Newer answer')]) })
+    expect(await screen.findByText('Newer question')).toBeTruthy()
+
+    await act(async () => { older.resolve([answerRecord('old', 'Older question', 'Older answer')]) })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByText('Newer question')).toBeTruthy()
+    expect(screen.queryByText('Older question')).toBeNull()
+  })
+
+  it('keeps the newer list when an older read rejects late', async () => {
+    const older = deferred<HistoryRecord[]>()
+    const newer = deferred<HistoryRecord[]>()
+    mocks.listHistory
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => newer.promise)
+    renderPage()
+
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalledTimes(1))
+    await emitHistoryUpdated()
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalledTimes(2))
+    await act(async () => { newer.resolve([answerRecord('new', 'Newer question', 'Newer answer')]) })
+    expect(await screen.findByText('Newer question')).toBeTruthy()
+
+    await act(async () => { older.reject(new Error('stale read failed')) })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByText('Newer question')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows an alert when loading answers fails, keeps the shortcut row and recovers on Retry', async () => {
+    mocks.state.answers = [answerRecord('a1', 'Saved question', 'Saved answer')]
+    mocks.listHistory.mockRejectedValueOnce(new Error('history unavailable'))
+    renderPage()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(t('askAi.answersLoadFailed'))
+    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+    expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
+    expect(screen.queryByText('Saved question')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: t('common.retry') }))
+
+    expect(await screen.findByText('Saved question')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+  })
+
+  it('deletes an answer and reloads the list', async () => {
+    const record = answerRecord('a1', 'Delete me?', 'Delete me answer.')
+    mocks.state.answers = [record]
+    mocks.deleteHistoryWithRecording.mockImplementation(async (target: HistoryRecord) => {
+      mocks.state.answers = mocks.state.answers.filter((item) => item.id !== target.id)
+    })
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: t('record.delete') }))
+
+    await waitFor(() => expect(screen.queryByText('Delete me?')).toBeNull())
+    expect(mocks.deleteHistoryWithRecording).toHaveBeenCalledWith(record)
+    expect(await screen.findByText(t('askAi.stepHold'))).toBeTruthy()
+  })
+
+  it('keeps the row and shows an alert when deleting fails, then clears it on the next success', async () => {
+    const record = answerRecord('a1', 'Delete me?', 'Delete me answer.')
+    mocks.state.answers = [record, answerRecord('a2', 'Keep me?', 'Keep me answer.')]
+    mocks.deleteHistoryWithRecording.mockRejectedValueOnce(new Error('database locked'))
+    renderPage()
+
+    fireEvent.click((await screen.findAllByRole('button', { name: t('record.delete') }))[0])
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(t('askAi.deleteFailed'))
+    expect(screen.getByText('Delete me?')).toBeTruthy()
+    expect(screen.getByText('Keep me?')).toBeTruthy()
+
+    mocks.deleteHistoryWithRecording.mockImplementation(async (target: HistoryRecord) => {
+      mocks.state.answers = mocks.state.answers.filter((item) => item.id !== target.id)
+    })
+    fireEvent.click(screen.getAllByRole('button', { name: t('record.delete') })[0])
+
+    await waitFor(() => expect(screen.queryByText('Delete me?')).toBeNull())
+    expect(screen.getByText('Keep me?')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('shows the History-off note linking to General and keeps older answers', async () => {
+    mocks.state.historyEnabled = false
+    mocks.state.answers = [answerRecord('a1', 'Old question', 'Old answer')]
+    const first = renderPage()
+
+    expect(await screen.findByText(t('askAi.historyOff'))).toBeTruthy()
+    expect(screen.getByRole('link', { name: t('askAi.historyEnable') }).getAttribute('href')).toBe('/general')
+    expect(screen.getByText('Old question')).toBeTruthy()
+    first.unmount()
+
+    mocks.state.answers = []
+    renderPage()
+    expect(await screen.findByText(t('askAi.historyOff'))).toBeTruthy()
+    expect(screen.getByRole('link', { name: t('askAi.historyEnable') }).getAttribute('href')).toBe('/general')
   })
 })

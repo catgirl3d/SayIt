@@ -133,15 +133,21 @@ pub fn usage_clear(storage: State<Storage>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn history_list(query: Option<Value>, storage: State<Storage>) -> Result<Vec<Value>, String> {
-    let (keyword, favorite_only, limit, offset) = parse_history_query(&query);
+    let (keyword, favorite_only, answered_only, limit, offset) = parse_history_query(&query);
     storage
-        .history_list(keyword.as_deref(), favorite_only, limit, offset)
+        .history_list(
+            keyword.as_deref(),
+            favorite_only,
+            answered_only,
+            limit,
+            offset,
+        )
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn history_count(query: Option<Value>, storage: State<Storage>) -> Result<i64, String> {
-    let (keyword, favorite_only, _, _) = parse_history_query(&query);
+    let (keyword, favorite_only, _, _, _) = parse_history_query(&query);
     storage
         .history_count(keyword.as_deref(), favorite_only)
         .map_err(|e| e.to_string())
@@ -195,7 +201,9 @@ pub fn history_clear(storage: State<Storage>) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_history_query(query: &Option<Value>) -> (Option<String>, bool, Option<i64>, Option<i64>) {
+fn parse_history_query(
+    query: &Option<Value>,
+) -> (Option<String>, bool, bool, Option<i64>, Option<i64>) {
     match query {
         Some(v) => {
             let keyword = v
@@ -206,10 +214,38 @@ fn parse_history_query(query: &Option<Value>) -> (Option<String>, bool, Option<i
                 .get("favoriteOnly")
                 .and_then(|f| f.as_bool())
                 .unwrap_or(false);
+            let answered_only = v
+                .get("answeredOnly")
+                .and_then(|a| a.as_bool())
+                .unwrap_or(false);
             let limit = v.get("limit").and_then(|l| l.as_i64());
             let offset = v.get("offset").and_then(|o| o.as_i64());
-            (keyword, favorite_only, limit, offset)
+            (keyword, favorite_only, answered_only, limit, offset)
         }
-        None => (None, false, None, None),
+        None => (None, false, false, None, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_history_query_reads_answered_only() {
+        let (_, _, answered_only, _, _) =
+            parse_history_query(&Some(json!({ "answeredOnly": true })));
+        assert!(answered_only);
+
+        let (_, _, answered_only, _, _) =
+            parse_history_query(&Some(json!({ "answeredOnly": false })));
+        assert!(!answered_only);
+
+        let (_, _, answered_only, _, _) =
+            parse_history_query(&Some(json!({ "keyword": "question" })));
+        assert!(!answered_only);
+
+        let (_, _, answered_only, _, _) = parse_history_query(&None);
+        assert!(!answered_only);
     }
 }
