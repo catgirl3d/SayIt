@@ -95,6 +95,11 @@ function invokedCommands(): string[] {
     .filter((command) => command !== 'append_debug_log')
 }
 
+async function chooseRecordAction(key: 'record.reprocess' | 'record.delete'): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: t('record.more') }))
+  fireEvent.click(screen.getByRole('menuitem', { name: t(key) }))
+}
+
 describe('history export attempt handling', () => {
   beforeEach(() => {
     mocks.listHistory.mockReset().mockResolvedValue([])
@@ -1362,8 +1367,7 @@ describe('history rerun failure feedback', () => {
     vi.mocked(bridge.readAudioPcm).mockRejectedValue('missing')
     render(createElement(History))
 
-    fireEvent.click(await screen.findByRole('button', { name: t('record.details') }))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.reprocess') }))
+    await chooseRecordAction('record.reprocess')
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(
@@ -1372,7 +1376,8 @@ describe('history rerun failure feedback', () => {
     expect(bridge.readAudioPcm).toHaveBeenCalledWith(missingAudioRecord.audioFilePath)
     expect(invokedCommands()).not.toContain('cloud_transcribe')
     expect(mocks.updateHistoryRecord).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
+    fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+    expect(screen.getByRole('menuitem', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
   })
 
   it('sends the exact PCM bytes to the selected ASR command', async () => {
@@ -1388,8 +1393,7 @@ describe('history rerun failure feedback', () => {
     ))
 
     render(createElement(History))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.details') }))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.reprocess') }))
+    await chooseRecordAction('record.reprocess')
 
     await waitFor(() => expect(mocks.updateHistoryRecord).toHaveBeenCalled())
     expect(mocks.invoke).toHaveBeenCalledWith('cloud_transcribe', {
@@ -1438,15 +1442,15 @@ describe('history rerun failure feedback', () => {
     const originalText = missingAudioRecord.llmText
 
     render(createElement(History))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.details') }))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.reprocess') }))
+    await chooseRecordAction('record.reprocess')
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(t('record.reprocessFailed', { reason: t(key) }))
     expect(invokedCommands()).not.toContain('cloud_transcribe')
     expect(mocks.updateHistoryRecord).not.toHaveBeenCalled()
     expect(screen.getAllByText(originalText).length).toBeGreaterThan(0)
-    expect(screen.getByRole('button', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
+    fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+    expect(screen.getByRole('menuitem', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
   })
 
   it('shows an unknown read failure as is without starting ASR or changing the record', async () => {
@@ -1456,8 +1460,7 @@ describe('history rerun failure feedback', () => {
     vi.mocked(bridge.readAudioPcm).mockRejectedValue(new Error('read_audio_pcm returned a non-ArrayBuffer response'))
 
     render(createElement(History))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.details') }))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.reprocess') }))
+    await chooseRecordAction('record.reprocess')
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(
@@ -1465,7 +1468,8 @@ describe('history rerun failure feedback', () => {
     )
     expect(invokedCommands()).not.toContain('cloud_transcribe')
     expect(mocks.updateHistoryRecord).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
+    fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+    expect(screen.getByRole('menuitem', { name: t('record.reprocess') })).toHaveProperty('disabled', false)
   })
 })
 
@@ -1507,7 +1511,7 @@ describe('history delete with recording', () => {
     })
 
     render(createElement(History))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.delete') }))
+    await chooseRecordAction('record.delete')
 
     await waitFor(() => expect(mocks.deleteAudioFile).toHaveBeenCalledWith(record.audioFilePath))
     expect(mocks.historyDelete).not.toHaveBeenCalled()

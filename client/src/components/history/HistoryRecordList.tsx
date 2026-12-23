@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Trash2, VolumeX, Star, Play, Pause, RotateCcw, Loader2, Download, Copy, X, FolderOpen, Pencil, ChevronDown, ChevronUp, SpellCheck } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Trash2, VolumeX, Star, RotateCcw, Loader2, Download, Copy, X, FolderOpen, Pencil, ChevronDown, ChevronUp, SpellCheck, Ellipsis } from 'lucide-react'
+import { MenuButton, type MenuItem } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SuccessCheck } from '@/components/ui/success-check'
 import { Card, CardContent } from '@/components/ui/card'
@@ -15,6 +16,7 @@ import { historyAiNotAppliedDisplay, historyFailureReasonDisplay } from '@/i18n/
 import { addRuntimeEvent } from '@/services/debugLog'
 import { useRecordingPlayback } from './useRecordingPlayback'
 import { AudioProgressBar } from './AudioProgressBar'
+import { RecordingPlayButton } from './RecordingPlayButton'
 import { AsrCorrectionDialog } from './AsrCorrectionDialog'
 import { groupByDay } from './dayGroups'
 
@@ -132,8 +134,13 @@ function HistoryItem({
   const [downloadMessage, setDownloadMessage] = useState('')
   const downloadResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [copied, setCopied] = useState(false)
+  const [answerCopied, setAnswerCopied] = useState(false)
   const [correcting, setCorrecting] = useState(false)
-  const playback = useRecordingPlayback(record.audioFilePath)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const playback = useRecordingPlayback(
+    record.audioFilePath,
+    record.audioDurationSec || record.durationSec || 0,
+  )
 
   const scheduleDownloadReset = useCallback((delay: number) => {
     if (downloadResetTimerRef.current !== null) clearTimeout(downloadResetTimerRef.current)
@@ -168,6 +175,16 @@ function HistoryItem({
     onSaveAsrCorrection && record.workMode === 'server' && record.asrText && !isEmpty && record.audioFilePath,
   )
   const asrCorrectionSubmitted = Boolean(record.asrCorrectionId)
+  // Often the final text is the transcript itself, and then a second copy says nothing new.
+  const showRawTranscript = !isEmpty && Boolean(record.asrText) && record.asrText.trim() !== text.trim()
+
+  const copyAnswer = () => {
+    if (!record.answerText || window.getSelection()?.toString().trim()) return
+    void bridge.copyText(record.answerText).then(() => {
+      setAnswerCopied(true)
+      setTimeout(() => setAnswerCopied(false), 1500)
+    })
+  }
 
   const handleReprocess = useCallback(async () => {
     if (!onReprocess || reprocessing) return
@@ -254,6 +271,69 @@ function HistoryItem({
   }, [record.audioFilePath, record.timestamp, downloading, scheduleDownloadReset])
 
   const open = expanded
+  const busy = reprocessing || downloading
+
+  const actions: MenuItem[] = []
+  if (!isEmpty && onEdit && !editing) {
+    actions.push({ key: 'edit', label: t('record.edit'), icon: Pencil, onSelect: startEdit })
+  }
+  if (record.audioFilePath && onReprocess) {
+    actions.push({
+      key: 'reprocess',
+      label: t('record.reprocess'),
+      icon: RotateCcw,
+      disabled: reprocessing,
+      onSelect: () => { void handleReprocess() },
+    })
+  }
+  if (canCorrectAsr) {
+    actions.push({
+      key: 'correct',
+      label: asrCorrectionSubmitted ? t('asrCorrection.entrySubmitted') : t('asrCorrection.entry'),
+      icon: SpellCheck,
+      iconClassName: asrCorrectionSubmitted ? 'text-success' : undefined,
+      onSelect: () => setCorrecting(true),
+    })
+  }
+  if (record.audioFilePath) {
+    actions.push({
+      key: 'download',
+      label: t('record.downloadAudio'),
+      icon: Download,
+      disabled: downloading,
+      onSelect: () => { void handleDownloadAudio() },
+    })
+  }
+  actions.push({ key: 'delete', label: t('record.delete'), icon: Trash2, destructive: true, onSelect: onDelete })
+
+  const facts: Array<{ key: string; text: string; className?: string; hint?: string }> = []
+  if (record.workMode) {
+    facts.push({
+      key: 'mode',
+      text: record.workMode === 'server' ? t('record.modeServer') : record.workMode === 'cloud_api' ? t('record.modeCloudApi') : t('record.modeLocal'),
+    })
+    // 'server' stands for the server's own engine, which the mode above already names.
+    if (record.asrProvider && record.asrProvider !== 'server') {
+      facts.push({ key: 'asr', text: `ASR: ${asrProviderDisplay(record.asrProvider)}` })
+    }
+    if (record.aiProvider && record.aiProvider !== 'server' && aiApplied) {
+      facts.push({ key: 'ai', text: `AI: ${record.aiProvider}${record.aiModel ? ` (${record.aiModel})` : ''}` })
+    }
+    if (aiNotApplied) {
+      facts.push({ key: 'ai-not-applied', text: aiNotApplied, className: 'text-amber-600 dark:text-amber-400' })
+    }
+  }
+  // The play button shows the length of a kept recording.
+  if (!record.audioFilePath) {
+    facts.push({ key: 'length', text: t('record.voiceLength', { sec: voiceDurationSec.toFixed(1) }) })
+  }
+  if (record.asrMs + record.llmMs > 0) {
+    facts.push({
+      key: 'time',
+      text: t('record.recognizeTime', { total: ((record.asrMs + record.llmMs) / 1000).toFixed(1) }),
+      hint: t('record.recognizeBreakdown', { asr: record.asrMs, llm: record.llmMs }),
+    })
+  }
 
   return (
     <div
@@ -294,7 +374,7 @@ function HistoryItem({
               </div>
             ) : (
               <div
-                className="cursor-pointer text-sm leading-relaxed text-foreground/75 select-text transition-colors hover:text-foreground"
+                className={`cursor-pointer text-sm leading-relaxed select-text transition-colors hover:text-foreground ${open ? 'text-foreground' : 'text-foreground/75'}`}
                 onClick={() => {
                   const selection = window.getSelection()
                   if (selection && selection.toString().trim()) return
@@ -326,7 +406,8 @@ function HistoryItem({
             )}
           </div>
 
-          <div className={`flex h-fit shrink-0 self-start gap-0.5 transition-opacity group-hover:opacity-100 ${open ? 'opacity-100' : 'opacity-0'}`}>
+          {/* The open menu is a portal, so the pointer over it does not hover the row. */}
+          <div className={`flex h-fit shrink-0 self-start gap-0.5 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 ${open || menuOpen || busy ? 'opacity-100' : 'opacity-0'}`}>
             {!isEmpty && (
               <Tooltip content={copied ? t('record.copied') : t('record.copyText')} forceVisible={copied}>
                 <button
@@ -360,6 +441,12 @@ function HistoryItem({
               </Tooltip>
             )}
 
+            <MenuButton label={t('record.more')} items={actions} open={menuOpen} onOpenChange={setMenuOpen}>
+              {busy
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                : <Ellipsis className="h-3.5 w-3.5 text-muted-foreground" />}
+            </MenuButton>
+
             <Tooltip content={expanded ? t('record.collapse') : t('record.expand')}>
               <button
                 onClick={() => setExpanded(!expanded)}
@@ -370,16 +457,6 @@ function HistoryItem({
                 {expanded
                   ? <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
                   : <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />}
-              </button>
-            </Tooltip>
-
-            <Tooltip content={t('record.deleteRecord')}>
-              <button
-                onClick={onDelete}
-                className="rounded p-1 hover:bg-accent"
-                aria-label={t('record.delete')}
-              >
-                <Trash2 className="h-3.5 w-3.5 text-destructive" />
               </button>
             </Tooltip>
           </div>
@@ -395,165 +472,77 @@ function HistoryItem({
             aria-hidden={!open}
           >
             <div className="col-span-2 grid grid-cols-subgrid overflow-hidden">
-              <div className="col-span-2 mt-2 grid grid-cols-subgrid gap-y-2 text-xs">
-                {/* 空结果的成因。折叠行只能显示「无有效声音」，真实原因（额度耗尽、
-                    资源未开通、服务端断连、文本处理清空）放这里。老记录没有这个字段。 */}
+              <div className="col-span-2 mt-2 grid grid-cols-subgrid gap-y-2.5 text-xs">
+                {/* Why the result is empty. The collapsed row can only say "No speech detected"; the
+                    real cause (quota used up, resource not enabled, server disconnected, text
+                    processing left nothing) goes here. Old records do not have this field. */}
                 {isEmpty && (record.failReasonCode || record.failReason) && (
                   <div className="col-span-2 text-muted-foreground">
-                    <span className="font-medium">{t('record.reasonLabel')}</span>
+                    <span className="font-medium">{t('record.reasonLabel')}</span>{' '}
                     <span className="whitespace-pre-line break-words">{historyFailureReasonDisplay(record)}</span>
                   </div>
                 )}
-                {!isEmpty && record.asrText && (
-                  <div className="text-muted-foreground">
-                    <span className="font-medium">{t('record.asrLabel')}</span>
-                    <span className="whitespace-pre-line">{highlightText(record.asrText, highlight)}</span>
-                  </div>
-                )}
                 {record.answerText && (
-                  <div className="col-start-1 break-words text-muted-foreground">
-                    <span className="font-medium">{t('record.answerLabel')}</span>
+                  <div
+                    className="col-start-1 cursor-pointer select-text break-words text-sm leading-relaxed text-foreground/75 transition-colors hover:text-foreground"
+                    onClick={copyAnswer}
+                  >
+                    <span className="sr-only">{t('record.answerLabel')} </span>
                     <span className="whitespace-pre-line">{highlightText(record.answerText, highlight)}</span>
+                    {answerCopied && <SuccessCheck className="ml-1.5 inline-block h-3.5 w-3.5 text-success" />}
                   </div>
                 )}
-                <div className="col-span-2 flex flex-wrap items-center gap-2 text-muted-foreground">
-                  {record.workMode && (
-                    <>
-                      <span className="rounded border border-border px-1.5 py-0.5 text-xs">
-                        {record.workMode === 'server' ? t('record.modeServer') : record.workMode === 'cloud_api' ? t('record.modeCloudApi') : t('record.modeLocal')}
-                      </span>
-                      {record.asrProvider && (
-                        <span className="text-xs">ASR: {asrProviderDisplay(record.asrProvider)}</span>
-                      )}
-                      {record.aiProvider && record.aiProvider !== 'server' && aiApplied && (
-                        <span className="text-xs">
-                          AI: {record.aiProvider}{record.aiModel ? ` (${record.aiModel})` : ''}
-                        </span>
-                      )}
-                      {aiNotApplied && (
-                        <span className="text-xs text-amber-600 dark:text-amber-400">{aiNotApplied}</span>
-                      )}
-                      <span className="text-border">|</span>
-                    </>
-                  )}
-                  <span>{t('record.voiceLength', { sec: voiceDurationSec.toFixed(1) })}</span>
-                  <span className="text-border">|</span>
-                  <span>{t('record.recognizeTime', { total: ((record.asrMs + record.llmMs) / 1000).toFixed(1), asr: record.asrMs, llm: record.llmMs })}</span>
-
-                  {/* 四个操作按钮单独收成一组：它们原来和左边的文字共用外层的 gap-2(8px)，
-                      按钮之间也就被撑到 8px，比右上角那排（gap-0.5）散得多。
-                      这里组内用 gap-0.5 与上排统一，组与文字之间仍由外层的 gap-2 分隔。 */}
-                  <div className="flex items-center gap-0.5">
-                    {!isEmpty && onEdit && !editing && (
-                      <Tooltip content={t('record.editText')}>
-                        <button
-                          type="button"
-                          onClick={startEdit}
-                          className="relative top-[0.5px] flex h-7 w-7 items-center justify-center rounded p-1.5 hover:bg-accent"
-                          aria-label={t('record.edit')}
-                        >
-                          <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
-                        </button>
-                      </Tooltip>
-                    )}
-                    {record.audioFilePath && (
-                      <Tooltip content={playback.playing ? t('record.pause') : t('record.play')}>
-                        <button
-                          type="button"
-                          onClick={() => { void playback.toggle() }}
-                          disabled={playback.loading}
-                          className="relative top-[0.5px] flex h-7 w-7 items-center justify-center rounded p-1.5 hover:bg-accent disabled:opacity-50"
-                          aria-label={playback.playing ? t('record.pause') : t('record.play')}
-                        >
-                          {playback.loading ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                          ) : playback.playing ? (
-                            <Pause className="h-3.5 w-3.5 text-primary" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5 text-muted-foreground" />
-                          )}
-                        </button>
-                      </Tooltip>
-                    )}
-                    {record.audioFilePath && (
-                      <Tooltip content={downloadStatus === 'ok' ? t('record.savedTo', { path: downloadPath }) : downloadStatus === 'fail' ? t('record.downloadFailed', { message: downloadMessage }) : t('record.downloadAudio')}>
-                        <button
-                          type="button"
-                          onClick={() => { void handleDownloadAudio() }}
-                          disabled={downloading}
-                          className="relative top-[0.5px] flex h-7 w-7 items-center justify-center rounded p-1.5 hover:bg-accent disabled:opacity-50"
-                          aria-label={t('record.downloadAudio')}
-                        >
-                          {downloading ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                          ) : downloadStatus === 'ok' ? (
-                            <SuccessCheck className="h-3.5 w-3.5 text-success" />
-                          ) : downloadStatus === 'fail' ? (
-                            <X className="h-3.5 w-3.5 text-destructive" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5 text-muted-foreground" />
-                          )}
-                        </button>
-                      </Tooltip>
-                    )}
-                    {canCorrectAsr && (
-                      <Tooltip content={asrCorrectionSubmitted ? t('asrCorrection.entrySubmitted') : t('asrCorrection.entry')}>
-                        <button
-                          type="button"
-                          onClick={() => setCorrecting(true)}
-                          className="relative top-[0.5px] flex h-7 w-7 items-center justify-center rounded p-1.5 hover:bg-accent"
-                          aria-label={asrCorrectionSubmitted ? t('asrCorrection.entrySubmitted') : t('asrCorrection.entry')}
-                        >
-                          <SpellCheck className={`h-3.5 w-3.5 ${asrCorrectionSubmitted ? 'text-success' : 'text-muted-foreground'}`} />
-                        </button>
-                      </Tooltip>
-                    )}
-                    {record.audioFilePath && onReprocess && (
-                      <Tooltip content={t('record.reprocess')}>
-                        <button
-                          type="button"
-                          onClick={() => { void handleReprocess() }}
-                          disabled={reprocessing}
-                          className="relative top-[0.5px] flex h-7 w-7 items-center justify-center rounded p-1.5 hover:bg-accent disabled:opacity-50"
-                          aria-label={t('record.reprocess')}
-                        >
-                          {reprocessing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                          ) : (
-                            <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
-                          )}
-                        </button>
-                      </Tooltip>
-                    )}
+                {showRawTranscript && (
+                  <div className="col-start-1 break-words leading-relaxed text-muted-foreground">
+                    <p className="font-medium">{t('record.asrLabel')}</p>
+                    <p className="whitespace-pre-line">{highlightText(record.asrText, highlight)}</p>
+                  </div>
+                )}
+                <div className="col-span-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pb-1 text-muted-foreground">
+                  {record.audioFilePath && <RecordingPlayButton playback={playback} />}
+                  <div>
+                    {facts.map(({ key, text: factText, className, hint }, index) => (
+                      <Fragment key={key}>
+                        {index > 0 && <span aria-hidden="true">{' · '}</span>}
+                        {hint
+                          ? <Tooltip content={hint}><span>{factText}</span></Tooltip>
+                          : <span className={className}>{factText}</span>}
+                      </Fragment>
+                    ))}
                   </div>
                 </div>
-                {downloadStatus === 'ok' && downloadPath && (
-                  <div className="col-span-2 mt-1 flex items-center gap-2 text-xs text-success break-all">
-                    <span className="min-w-0 truncate">{t('record.savedTo', { path: downloadPath })}</span>
-                    <button
-                      onClick={() => { void invoke('reveal_file_in_folder', { filePath: downloadPath }) }}
-                      className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      aria-label={t('record.openFolder')}
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-                {downloadStatus === 'fail' && downloadMessage && (
-                  <div className="col-span-2 mt-1 text-xs text-destructive break-all">
-                    {t('record.downloadFailed', { message: downloadMessage })}
-                  </div>
-                )}
-                {reprocessError && !reprocessing && (
-                  <div role="alert" className="col-span-2 mt-1 text-xs text-destructive break-all">
-                    {t('record.reprocessFailed', { reason: reprocessError })}
-                  </div>
-                )}
-                {/* 音频进度条 + 倍速 */}
-                {playback.ready && <AudioProgressBar playback={playback} className="col-span-2 mt-2" />}
+                {/* Progress bar and playback speed */}
+                {playback.ready && <AudioProgressBar playback={playback} className="col-span-2" />}
               </div>
             </div>
           </div>
+
+          {/* Outcomes of the menu actions. The menu works on a collapsed row too, so they stay
+              outside the details above, which are hidden then. */}
+          {downloadStatus === 'ok' && downloadPath && (
+            <div className="col-span-2 mt-1.5 flex items-center gap-1.5 text-xs text-success">
+              <SuccessCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{t('record.savedTo', { path: downloadPath })}</span>
+              <button
+                onClick={() => { void invoke('reveal_file_in_folder', { filePath: downloadPath }) }}
+                className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                aria-label={t('record.openFolder')}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          {downloadStatus === 'fail' && downloadMessage && (
+            <div className="col-span-2 mt-1.5 flex items-start gap-1.5 text-xs text-destructive">
+              <X className="mt-px h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{t('record.downloadFailed', { message: downloadMessage })}</span>
+            </div>
+          )}
+          {reprocessError && !reprocessing && (
+            <div role="alert" className="col-span-2 mt-1.5 break-words text-xs text-destructive">
+              {t('record.reprocessFailed', { reason: reprocessError })}
+            </div>
+          )}
         </div>
       </div>
 

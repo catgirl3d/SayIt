@@ -23,6 +23,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Speech Recognition and Models
 - Canary 1B v2 is now recommended for Ukrainian.
 
+#### History
+- Opened History entries are easier to read. Less common actions, including Delete, are now in a "More actions" menu, the raw transcript appears only when it differs from the text, and the play button shows the length of the recording.
+
 ### Fixed
 #### AI Processing
 - When your AI service fails to edit selected text, the notice now says that the selected text was left unchanged. Before, it claimed that unprocessed text had been inserted.

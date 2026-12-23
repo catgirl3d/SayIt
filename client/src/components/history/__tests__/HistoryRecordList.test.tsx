@@ -24,6 +24,11 @@ function record(overrides: Partial<HistoryRecord> = {}): HistoryRecord {
   }
 }
 
+function chooseAction(name: string) {
+  fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+  fireEvent.click(screen.getByRole('menuitem', { name }))
+}
+
 describe('history AI execution mark', () => {
   afterEach(() => setLocale('en'))
 
@@ -93,7 +98,7 @@ describe('history rerun failures', () => {
   })
   afterEach(() => setLocale('en'))
 
-  async function startRerun(onReprocess: () => Promise<void>) {
+  function startRerun(onReprocess: () => Promise<void>) {
     render(
       <HistoryRecordList
         records={[record({ audioFilePath: 'C:\\recordings\\one.wav' })]}
@@ -101,12 +106,11 @@ describe('history rerun failures', () => {
         onReprocess={onReprocess}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
-    fireEvent.click(await screen.findByRole('button', { name: t('record.reprocess') }))
+    chooseAction(t('record.reprocess'))
   }
 
   it('shows why a rerun failed and records the reason in the runtime log', async () => {
-    await startRerun(() => Promise.reject('sayit_error:provider_timeout:Retranscription timed out'))
+    startRerun(() => Promise.reject('sayit_error:provider_timeout:Retranscription timed out'))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(
@@ -120,11 +124,27 @@ describe('history rerun failures', () => {
     })
   })
 
+  it('shows progress on the menu button of a collapsed row and the error outside the hidden details', async () => {
+    let fail!: (reason: string) => void
+    startRerun(() => new Promise<void>((_, reject) => { fail = reject }))
+
+    const more = screen.getByRole('button', { name: t('record.more') })
+    expect(more.querySelector('.animate-spin')).not.toBeNull()
+    fireEvent.click(more)
+    expect(screen.getByRole('menuitem', { name: t('record.reprocess') })).toHaveProperty('disabled', true)
+
+    await act(async () => { fail('no signal') })
+
+    expect(more.querySelector('.animate-spin')).toBeNull()
+    expect(screen.getByRole('button', { name: t('record.details') }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('alert').closest('[aria-hidden="true"]')).toBeNull()
+  })
+
   it.each([
     { label: 'an empty string', rejection: '' },
     { label: 'an empty envelope detail', rejection: 'sayit_error:provider_timeout:' },
   ])('shows a fallback reason for $label', async ({ rejection }) => {
-    await startRerun(() => Promise.reject(rejection))
+    startRerun(() => Promise.reject(rejection))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(
@@ -146,7 +166,6 @@ describe('history recording downloads', () => {
     const audioFilePath = 'C:\\recordings\\one.wav'
     const item = record({ timestamp, audioFilePath })
     const { container } = render(<HistoryRecordList records={[item]} onDelete={() => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
     return { item, audioFilePath, container }
   }
 
@@ -155,7 +174,7 @@ describe('history recording downloads', () => {
     const savedPath = 'C:\\Users\\Storybook\\Downloads\\sayit_20261025_101112.wav'
     invokeMock.mockResolvedValueOnce(savedPath)
 
-    fireEvent.click(await screen.findByRole('button', { name: t('record.downloadAudio') }))
+    chooseAction(t('record.downloadAudio'))
 
     expect(invokeMock).toHaveBeenCalledWith('save_recording_to_downloads', {
       filePath: audioFilePath,
@@ -166,7 +185,6 @@ describe('history recording downloads', () => {
     expect(item).toEqual(expect.objectContaining({ audioFilePath }))
     expect(await screen.findByText(t('record.savedTo', { path: savedPath }))).toBeTruthy()
     expect(container.querySelector('.success-check')).not.toBeNull()
-    expect(container.querySelector('.lucide-download')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: t('record.openFolder') }))
     expect(invokeMock).toHaveBeenCalledWith('reveal_file_in_folder', { filePath: savedPath })
     expect(screen.queryByRole('alert')).toBeNull()
@@ -182,7 +200,7 @@ describe('history recording downloads', () => {
     const { item, audioFilePath, container } = renderDownloadRecord()
     const before = { ...item }
 
-    fireEvent.click(await screen.findByRole('button', { name: t('record.downloadAudio') }))
+    chooseAction(t('record.downloadAudio'))
 
     expect(await screen.findByText(t(key), { exact: false })).toBeTruthy()
     expect(item).toEqual(before)
@@ -195,21 +213,22 @@ describe('history recording downloads', () => {
     })
   })
 
-  it('remounts the download icon when the success state resets', async () => {
+  it('removes the saved line after five seconds', async () => {
     vi.useFakeTimers()
     try {
+      invokeMock.mockResolvedValueOnce('C:\\Downloads\\one.wav')
       const { container } = renderDownloadRecord()
 
-      fireEvent.click(screen.getByRole('button', { name: t('record.downloadAudio') }))
+      chooseAction(t('record.downloadAudio'))
       await act(async () => { await Promise.resolve() })
 
       expect(container.querySelector('.success-check')).not.toBeNull()
-      expect(container.querySelector('.lucide-download')).toBeNull()
+      expect(screen.getByText(t('record.savedTo', { path: 'C:\\Downloads\\one.wav' }))).toBeTruthy()
 
       act(() => { vi.advanceTimersByTime(5000) })
 
       expect(container.querySelector('.success-check')).toBeNull()
-      expect(container.querySelector('.lucide-download')).not.toBeNull()
+      expect(screen.queryByText(t('record.savedTo', { path: 'C:\\Downloads\\one.wav' }))).toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -234,11 +253,109 @@ describe('history copy success', () => {
   })
 })
 
-describe('history Ask AI answer', () => {
-  afterEach(() => setLocale('en'))
+describe('history record menu', () => {
+  beforeEach(() => setLocale('en'))
 
-  it('shows the answer with the search highlight in the wide column of the details', () => {
+  it('offers every action that fits a server record with a recording', () => {
+    render(
+      <HistoryRecordList
+        records={[record({ workMode: 'server', audioFilePath: 'C:\\recordings\\one.wav' })]}
+        onDelete={() => undefined}
+        onEdit={() => undefined}
+        onReprocess={() => undefined}
+        onSaveAsrCorrection={() => undefined}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+
+    expect(screen.getAllByRole('menuitem').map((node) => node.textContent)).toEqual([
+      t('record.edit'),
+      t('record.reprocess'),
+      t('asrCorrection.entry'),
+      t('record.downloadAudio'),
+      t('record.delete'),
+    ])
+  })
+
+  it.each(['cloud_api', 'local'] as const)('never offers to send the recording of a %s record as a correction', (workMode) => {
+    render(
+      <HistoryRecordList
+        records={[record({ workMode, audioFilePath: 'C:\\recordings\\one.wav' })]}
+        onDelete={() => undefined}
+        onSaveAsrCorrection={() => undefined}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+
+    expect(screen.getAllByRole('menuitem').map((node) => node.textContent)).toEqual([
+      t('record.downloadAudio'),
+      t('record.delete'),
+    ])
+  })
+
+  it('keeps the actions of a collapsed row visible while its menu is open', () => {
+    render(<HistoryRecordList records={[record()]} onDelete={() => undefined} />)
+    const more = screen.getByRole('button', { name: t('record.more') })
+    const actions = more.closest('.transition-opacity')!
+    expect(actions.classList.contains('opacity-0')).toBe(true)
+
+    fireEvent.click(more)
+    expect(actions.classList.contains('opacity-0')).toBe(false)
+
+    fireEvent.click(more)
+    expect(actions.classList.contains('opacity-0')).toBe(true)
+  })
+
+  it('offers only Delete for an empty record without a recording', () => {
+    const onDelete = vi.fn()
+    render(
+      <HistoryRecordList
+        records={[record({ asrText: '', llmText: '', charCount: 0, isEmpty: true })]}
+        onDelete={onDelete}
+        onEdit={() => undefined}
+        onReprocess={() => undefined}
+        onSaveAsrCorrection={() => undefined}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: t('record.more') }))
+    expect(screen.getAllByRole('menuitem').map((node) => node.textContent)).toEqual([t('record.delete')])
+
+    fireEvent.click(screen.getByRole('menuitem', { name: t('record.delete') }))
+    expect(onDelete).toHaveBeenCalledWith('record-1')
+  })
+
+  it('keeps the editor open and focused after Edit is chosen, and saves on blur', async () => {
+    const onEdit = vi.fn()
+    render(<HistoryRecordList records={[record()]} onDelete={() => undefined} onEdit={onEdit} />)
+
+    chooseAction(t('record.edit'))
+
+    const editor = screen.getByRole('textbox')
+    expect(document.activeElement).toBe(editor)
+    fireEvent.change(editor, { target: { value: 'better words' } })
+    await act(async () => { fireEvent.blur(editor) })
+    expect(onEdit).toHaveBeenCalledWith('record-1', 'better words')
+  })
+})
+
+describe('history details', () => {
+  beforeEach(() => {
     setLocale('en')
+    invokeMock.mockReset().mockResolvedValue(undefined)
+  })
+
+  it.each([
+    { name: 'equal text', overrides: { asrText: 'raw words ', llmText: 'raw words' }, shown: false },
+    { name: 'no processed text', overrides: { asrText: 'raw words', llmText: '' }, shown: false },
+    { name: 'processed text', overrides: { asrText: 'raw words', llmText: 'Better words.' }, shown: true },
+  ])('shows the raw transcript only when it differs: $name', ({ overrides, shown }) => {
+    render(<HistoryRecordList records={[record(overrides)]} onDelete={() => undefined} />)
+
+    expect(screen.queryByText(t('record.asrLabel')) !== null).toBe(shown)
+    expect(screen.getAllByText('raw words').length).toBe(1)
+  })
+
+  it('shows the answer with the search highlight next to the question', () => {
     const { container } = render(
       <HistoryRecordList
         records={[record({
@@ -252,22 +369,70 @@ describe('history Ask AI answer', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
-
-    const label = screen.getByText(t('record.answerLabel'))
-    const block = label.parentElement!
-    expect(block.className).toContain('col-start-1')
-    expect(block.className).toContain('break-words')
+    expect(screen.getByText(t('record.answerLabel'))).toBeTruthy()
     expect(container.textContent).toContain('Paris is the capital of France.')
-    const mark = container.querySelector('mark')
-    expect(mark?.textContent).toBe('Paris')
+    expect(container.querySelector('mark')?.textContent).toBe('Paris')
   })
 
-  it('shows no answer label for a record without an answer', () => {
+  it('shows no answer for a record without one', () => {
     render(<HistoryRecordList records={[record()]} onDelete={() => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
 
     expect(screen.queryByText(t('record.answerLabel'))).toBeNull()
+  })
+
+  it('copies the answer, not the question, when the answer is clicked', async () => {
+    const { container } = render(
+      <HistoryRecordList
+        records={[record({ intent: 'ask', asrText: 'Question?', llmText: 'Question?', answerText: 'Answer.' })]}
+        onDelete={() => undefined}
+      />,
+    )
+
+    fireEvent.click(screen.getByText('Answer.'))
+
+    await waitFor(() => expect(container.querySelector('.success-check')).not.toBeNull())
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'copy_text')).toEqual([
+      ['copy_text', { text: 'Answer.' }],
+    ])
+    // The check belongs to the answer: the button that copies the question keeps its icon.
+    expect(container.querySelector('.lucide-copy')).not.toBeNull()
+  })
+
+  it('shows the length on the play button, or in the details when there is no recording', () => {
+    const lengths = { durationSec: 65.4, audioDurationSec: 65.4 }
+    const first = render(
+      <HistoryRecordList
+        records={[record({ ...lengths, audioFilePath: 'C:\\recordings\\one.wav' })]}
+        onDelete={() => undefined}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+    expect(screen.getByRole('button', { name: t('record.play') }).textContent).toBe('01:05')
+    expect(screen.queryByText(t('record.voiceLength', { sec: '65.4' }))).toBeNull()
+    first.unmount()
+
+    render(<HistoryRecordList records={[record(lengths)]} onDelete={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+    expect(screen.queryByRole('button', { name: t('record.play') })).toBeNull()
+    expect(screen.getByText(t('record.voiceLength', { sec: '65.4' }))).toBeTruthy()
+  })
+
+  it('leaves out the timing of a record that never reached recognition', () => {
+    render(<HistoryRecordList records={[record({ asrMs: 0, llmMs: 0 })]} onDelete={() => undefined} />)
+
+    expect(screen.queryByText(t('record.recognizeTime', { total: '0.0' }))).toBeNull()
+  })
+
+  it('does not repeat the server as its own recognition provider', () => {
+    render(
+      <HistoryRecordList
+        records={[record({ workMode: 'server', asrProvider: 'server' })]}
+        onDelete={() => undefined}
+      />,
+    )
+
+    expect(screen.getByText(t('record.modeServer'))).toBeTruthy()
+    expect(screen.queryByText(/^ASR:/)).toBeNull()
   })
 })
 
