@@ -1,7 +1,7 @@
 import { fireEvent } from '@testing-library/react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { emit, listen } from '@tauri-apps/api/event'
-import { expect, waitFor } from 'storybook/test'
+import { expect, waitFor, within } from 'storybook/test'
 import { t } from '@/i18n'
 import { getTauriJournal } from '@/storybook/tauriMock'
 import Overlay from './Overlay'
@@ -355,6 +355,57 @@ export const AskRunWithChipAndMicHint: Story = {
     expect(chip?.textContent).toContain(t('overlay.askLabel'))
     expect(document.body.textContent).toContain('USB Headset')
     expect(chip?.parentElement?.textContent).toContain('USB Headset')
+  },
+}
+
+const LONG_TRANSCRIPT = [
+  'This is a longer dictated text, which stays on the card when it could not be inserted.',
+  'The text area scrolls when the transcript does not fit, while the title, the hint and the',
+  'buttons stay in place, so the text can always be copied or the card can be closed.',
+  'Another sentence makes the transcript long enough to show the scrollable area of the card.',
+].join(' ')
+
+export const TranscriptCard: Story = {
+  render: () => <FrameStage />,
+  play: async () => {
+    await waitUntilReady()
+    await emitState({
+      state: 'fallback',
+      ...SHOW,
+      cardToken: 43,
+      fallbackText: LONG_TRANSCRIPT,
+      fallbackReason: 'not_editable',
+    })
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(LONG_TRANSCRIPT)
+    })
+    expect(document.body.textContent).toContain(t('overlay.fallbackHint'))
+  },
+}
+
+export const TranscriptCardSelectionTooLong: Story = {
+  render: () => <FrameStage />,
+  play: async () => {
+    await waitUntilReady()
+    await emitState({
+      state: 'fallback',
+      ...SHOW,
+      cardToken: 44,
+      fallbackText: LONG_TRANSCRIPT,
+      fallbackReason: 'selection_too_long',
+    })
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(t('overlay.selectionTooLongHint'))
+    })
+    expect(document.body.textContent).not.toContain(t('overlay.fallbackHint'))
+
+    fireEvent.click(within(document.body).getByRole('button', { name: t('overlay.copyText') }))
+    await waitFor(() => {
+      const call = getTauriJournal().calls.find(({ command }) => command === 'copy_text')
+      expect((call?.args as { text?: string } | undefined)?.text).toBe(LONG_TRANSCRIPT)
+    })
   },
 }
 

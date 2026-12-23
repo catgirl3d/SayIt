@@ -52,6 +52,9 @@ export interface ActiveAppContext {
   isCurrentAppProcess?: boolean
   /** Only populated for a recording when context-aware writing is explicitly enabled. */
   textContext?: CapturedTextContext
+  /** The selection is over the capture limit, so `textContext` was dropped. Not set by the native
+   *  layer: it tells the delivery not to paste the dictated text over that selection. */
+  selectionTooLong?: boolean
   /** Present when text capture was requested, whether it succeeded or not. */
   textContextDiag?: TextContextDiag
 }

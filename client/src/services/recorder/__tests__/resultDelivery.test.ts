@@ -661,6 +661,22 @@ describe('ResultDelivery selection runs that cannot insert', () => {
     expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
   })
 
+  it('keeps the dictated text on the transcript card instead of pasting over a too long selection', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'translate', llmText: 'Translate.' }),
+      makeRun({ probeResult: EDITABLE, appContext: { selectionTooLong: true } }),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.showSelectionResult).not.toHaveBeenCalled()
+    expect(fixture.showSelectionUnchanged).not.toHaveBeenCalled()
+    expect(fixture.showFallback).toHaveBeenCalledWith('Translate.', 'selection_too_long', 51, undefined)
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
   it('pastes a writable selection as before', async () => {
     const fixture = createDeliveryFixture()
 

@@ -260,6 +260,7 @@
   "keyName.BrowserForward": "Клавіша «Вперед» браузера",
   "overlay.recognizedText": "Розпізнаний текст",
   "overlay.fallbackHint": "Цей застосунок не приймає текст напряму. Скопіюйте його або закрийте це вікно.",
+  "overlay.selectionTooLongHint": "Виділено забагато тексту, тож його не змінено. Виділіть менше або скопіюйте текст нижче.",
   "overlay.copyText": "Копіювати текст",
   "overlay.copied": "Скопійовано",
   "overlay.dismissAria": "Закрити розпізнаний текст",

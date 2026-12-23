@@ -16,6 +16,7 @@ import type { RunSnapshot } from './runContext'
 import { buildRunHistoryMetadata, resolveFinalProviderMetadata } from './runHistoryMetadata'
 import type { RunHistoryWriter, WriteRunHistoryResult } from './runHistoryWriter'
 import { recordRunUsage } from './runUsage'
+import { SELECTION_TOO_LONG_REASON } from './types'
 
 export interface ResultDeliveryServices {
   overlay: OverlayService
@@ -269,10 +270,10 @@ export class ResultDelivery {
   }
 
   /**
-   * Records usage for a final with text and inserts it, unless its selection has
-   * `selectionReadOnly` and must not be pasted over. Text that did not get into the document is
-   * shown on the transcript card, or for a selection run on the result card when AI applied the
-   * command. When AI did not apply it, there is only a notice.
+   * Records usage for a final with text and inserts it, unless its selection must not be pasted
+   * over (see `pasteBlockReason`). Text that did not get into the document is shown on the
+   * transcript card, or for a selection run on the result card when AI applied the command. When
+   * AI did not apply it, there is only a notice.
    */
   private async insertText(
     delivery: Delivery,
@@ -291,8 +292,9 @@ export class ResultDelivery {
       }),
     }, this.services.settings)
 
-    const outcome = this.isSelectionRun(run) && run.appContext?.textContext?.selectionReadOnly === true
-      ? { status: 'skipped' as const, reason: 'selection_read_only' }
+    const blockReason = this.pasteBlockReason(run)
+    const outcome = blockReason
+      ? { status: 'skipped' as const, reason: blockReason }
       : await this.tryInsert(delivery, text)
     if (outcome.status === 'stale') return
     if (outcome.status === 'inserted') {
@@ -370,6 +372,17 @@ export class ResultDelivery {
 
   private isSelectionRun(run: RunSnapshot): boolean {
     return Boolean(run.appContext?.textContext?.selectedText)
+  }
+
+  /**
+   * Why the text must not be pasted over the selection, or null when it can be inserted. A too long
+   * selection never reached AI, so its run is ordinary dictation: the text may be a command that
+   * was not carried out, and pasting it would replace everything the user selected.
+   */
+  private pasteBlockReason(run: RunSnapshot): string | null {
+    if (run.appContext?.selectionTooLong) return SELECTION_TOO_LONG_REASON
+    if (this.isSelectionRun(run) && run.appContext?.textContext?.selectionReadOnly) return 'selection_read_only'
+    return null
   }
 
   /** Shows the result of a selection command that cannot replace the selection and settles the run. */

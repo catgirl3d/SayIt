@@ -260,6 +260,7 @@
   "keyName.BrowserForward": "Browser Forward key",
   "overlay.recognizedText": "Transcript",
   "overlay.fallbackHint": "This app won't accept text directly. Copy it, or dismiss this.",
+  "overlay.selectionTooLongHint": "Too much text is selected, so it was left unchanged. Select less, or copy the text below.",
   "overlay.copyText": "Copy text",
   "overlay.copied": "Copied",
   "overlay.dismissAria": "Dismiss transcript",

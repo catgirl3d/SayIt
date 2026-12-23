@@ -27,6 +27,10 @@ export interface FailureOverlayPayload {
   cardToken: number
 }
 
+/** `fallbackReason` of a transcript card shown because too much text was selected. The overlay
+ *  gives this reason its own hint; every other reason gets the general one. */
+export const SELECTION_TOO_LONG_REASON = 'selection_too_long'
+
 export type AnswerCardPhase = 'pending' | 'ready' | 'error'
 
 export type AnswerCardKind = 'ask' | 'selection'
