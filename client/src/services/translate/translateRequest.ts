@@ -16,7 +16,7 @@ import type { TranslateLanguages } from './translateLanguages'
 import { buildTranslatePrompt } from './translatePrompt'
 
 export type TranslateOutcome =
-  | { kind: 'translation'; text: string }
+  | { kind: 'translation'; text: string; provider: string; model: string; elapsedMs: number }
   | { kind: 'failed'; reason: AiFailureReason }
 
 export interface TranslateRequestDeps {
@@ -74,11 +74,9 @@ export async function requestTranslation(
     const result = await withCloudPolishTimeout(request, CLOUD_POLISH_MAX_WAIT_MS, 'Translate')
     const text = typeof result?.text === 'string' ? result.text.trim() : ''
     if (!text) return failed('empty_result', 'empty_completion')
-    log('info', 'translate', 'Translation received', {
-      translationLen: text.length,
-      elapsedMs: Math.max(0, now() - startedAt),
-    })
-    return { kind: 'translation', text }
+    const elapsedMs = Math.max(0, now() - startedAt)
+    log('info', 'translate', 'Translation received', { translationLen: text.length, elapsedMs })
+    return { kind: 'translation', text, provider: config.provider, model, elapsedMs }
   } catch (error) {
     const reason = error instanceof CloudPolishTimeoutError
       ? 'timeout'

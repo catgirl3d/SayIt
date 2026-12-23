@@ -9,6 +9,8 @@ const harness = vi.hoisted(() => ({
   addRuntimeEvent: vi.fn(),
   addHistory: vi.fn(),
   updateHistoryRecord: vi.fn(),
+  deleteHistory: vi.fn(),
+  recordUsage: vi.fn(),
   provider: {
     mode: 'cloud_api' as 'cloud_api' | 'local',
     isReady: vi.fn(() => true),
@@ -44,7 +46,7 @@ vi.mock('@/services/store', () => {
   ))
   return {
     addHistory: (...args: unknown[]) => harness.addHistory(...args),
-    deleteHistory: vi.fn(async () => undefined),
+    deleteHistory: (...args: unknown[]) => harness.deleteHistory(...args),
     updateHistoryRecord: (...args: unknown[]) => harness.updateHistoryRecord(...args),
     getActivePresetId: vi.fn(async () => 'intent'),
     getPromptPresets: vi.fn(async () => [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]),
@@ -53,7 +55,7 @@ vi.mock('@/services/store', () => {
       Promise.resolve()
         .then(() => getSetting(key, fallback))
         .catch(() => getDefault(key, fallback)),
-    recordUsage: vi.fn(async () => undefined),
+    recordUsage: (...args: unknown[]) => harness.recordUsage(...args),
     setActivePresetId: vi.fn(async () => undefined),
     setSetting: vi.fn(async (key: string, value: unknown) => harness.settings.set(key, value)),
   }
@@ -149,6 +151,8 @@ beforeEach(() => {
   harness.events.clear()
   harness.addRuntimeEvent.mockReset()
   harness.addHistory.mockReset().mockResolvedValue(undefined)
+  harness.deleteHistory.mockReset().mockResolvedValue(undefined)
+  harness.recordUsage.mockReset().mockResolvedValue(undefined)
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'get_recording_context') return harness.recordingContext
     if (command === 'get_recording_window') return recordingWindowAnswer(harness.recordingContext)
@@ -187,7 +191,38 @@ describe('translation run', () => {
     expect(calls('paste_text')[0][1]).toMatchObject({ text: 'Hello world', hwnd: '0x1' })
     expect(overlayPayloads('present_overlay')[0]).toMatchObject({ state: 'thinking', thinkingAi: true })
     expect(harness.provider.start).not.toHaveBeenCalled()
+    expect(harness.addHistory.mock.calls).toEqual([[
+      expect.objectContaining({ intent: 'translate', asrText: 'Hallo Welt', llmText: 'Hello world' }),
+    ]])
+    expect(harness.recordUsage).not.toHaveBeenCalled()
+  })
+
+  it('pastes without a record when History is off', async () => {
+    harness.settings.set('historyEnabled', false)
+    const recorder = await createRecorder()
+    send('translate-selection')
+
+    await vi.waitFor(() => expect(calls('paste_text')).toHaveLength(1))
+    expect(recorder.getState()).toBe('idle')
     expect(harness.addHistory).not.toHaveBeenCalled()
+  })
+
+  it('removes the record when Esc arrives while it is written', async () => {
+    const write = deferred<void>()
+    harness.addHistory.mockReturnValue(write.promise)
+    const recorder = await createRecorder()
+    send('translate-selection')
+    await vi.waitFor(() => expect(harness.addHistory).toHaveBeenCalledTimes(1))
+    const escape = calls('set_escape_action_mode').slice(-1)[0][1]
+
+    send('escape-action', escape)
+    write.resolve()
+
+    const { id } = harness.addHistory.mock.calls[0][0] as { id: string }
+    await vi.waitFor(() => expect(harness.deleteHistory).toHaveBeenCalledWith(id))
+    expect(recorder.getState()).toBe('idle')
+    expect(calls('paste_text')).toHaveLength(0)
+    expect(harness.recordUsage).not.toHaveBeenCalled()
   })
 
   it('is ignored while recording', async () => {

@@ -6,6 +6,16 @@ import type { FinalResult, WorkMode } from '../transcription'
 import { resolveServerModeAiProvider } from '../transcription/aiOutcome'
 import type { RunIntent } from './runIntent'
 
+/** The History fields that say which window a run worked in. */
+export function buildWindowHistoryMetadata(appContext: ActiveAppContext | null) {
+  return {
+    // Raw details of the window that was focused during the run, for troubleshooting reports.
+    windowTitle: appContext?.windowTitle || undefined,
+    processName: appContext?.processName || undefined,
+    windowClass: appContext?.windowClass || undefined,
+  }
+}
+
 /** The History fields that say where a run was dictated and which prompt it used. */
 export function buildRunHistoryMetadata(
   promptResolution: PromptResolution | null,
@@ -16,10 +26,7 @@ export function buildRunHistoryMetadata(
   return {
     appId: promptResolution?.appId,
     appName: promptResolution?.appName,
-    // Raw details of the window that was focused while recording, for troubleshooting reports.
-    windowTitle: appContext?.windowTitle || undefined,
-    processName: appContext?.processName || undefined,
-    windowClass: appContext?.windowClass || undefined,
+    ...buildWindowHistoryMetadata(appContext),
     promptPresetId: promptResolution?.preset.id,
     promptPresetName: promptResolution?.preset.name,
     promptRuleId: promptResolution?.matchedRule?.id,

@@ -268,7 +268,7 @@ export function usageClear() {
 
 // ─── History ───
 
-export function historyList(query?: { keyword?: string; favoriteOnly?: boolean; answeredOnly?: boolean; limit?: number; offset?: number }) {
+export function historyList(query?: { keyword?: string; favoriteOnly?: boolean; answeredOnly?: boolean; translationsOnly?: boolean; limit?: number; offset?: number }) {
   return invoke<unknown[]>('history_list', { query })
 }
 

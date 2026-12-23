@@ -121,6 +121,18 @@ pub struct HistoryClearSummary {
     pub audio_file_paths: Vec<String>,
 }
 
+/// What `history_list` returns; the default is every record, newest first.
+#[derive(Debug, Default)]
+pub struct HistoryQuery {
+    pub keyword: Option<String>,
+    pub favorite_only: bool,
+    pub answered_only: bool,
+    /// Only translations made with the translate shortcut.
+    pub translations_only: bool,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
 impl Storage {
     pub fn new(db_path: PathBuf) -> SqlResult<Self> {
         if let Some(parent) = db_path.parent() {
@@ -570,25 +582,21 @@ impl Storage {
 
     // ─── History ───
 
-    pub fn history_list(
-        &self,
-        keyword: Option<&str>,
-        favorite_only: bool,
-        answered_only: bool,
-        limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> SqlResult<Vec<Value>> {
+    pub fn history_list(&self, query: &HistoryQuery) -> SqlResult<Vec<Value>> {
         let db = self.db.lock().unwrap();
         let mut where_clauses = Vec::new();
         let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-        if favorite_only {
+        if query.favorite_only {
             where_clauses.push("favorite = 1".to_string());
         }
-        if answered_only {
+        if query.answered_only {
             where_clauses.push("json_extract(raw_json, '$.answerText') IS NOT NULL".to_string());
         }
-        if let Some(kw) = keyword {
+        if query.translations_only {
+            where_clauses.push("json_extract(raw_json, '$.intent') = 'translate'".to_string());
+        }
+        if let Some(kw) = query.keyword.as_deref() {
             let trimmed = kw.trim().to_lowercase();
             if !trimmed.is_empty() {
                 where_clauses.push(format!("LOWER(raw_json) LIKE ?{}", param_values.len() + 1));
@@ -602,9 +610,9 @@ impl Storage {
             format!("WHERE {}", where_clauses.join(" AND "))
         };
 
-        let limit_sql = match limit {
+        let limit_sql = match query.limit {
             Some(l) if l > 0 => {
-                let off = offset.unwrap_or(0).max(0);
+                let off = query.offset.unwrap_or(0).max(0);
                 format!(" LIMIT {} OFFSET {}", l, off)
             }
             _ => String::new(),
@@ -1777,9 +1785,7 @@ mod tests {
         assert!(storage.set("history", &invalid).is_err());
 
         assert_eq!(
-            storage
-                .history_list(None, false, false, None, None)
-                .unwrap(),
+            storage.history_list(&HistoryQuery::default()).unwrap(),
             original.as_array().unwrap().to_vec()
         );
     }
@@ -1912,9 +1918,7 @@ mod tests {
             )
             .unwrap();
 
-        let error = storage
-            .history_list(None, false, false, None, None)
-            .unwrap_err();
+        let error = storage.history_list(&HistoryQuery::default()).unwrap_err();
         assert!(error.to_string().contains("history row 0"));
     }
 
@@ -2044,7 +2048,7 @@ mod tests {
         );
         assert!(
             storage
-                .history_list(None, false, false, None, None)
+                .history_list(&HistoryQuery::default())
                 .unwrap()
                 .is_empty()
         );
@@ -2094,7 +2098,7 @@ mod tests {
         );
         assert!(
             storage
-                .history_list(None, false, false, None, None)
+                .history_list(&HistoryQuery::default())
                 .unwrap()
                 .is_empty()
         );
@@ -2137,7 +2141,7 @@ mod tests {
 
         let storage = Storage::new(path.clone()).unwrap();
         let record = storage
-            .history_list(None, false, false, None, None)
+            .history_list(&HistoryQuery::default())
             .unwrap()
             .remove(0);
 
@@ -2700,9 +2704,7 @@ mod tests {
             serde_json::json!("committed-to-wal"),
             "the old settings must survive the renamed snapshot"
         );
-        let history = restored
-            .history_list(None, false, false, None, None)
-            .unwrap();
+        let history = restored.history_list(&HistoryQuery::default()).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["id"], "legacy-record-1");
         let summary = restored.usage_summary(None).unwrap();
@@ -2880,11 +2882,7 @@ mod history_order_tests {
     }
 
     fn listed_ids(storage: &Storage) -> Vec<String> {
-        ids_of(
-            &storage
-                .history_list(None, false, false, None, None)
-                .unwrap(),
-        )
+        ids_of(&storage.history_list(&HistoryQuery::default()).unwrap())
     }
 
     /// Reads `(id, list_order)` pairs sorted by id. The connection guard is
@@ -3078,7 +3076,11 @@ mod history_order_tests {
         let page = |limit: i64, offset: i64| {
             ids_of(
                 &storage
-                    .history_list(None, false, false, Some(limit), Some(offset))
+                    .history_list(&HistoryQuery {
+                        limit: Some(limit),
+                        offset: Some(offset),
+                        ..Default::default()
+                    })
                     .unwrap(),
             )
         };
@@ -3113,9 +3115,7 @@ mod history_order_tests {
 
         assert_eq!(stored_orders(&storage), orders_before);
         assert_eq!(listed_ids(&storage), listed_before);
-        let rows = storage
-            .history_list(None, false, false, None, None)
-            .unwrap();
+        let rows = storage.history_list(&HistoryQuery::default()).unwrap();
         let original = rows.iter().find(|row| row["id"] == "a").unwrap();
         assert_eq!(original["text"], "text of a");
 
@@ -3135,14 +3135,24 @@ mod history_order_tests {
         storage.history_add(&record("n2")).unwrap();
         storage.history_add(&favorite_record("n3")).unwrap();
 
-        let favorites = storage.history_list(None, true, false, None, None).unwrap();
+        let favorites = storage
+            .history_list(&HistoryQuery {
+                favorite_only: true,
+                ..Default::default()
+            })
+            .unwrap();
 
         assert_eq!(ids_of(&favorites), strs(&["n3", "n1", "old1"]));
         assert_eq!(storage.history_count(None, true).unwrap(), 3);
         assert_eq!(
             ids_of(
                 &storage
-                    .history_list(None, true, false, Some(2), Some(1))
+                    .history_list(&HistoryQuery {
+                        favorite_only: true,
+                        limit: Some(2),
+                        offset: Some(1),
+                        ..Default::default()
+                    })
                     .unwrap()
             ),
             strs(&["n1", "old1"])
@@ -3167,16 +3177,60 @@ mod history_order_tests {
         answered["answerText"] = json!("Newest answer");
         storage.history_add(&answered).unwrap();
 
-        let answered_rows = storage.history_list(None, false, true, None, None).unwrap();
+        let answered_rows = storage
+            .history_list(&HistoryQuery {
+                answered_only: true,
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(ids_of(&answered_rows), strs(&["answered", "olderAnswer"]));
         assert_eq!(
             ids_of(
                 &storage
-                    .history_list(None, false, true, Some(1), Some(1))
+                    .history_list(&HistoryQuery {
+                        answered_only: true,
+                        limit: Some(1),
+                        offset: Some(1),
+                        ..Default::default()
+                    })
                     .unwrap()
             ),
             strs(&["olderAnswer"])
         );
         assert_eq!(storage.history_count(None, false).unwrap(), 5);
+    }
+
+    #[test]
+    fn translations_filter_returns_only_translations_newest_first() {
+        let storage = memory_storage();
+        let translation = |id: &str| {
+            let mut value = record(id);
+            value["intent"] = json!("translate");
+            value
+        };
+        let mut dictation = record("dictation");
+        dictation["llmText"] = json!("A note quoting \"intent\":\"translate\" inside the text");
+        storage.history_add(&dictation).unwrap();
+        storage.history_add(&translation("older")).unwrap();
+        let mut ask = record("ask");
+        ask["intent"] = json!("ask");
+        ask["answerText"] = json!("An answer");
+        storage.history_add(&ask).unwrap();
+        storage.history_add(&translation("newer")).unwrap();
+
+        let filtered = |limit, offset| {
+            ids_of(
+                &storage
+                    .history_list(&HistoryQuery {
+                        translations_only: true,
+                        limit,
+                        offset,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+            )
+        };
+        assert_eq!(filtered(None, None), strs(&["newer", "older"]));
+        assert_eq!(filtered(Some(1), Some(1)), strs(&["older"]));
     }
 }

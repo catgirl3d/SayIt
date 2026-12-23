@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CapturedTextContext } from '@/types/appContext'
 import type { ProbeResult } from '../PasteService'
+import type { WriteRunHistoryOptions, WriteRunHistoryResult } from '../runHistoryWriter'
 
 const mocks = vi.hoisted(() => ({
   getRecordingContext: vi.fn(),
@@ -32,6 +33,7 @@ import { SelectionTranslation } from '../selectionTranslation'
 const PROBE: ProbeResult = { editable: true, hwnd: '0x1', process: 'Editor.exe', detail: 'editable' }
 const LANGUAGES = { main: 'uk', alt: 'en' }
 const RUN = 3
+const WINDOW = { windowTitle: 'secret title', processName: 'Editor.exe', windowClass: 'EditorClass' }
 
 function textContext(overrides: Partial<CapturedTextContext> = {}): CapturedTextContext {
   return {
@@ -45,7 +47,7 @@ function textContext(overrides: Partial<CapturedTextContext> = {}): CapturedText
 }
 
 function capture(context: CapturedTextContext | null = textContext(), probe: ProbeResult = PROBE) {
-  return { appContext: { textContext: context ?? undefined, textContextDiag: { result: 'captured', elapsedMs: 1 } }, probe }
+  return { appContext: { ...WINDOW, textContext: context ?? undefined, textContextDiag: { result: 'captured', elapsedMs: 1 } }, probe }
 }
 
 function createFlow() {
@@ -67,17 +69,26 @@ function createFlow() {
     waitForModifierRelease: vi.fn(async () => undefined),
     settleRun: vi.fn(),
   }
+  const records: unknown[] = []
+  const history = {
+    write: vi.fn(async (options: WriteRunHistoryOptions): Promise<WriteRunHistoryResult> => {
+      records.push(await options.buildRecord())
+      return { status: 'written', recordId: 'record-1' }
+    }),
+  }
   const flow = new SelectionTranslation(
-    { overlay: overlay as never, paste, settings },
+    { overlay: overlay as never, paste, settings, history },
     ports,
   )
-  return { flow, overlay, paste, ports, state, settings }
+  return { flow, overlay, paste, ports, state, settings, history, records }
 }
 
 beforeEach(() => {
   mocks.getRecordingContext.mockReset().mockResolvedValue(capture())
   mocks.loadTranslateLanguages.mockReset().mockResolvedValue(LANGUAGES)
-  mocks.requestTranslation.mockReset().mockResolvedValue({ kind: 'translation', text: 'secret translation' })
+  mocks.requestTranslation.mockReset().mockResolvedValue({
+    kind: 'translation', text: 'secret translation', provider: 'openai', model: 'gpt', elapsedMs: 420,
+  })
   mocks.applyTextTransforms.mockReset().mockImplementation(async (text: string) => text)
   mocks.addRuntimeEvent.mockReset()
 })
@@ -161,22 +172,24 @@ describe('SelectionTranslation', () => {
     { name: 'it is over the limit', context: textContext({ selectedText: 'x'.repeat(6001) }) },
   ])('refuses a selection when $name', async ({ context }) => {
     mocks.getRecordingContext.mockResolvedValue(capture(context))
-    const { flow, overlay } = createFlow()
+    const { flow, overlay, history } = createFlow()
     await flow.run(RUN)
 
     expect(overlay.showTranslateNotice).toHaveBeenCalledWith('selection_too_long')
     expect(mocks.requestTranslation).not.toHaveBeenCalled()
+    expect(history.write).not.toHaveBeenCalled()
   })
 
   it.each(['timeout', 'provider_error', 'empty_result', 'incomplete_profile'] as const)(
     'leaves the selection when AI fails with %s',
     async (reason) => {
       mocks.requestTranslation.mockResolvedValue({ kind: 'failed', reason })
-      const { flow, overlay, paste, ports } = createFlow()
+      const { flow, overlay, paste, ports, history } = createFlow()
       await flow.run(RUN)
 
       expect(overlay.showAiCleanupFailed).toHaveBeenCalledWith(reason, 'original_selection')
       expect(paste.pasteText).not.toHaveBeenCalled()
+      expect(history.write).not.toHaveBeenCalled()
       expect(ports.settleRun.mock.calls).toEqual([[RUN, { keepOverlay: true }]])
     },
   )
@@ -226,10 +239,77 @@ describe('SelectionTranslation', () => {
 
   it('treats a translation the replacements emptied as an empty result', async () => {
     mocks.applyTextTransforms.mockResolvedValue('  ')
-    const { flow, overlay, paste } = createFlow()
+    const { flow, overlay, paste, history } = createFlow()
     await flow.run(RUN)
 
     expect(overlay.showAiCleanupFailed).toHaveBeenCalledWith('empty_result', 'original_selection')
     expect(paste.pasteText).not.toHaveBeenCalled()
+    expect(history.write).not.toHaveBeenCalled()
   })
+
+  it('writes the translation as inserted to History, with the original and the window', async () => {
+    const { flow, history, records } = createFlow()
+    await flow.run(RUN)
+
+    expect(history.write).toHaveBeenCalledWith(expect.objectContaining({
+      runId: RUN, mode: 'revocable', audioChunks: [],
+    }))
+    expect(records).toEqual([{
+      intent: 'translate',
+      asrText: 'secret original',
+      llmText: 'secret translation',
+      asrMs: 0,
+      llmMs: 420,
+      durationSec: 0,
+      charCount: 'secret translation'.length,
+      ...WINDOW,
+      aiProvider: 'openai',
+      aiModel: 'gpt',
+      aiSource: 'custom',
+      aiStatus: 'applied',
+    }])
+    expect(JSON.stringify(mocks.addRuntimeEvent.mock.calls)).not.toContain('secret')
+  })
+
+  it('writes a read-only translation to History', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(textContext({ selectionReadOnly: true })))
+    const { flow, records } = createFlow()
+    await flow.run(RUN)
+
+    expect(records).toMatchObject([{ intent: 'translate', llmText: 'secret translation' }])
+  })
+
+  it('writes to History before it pastes', async () => {
+    const { flow, history, paste } = createFlow()
+    await flow.run(RUN)
+
+    expect(history.write.mock.invocationCallOrder[0]).toBeLessThan(paste.pasteText.mock.invocationCallOrder[0])
+  })
+
+  it.each(['disabled', 'failed'] as const)('still pastes when the History write is %s', async (status) => {
+    const { flow, history, paste } = createFlow()
+    history.write.mockResolvedValue({ status })
+    await flow.run(RUN)
+
+    expect(history.write).toHaveBeenCalledTimes(1)
+    expect(paste.pasteText).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([{ readOnly: false }, { readOnly: true }])(
+    'neither pastes nor shows a card when canceled during the History write (read-only: $readOnly)',
+    async ({ readOnly }) => {
+      mocks.getRecordingContext.mockResolvedValue(capture(textContext({ selectionReadOnly: readOnly })))
+      const { flow, history, paste, overlay, ports, state } = createFlow()
+      history.write.mockImplementation(async () => {
+        state.current = false
+        return { status: 'stale' }
+      })
+      await flow.run(RUN)
+
+      expect(history.write).toHaveBeenCalledTimes(1)
+      expect(paste.pasteText).not.toHaveBeenCalled()
+      expect(overlay.showTranslation).not.toHaveBeenCalled()
+      expect(ports.settleRun).not.toHaveBeenCalled()
+    },
+  )
 })

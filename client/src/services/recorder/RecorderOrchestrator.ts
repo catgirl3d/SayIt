@@ -179,7 +179,7 @@ export class RecorderOrchestrator {
     this.resultPorts,
   )
   private readonly translation = new SelectionTranslation(
-    { overlay: this.overlayService, paste: this.paste, settings: this.settings },
+    { overlay: this.overlayService, paste: this.paste, settings: this.settings, history: this.history },
     this.resultPorts,
   )
   private get provider(): TranscriptionProvider { return getProvider() }

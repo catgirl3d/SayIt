@@ -11,7 +11,7 @@ import { useCopyText, type CopyTextState } from '@/hooks/useCopyText'
 import * as bridge from '@/services/bridge'
 import { pickVoiceDurationSec } from '@/services/timeModel'
 import { invoke } from '@tauri-apps/api/core'
-import { getLocale, t } from '@/i18n'
+import { t } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { CUSTOM_ASR_PROVIDER, resolveAsrDisplayModel } from '@/lib/asrModels'
 import { errorDetailText } from '@/lib/errorMessages'
@@ -22,6 +22,7 @@ import { AudioProgressBar } from './AudioProgressBar'
 import { RecordingPlayButton } from './RecordingPlayButton'
 import { AsrCorrectionDialog } from './AsrCorrectionDialog'
 import { groupByDay } from './dayGroups'
+import { dayLabel, timeLabel } from './recordTime'
 
 function asrProviderDisplay(provider: string): string {
   const prefix = `${CUSTOM_ASR_PROVIDER}:`
@@ -56,26 +57,6 @@ interface HistoryRecordListProps {
   emptyText?: string
   /** 搜索关键词：在正文与 ASR 原文里高亮命中处 */
   highlight?: string
-}
-
-function getDayLabel(ts: number): string {
-  const now = new Date()
-  const date = new Date(ts)
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const yesterday = new Date(today)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const recordDay = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-
-  // 日期格式跟界面语言：英文界面下 "August 4" 而不是 "8月4日"
-  const dateStr = date.toLocaleDateString(getLocale(), { month: 'long', day: 'numeric' })
-  if (recordDay.getTime() === today.getTime()) return t('record.dayPrefix', { day: t('record.today'), date: dateStr })
-  if (recordDay.getTime() === yesterday.getTime()) return t('record.dayPrefix', { day: t('record.yesterday'), date: dateStr })
-  return date.toLocaleDateString(getLocale(), { year: 'numeric', month: 'long', day: 'numeric' })
-}
-
-function formatTime(ts: number): string {
-  const d = new Date(ts)
-  return d.toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
 }
 
 /** 把 text 中命中 keyword 的子串用 <mark> 高亮（大小写不敏感，用 indexOf 避免正则特殊字符问题）。 */
@@ -308,8 +289,16 @@ function HistoryItem({
   }
   actions.push({ key: 'delete', label: t('record.delete'), icon: Trash2, destructive: true, onSelect: onDelete })
 
+  const isTranslation = record.intent === 'translate'
+  const aiFact = record.aiProvider && record.aiProvider !== 'server' && aiApplied
+    ? { key: 'ai', text: `AI: ${record.aiProvider}${record.aiModel ? ` (${record.aiModel})` : ''}` }
+    : null
   const facts: Array<{ key: string; text: string; className?: string; hint?: string }> = []
-  if (record.workMode) {
+  if (isTranslation) {
+    // Nothing was said or recognized, so there is no mode, voice length or ASR time to report.
+    if (aiFact) facts.push(aiFact)
+    facts.push({ key: 'time', text: t('record.translateTime', { total: (record.llmMs / 1000).toFixed(1) }) })
+  } else if (record.workMode) {
     facts.push({
       key: 'mode',
       text: record.workMode === 'server' ? t('record.modeServer') : record.workMode === 'cloud_api' ? t('record.modeCloudApi') : t('record.modeLocal'),
@@ -318,18 +307,16 @@ function HistoryItem({
     if (record.asrProvider && record.asrProvider !== 'server') {
       facts.push({ key: 'asr', text: `ASR: ${asrProviderDisplay(record.asrProvider)}` })
     }
-    if (record.aiProvider && record.aiProvider !== 'server' && aiApplied) {
-      facts.push({ key: 'ai', text: `AI: ${record.aiProvider}${record.aiModel ? ` (${record.aiModel})` : ''}` })
-    }
+    if (aiFact) facts.push(aiFact)
     if (aiNotApplied) {
       facts.push({ key: 'ai-not-applied', text: aiNotApplied, className: 'text-amber-600 dark:text-amber-400' })
     }
   }
   // The play button shows the length of a kept recording.
-  if (!record.audioFilePath) {
+  if (!record.audioFilePath && !isTranslation) {
     facts.push({ key: 'length', text: t('record.voiceLength', { sec: voiceDurationSec.toFixed(1) }) })
   }
-  if (record.asrMs + record.llmMs > 0) {
+  if (record.asrMs + record.llmMs > 0 && !isTranslation) {
     facts.push({
       key: 'time',
       text: t('record.recognizeTime', { total: ((record.asrMs + record.llmMs) / 1000).toFixed(1) }),
@@ -347,7 +334,7 @@ function HistoryItem({
     >
       <div className="flex items-start gap-2 px-2 py-2">
         <span className="w-12 shrink-0 pt-0.5 text-xs text-muted-foreground">
-          {formatTime(record.timestamp)}
+          {timeLabel(record.timestamp)}
         </span>
 
         <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-2">
@@ -472,7 +459,7 @@ function HistoryItem({
                 )}
                 {showRawTranscript && (
                   <div className="col-start-1 break-words leading-relaxed text-muted-foreground">
-                    <p className="font-medium">{t('record.asrLabel')}</p>
+                    <p className="font-medium">{t(isTranslation ? 'record.originalLabel' : 'record.asrLabel')}</p>
                     <p className="whitespace-pre-line">{highlightText(record.asrText, highlight)}</p>
                   </div>
                 )}
@@ -592,7 +579,7 @@ export default function HistoryRecordList({
   // in module scope, where t() is unavailable, and a hardcoded Chinese string would
   // leak into the English UI.
   const resolvedEmptyText = emptyText ?? t('history.empty')
-  const dayGroups = useMemo(() => groupByDay(records, getDayLabel), [records])
+  const dayGroups = useMemo(() => groupByDay(records, dayLabel), [records])
 
   if (records.length === 0) {
     return <p className="py-12 text-center text-muted-foreground">{resolvedEmptyText}</p>

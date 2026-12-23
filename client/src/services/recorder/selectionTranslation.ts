@@ -10,23 +10,28 @@ import type { OverlayService } from './OverlayService'
 import type { PasteService, ProbeResult } from './PasteService'
 import type { RecorderSettings } from './recorderSettings'
 import type { ResultDeliveryPorts } from './resultDelivery'
+import { buildWindowHistoryMetadata } from './runHistoryMetadata'
+import type { RunHistoryWriter } from './runHistoryWriter'
 
 export interface SelectionTranslationServices {
   overlay: OverlayService
   paste: PasteService
   settings: Pick<RecorderSettings, 'current'>
+  history: Pick<RunHistoryWriter, 'write'>
 }
 
 /** The selected text as captured, and the window it came from. */
 interface Selection {
   captured: CapturedTextContext
   probe: ProbeResult
+  appContext: ActiveAppContext | null
 }
 
 /**
- * Translates the selected text of one translation run: captures the selection, asks AI, then
- * replaces the selection, or shows the translation on a card when it cannot be replaced. Every
- * wait is followed by a check that the run is still current, so a canceled run does nothing more.
+ * Translates the selected text of one translation run: captures the selection, asks AI, keeps the
+ * result in History, then replaces the selection, or shows the translation on a card when it cannot
+ * be replaced. Every wait is followed by a check that the run is still current, so a canceled run
+ * does nothing more.
  */
 export class SelectionTranslation {
   constructor(
@@ -37,7 +42,7 @@ export class SelectionTranslation {
   async run(runId: number): Promise<void> {
     const selection = await this.captureSelection(runId)
     if (!selection) return
-    const { captured, probe } = selection
+    const { captured, probe, appContext } = selection
     const original = captured.selectedText.trim()
 
     const languages = await loadTranslateLanguages()
@@ -63,6 +68,29 @@ export class SelectionTranslation {
       this.fail(runId, 'empty_result')
       return
     }
+
+    await this.services.history.write({
+      runId,
+      mode: 'revocable',
+      audioChunks: [],
+      audioSaveFailureLog: 'Failed to save the translation audio',
+      writeFailureLog: 'Failed to write the translation to history',
+      buildRecord: () => ({
+        intent: 'translate',
+        asrText: original,
+        llmText: translation,
+        asrMs: 0,
+        llmMs: outcome.elapsedMs,
+        durationSec: 0,
+        charCount: translation.length,
+        ...buildWindowHistoryMetadata(appContext),
+        aiProvider: outcome.provider,
+        aiModel: outcome.model || undefined,
+        aiSource: 'custom',
+        aiStatus: 'applied',
+      }),
+    })
+    if (!this.ports.isRunCurrent(runId)) return
 
     if (captured.selectionReadOnly) {
       this.showCard(runId, original, translation)
@@ -102,7 +130,7 @@ export class SelectionTranslation {
       captured?.selectionTruncated || (captured?.selectedText.length ?? 0) > SELECTED_TEXT_LIMIT,
     )
     if (!tooLong && captured && probe && usableTextContext(captured)?.selectedText.trim()) {
-      return { captured, probe }
+      return { captured, probe, appContext }
     }
 
     const reason = tooLong ? 'selection_too_long' : 'no_selection'

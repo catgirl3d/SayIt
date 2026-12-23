@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { History, Info, Keyboard, MessageCircleQuestion, Mic } from 'lucide-react'
+import { Info, Keyboard, MessageCircleQuestion, Mic } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import AlphaBadge from '@/components/AlphaBadge'
 import { DeleteRecordDialog } from '@/components/history/DeleteRecordDialog'
+import { HistoryOffNote } from '@/components/history/HistoryOffNote'
+import { RecentRecords } from '@/components/history/RecentRecords'
+import { useRecentRecords } from '@/components/history/useRecentRecords'
 import { useT } from '@/i18n/useT'
 import { getSetting, setSetting, type HistoryRecord } from '@/services/store'
 import { loadRuntimeAiConfig, type RuntimeAiConfig } from '@/services/aiRuntimeConfig'
@@ -12,7 +14,6 @@ import * as bridge from '@/services/bridge'
 import AskShortcutInput from '@/features/askAi/AskShortcutInput'
 import AskServiceRow from '@/features/askAi/AskServiceRow'
 import AskAnswerList from '@/features/askAi/AskAnswerList'
-import { useAskAnswers } from '@/features/askAi/useAskAnswers'
 
 export default function AskAi() {
   const t = useT()
@@ -24,7 +25,7 @@ export default function AskAi() {
   const [saveFailed, setSaveFailed] = useState(false)
   const [answerToDelete, setAnswerToDelete] = useState<HistoryRecord | null>(null)
   const [loadVersion, setLoadVersion] = useState(0)
-  const answers = useAskAnswers()
+  const answers = useRecentRecords('answeredOnly')
 
   useEffect(() => {
     let disposed = false
@@ -127,45 +128,11 @@ export default function AskAi() {
               </p>
             </CardContent>
           </Card>
-          {historyEnabled === false && (
-            <div className="flex items-start gap-2 rounded-xl border bg-muted/40 px-6 py-3 text-xs leading-relaxed text-muted-foreground">
-              <History className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-              <p>
-                {t('askAi.historyOff')}{' '}
-                <Link to="/general" className="underline underline-offset-2 hover:text-foreground">
-                  {t('askAi.historyEnable')}
-                </Link>
-              </p>
-            </div>
-          )}
+          {historyEnabled === false && <HistoryOffNote text={t('askAi.historyOff')} />}
           {!showSteps && (
-            <section className="space-y-3">
-              {answers.error ? (
-                <div className="flex flex-col items-start gap-2">
-                  <p role="alert" className="text-xs text-destructive">{t('askAi.answersLoadFailed')}</p>
-                  <Button variant="outline" size="sm" onClick={answers.reload}>
-                    {t('common.retry')}
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-4">
-                    <h2 className="text-lg font-semibold">{t('askAi.answersTitle')}</h2>
-                    <Link to="/history" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
-                      {t('askAi.allHistory')}
-                    </Link>
-                  </div>
-                  <AskAnswerList records={answers.records} onDelete={setAnswerToDelete} />
-                  {answers.hasMore && (
-                    <div className="flex justify-center">
-                      <Button variant="outline" size="sm" onClick={answers.loadMore}>
-                        {t('history.loadMore')}
-                      </Button>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
+            <RecentRecords title={t('askAi.answersTitle')} loadFailedText={t('askAi.answersLoadFailed')} recent={answers}>
+              <AskAnswerList records={answers.records} onDelete={setAnswerToDelete} />
+            </RecentRecords>
           )}
         </>
       )}

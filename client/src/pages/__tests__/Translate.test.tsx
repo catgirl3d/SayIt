@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
+import type { HistoryRecord } from '@/services/store'
 import { recordShortcut } from '@/storybook/shortcutInputDom'
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,11 @@ const mocks = vi.hoisted(() => ({
   getPresetShortcuts: vi.fn(),
   loadDedicated: vi.fn(),
   notifyShortcutsChanged: vi.fn(),
+  listHistory: vi.fn(),
+  deleteHistoryWithRecording: vi.fn(),
+  listen: vi.fn(),
+  records: [] as unknown[],
+  historyUpdated: () => undefined as void,
   settings: new Map<string, unknown>(),
 }))
 
@@ -22,6 +28,8 @@ vi.mock('@/services/store', () => ({
   setSetting: mocks.setSetting,
   setSettings: mocks.setSettings,
   getPresetShortcuts: mocks.getPresetShortcuts,
+  listHistory: mocks.listHistory,
+  deleteHistoryWithRecording: mocks.deleteHistoryWithRecording,
 }))
 vi.mock('@/services/transcription/selectionAi', () => ({
   loadDedicatedSelectionAiConfig: () => mocks.loadDedicated(),
@@ -29,6 +37,7 @@ vi.mock('@/services/transcription/selectionAi', () => ({
 vi.mock('@/services/bridge', () => ({
   beginShortcutCapture: vi.fn().mockResolvedValue(undefined),
   endShortcutCapture: vi.fn().mockResolvedValue(undefined),
+  listen: (...args: unknown[]) => mocks.listen(...args),
   notifyShortcutsChanged: mocks.notifyShortcutsChanged,
   onMouseShortcutCaptured: vi.fn(() => () => undefined),
   testShortcut: vi.fn().mockResolvedValue(true),
@@ -62,6 +71,20 @@ function pickLanguage(select: HTMLElement, option: string) {
   fireEvent.click(options[options.length - 1])
 }
 
+function translation(id: string): HistoryRecord {
+  return {
+    id,
+    timestamp: new Date(2026, 2, 10, 8, 11).getTime(),
+    intent: 'translate',
+    asrText: `Original ${id}`,
+    llmText: `Translation ${id}`,
+    asrMs: 0,
+    llmMs: 400,
+    durationSec: 0,
+    charCount: 10,
+  }
+}
+
 const changeName = () => t('translate.shortcutChange', { shortcut: 'Ctrl + Shift + T' })
 
 describe('Translate page', () => {
@@ -79,6 +102,13 @@ describe('Translate page', () => {
     mocks.getPresetShortcuts.mockReset().mockResolvedValue({})
     mocks.loadDedicated.mockReset().mockResolvedValue(null)
     mocks.notifyShortcutsChanged.mockReset()
+    mocks.records = []
+    mocks.listHistory.mockReset().mockImplementation(async () => mocks.records)
+    mocks.deleteHistoryWithRecording.mockReset().mockResolvedValue(undefined)
+    mocks.listen.mockReset().mockImplementation((event: string, callback: () => void) => {
+      if (event === 'history-updated') mocks.historyUpdated = callback
+      return Promise.resolve(() => undefined)
+    })
   })
 
   it('shows only the header until the settings have loaded', async () => {
@@ -201,5 +231,106 @@ describe('Translate page', () => {
 
     expect(await screen.findByText(t('translate.serviceMissing'))).toBeTruthy()
     expect(screen.getByRole('link', { name: t('translate.serviceSetUp') }).getAttribute('href')).toBe('/ai-service')
+  })
+
+  it('lists the recent translations under the settings', async () => {
+    mocks.records = [translation('a'), translation('b')]
+    renderPage()
+
+    expect(await screen.findByRole('heading', { name: t('translate.recentTitle') })).toBeTruthy()
+    expect(screen.getByText('Original a')).toBeTruthy()
+    expect(screen.getByText('Translation b')).toBeTruthy()
+    expect(screen.getByRole('link', { name: t('history.openAll') }).getAttribute('href')).toBe('/history')
+    expect(mocks.listHistory).toHaveBeenCalledWith({ translationsOnly: true, limit: 21, offset: 0 })
+    expect(screen.queryByText(t('translate.historyOff'))).toBeNull()
+  })
+
+  it('waits for the translations before it shows anything under the header', async () => {
+    let resolve!: (value: HistoryRecord[]) => void
+    mocks.listHistory.mockImplementation(() => new Promise<HistoryRecord[]>((done) => { resolve = done }))
+    renderPage()
+    await waitFor(() => expect(mocks.loadDedicated).toHaveBeenCalled())
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)) })
+
+    expect(screen.queryByRole('group')).toBeNull()
+
+    await act(async () => { resolve([]) })
+    expect(await shortcutGroup()).toBeTruthy()
+  })
+
+  it('says where translations will appear when there are none', async () => {
+    renderPage()
+
+    expect(await screen.findByText(t('translate.recentEmpty'))).toBeTruthy()
+    expect(screen.getByRole('heading', { name: t('translate.recentTitle') })).toBeTruthy()
+  })
+
+  it('keeps older translations listed while History is off', async () => {
+    mocks.settings.set('historyEnabled', false)
+    mocks.records = [translation('a')]
+    renderPage()
+
+    expect(await screen.findByText(t('translate.historyOff'))).toBeTruthy()
+    expect(screen.getByRole('link', { name: t('history.turnOn') }).getAttribute('href')).toBe('/general')
+    expect(screen.getByText('Original a')).toBeTruthy()
+  })
+
+  it('promises no translations while History is off', async () => {
+    mocks.settings.set('historyEnabled', false)
+    renderPage()
+
+    expect(await screen.findByText(t('translate.historyOff'))).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: t('translate.recentTitle') })).toBeNull()
+    expect(screen.queryByText(t('translate.recentEmpty'))).toBeNull()
+  })
+
+  it('loads more translations', async () => {
+    mocks.records = Array.from({ length: 21 }, (_, index) => translation(`r${index}`))
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: t('history.loadMore') }))
+
+    await waitFor(() => {
+      expect(mocks.listHistory).toHaveBeenLastCalledWith({ translationsOnly: true, limit: 41, offset: 0 })
+    })
+    expect(await screen.findByText('Original r20')).toBeTruthy()
+  })
+
+  it('reloads when History changes', async () => {
+    renderPage()
+    await screen.findByText(t('translate.recentEmpty'))
+
+    mocks.records = [translation('new')]
+    act(() => { mocks.historyUpdated() })
+
+    expect(await screen.findByText('Original new')).toBeTruthy()
+  })
+
+  it('deletes a translation after confirming', async () => {
+    const record = translation('a')
+    mocks.records = [record]
+    mocks.deleteHistoryWithRecording.mockImplementation(async () => { mocks.records = [] })
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: t('record.delete') }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(t('record.deleteTranslationBody'))).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: t('common.delete') }))
+
+    expect(await screen.findByText(t('translate.recentEmpty'))).toBeTruthy()
+    expect(mocks.deleteHistoryWithRecording).toHaveBeenCalledWith(record)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('shows a failed read with Retry', async () => {
+    mocks.listHistory.mockRejectedValueOnce(new Error('history unavailable'))
+    mocks.records = [translation('a')]
+    renderPage()
+
+    expect((await screen.findByRole('alert')).textContent).toBe(t('translate.recentLoadFailed'))
+    fireEvent.click(screen.getByRole('button', { name: t('common.retry') }))
+
+    expect(await screen.findByText('Original a')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

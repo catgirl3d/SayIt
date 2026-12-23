@@ -524,3 +524,29 @@ describe('history copying', () => {
     expect(copies()).toEqual([])
   })
 })
+
+describe('history translation record', () => {
+  const translation = () => record({
+    intent: 'translate',
+    asrText: 'Original words',
+    llmText: 'Translated words',
+    asrMs: 0,
+    llmMs: 1240,
+    durationSec: 0,
+    workMode: undefined,
+    aiProvider: 'openai',
+    aiModel: 'gpt-4o-mini',
+    aiSource: 'custom',
+    aiStatus: 'applied',
+  })
+
+  it('labels the second text as the original and states only the AI service and the time taken', () => {
+    render(<HistoryRecordList records={[translation()]} onDelete={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
+
+    expect(screen.getByText(t('record.originalLabel'))).toBeTruthy()
+    expect(screen.queryByText(t('record.asrLabel'))).toBeNull()
+    const facts = screen.getByText('AI: openai (gpt-4o-mini)').parentElement!
+    expect(facts.textContent).toBe(`AI: openai (gpt-4o-mini) · ${t('record.translateTime', { total: '1.2' })}`)
+  })
+})

@@ -48,7 +48,7 @@ describe('requestTranslation', () => {
       source: 'uia', textBefore: 'before', selectedText: '', textAfter: 'after', selectionTruncated: false,
     }
     await expect(requestTranslation({ ...INPUT, textContext }, deps)).resolves.toEqual({
-      kind: 'translation', text: TRANSLATION,
+      kind: 'translation', text: TRANSLATION, provider: 'openai', model: 'gpt', elapsedMs: 0,
     })
     expect(deps.invokeCloudPolish).toHaveBeenCalledWith({
       text: TEXT,
@@ -65,6 +65,11 @@ describe('requestTranslation', () => {
       translationLen: TRANSLATION.length, elapsedMs: 0,
     })
     expect(loggedText(deps)).not.toContain('secret')
+  })
+
+  it('says how long the service took', async () => {
+    const now = vi.fn().mockReturnValueOnce(1_000).mockReturnValue(1_250)
+    await expect(requestTranslation(INPUT, makeDeps({ now }))).resolves.toMatchObject({ elapsedMs: 250 })
   })
 
   it('reports an incomplete service without calling it', async () => {

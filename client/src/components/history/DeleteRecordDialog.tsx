@@ -4,8 +4,8 @@ import { useT } from '@/i18n/useT'
 import { deleteHistoryWithRecording, type HistoryRecord } from '@/services/store'
 
 /**
- * Asks before one record is deleted, then deletes it. An answered question is a single record shown
- * in both Ask AI and History.
+ * Asks before one record is deleted, then deletes it. An answered question and a translation are
+ * each a single record shown in two places: on their own page and in History.
  *
  * A failed deletion keeps the dialog open with the error: a message at the top of the page would be
  * out of sight when the list is scrolled.
@@ -24,9 +24,11 @@ export function DeleteRecordDialog({
   const t = useT()
   const [failed, setFailed] = useState(false)
   const hasAudio = !!record.audioFilePath
-  const body = record.answerText
-    ? t(hasAudio ? 'record.deleteAnswerBodyAudio' : 'record.deleteAnswerBody')
-    : t(hasAudio ? 'record.deleteBodyAudio' : 'record.deleteBody')
+  const body = record.intent === 'translate'
+    ? t('record.deleteTranslationBody')
+    : record.answerText
+      ? t(hasAudio ? 'record.deleteAnswerBodyAudio' : 'record.deleteAnswerBody')
+      : t(hasAudio ? 'record.deleteBodyAudio' : 'record.deleteBody')
 
   const handleConfirm = async () => {
     setFailed(false)

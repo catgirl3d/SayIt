@@ -327,6 +327,10 @@ fn backfill_from_legacy(db: &Connection) -> SqlResult<()> {
                 Value::Null
             }
         };
+        // A translation keeps a History record, but nothing was dictated.
+        if raw.get("intent").and_then(Value::as_str) == Some("translate") {
+            continue;
+        }
         let text = |key: &str| non_empty(raw.get(key).and_then(Value::as_str));
         // Same precedence as buildStatsAppId: the process name first, then the
         // matched prompt rule's app id, then the legacy unknown bucket.
@@ -1856,6 +1860,25 @@ mod tests {
         let summary = storage.usage_summary(None).unwrap();
         assert_eq!((summary.takes, summary.total_chars), (1, 5));
         assert_eq!(storage.get("stats", None), Value::Null);
+    }
+
+    #[test]
+    fn restore_rebuild_does_not_count_translations_as_dictations() {
+        let storage = Storage::new(PathBuf::from(":memory:")).unwrap();
+        storage
+            .set(
+                "history",
+                &json!([
+                    { "id": "d1", "timestamp": local_ms(2026, 3, 10, 9, 0), "charCount": 30, "durationSec": 2.0 },
+                    { "id": "t1", "timestamp": local_ms(2026, 3, 10, 9, 5), "charCount": 70, "durationSec": 0, "intent": "translate" },
+                ]),
+            )
+            .unwrap();
+
+        storage.usage_restore(None).unwrap();
+
+        let summary = storage.usage_summary(None).unwrap();
+        assert_eq!((summary.takes, summary.total_chars), (1, 30));
     }
 
     #[test]

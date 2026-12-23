@@ -37,6 +37,7 @@ describe('DeleteRecordDialog', () => {
     ['a record without audio', {}, 'record.deleteBody'],
     ['a record with audio', { audioFilePath }, 'record.deleteBodyAudio'],
     ['an answer without audio', { answerText: 'Paris.' }, 'record.deleteAnswerBody'],
+    ['a translation', { intent: 'translate' }, 'record.deleteTranslationBody'],
     ['an answer with audio', { answerText: 'Paris.', audioFilePath }, 'record.deleteAnswerBodyAudio'],
   ] as const)('says what is deleted for %s', (_name, overrides, key) => {
     const { dialog } = renderDialog(overrides)

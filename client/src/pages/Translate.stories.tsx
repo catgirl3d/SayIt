@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { t } from '@/i18n'
+import type { HistoryRecord } from '@/services/store'
 import { recordShortcut } from '@/storybook/shortcutInputDom'
 import { getTauriJournal } from '@/storybook/tauriMock'
 import Translate from './Translate'
@@ -12,6 +13,33 @@ const configuredService = {
   'cloudAi.model': 'gpt-4o-mini',
 }
 
+function translation(id: string, original: string, translated: string): HistoryRecord {
+  return {
+    id,
+    timestamp: new Date(2026, 11, 21, 14, 5).getTime(),
+    intent: 'translate',
+    asrText: original,
+    llmText: translated,
+    asrMs: 0,
+    llmMs: 640,
+    durationSec: 0,
+    charCount: translated.length,
+    processName: 'firefox.exe',
+  }
+}
+
+const translationRecords = [
+  translation('train', 'Der Zug ist pünktlich.', 'Поїзд прибуває вчасно.'),
+  translation('friday', 'See you on Friday.', 'Побачимося в п’ятницю.'),
+]
+
+let deleteRecords: HistoryRecord[] = []
+
+const configuredSettings = {
+  shortcutTranslate: 'CommandOrControl+Shift+T',
+  ...configuredService,
+}
+
 const meta = {
   title: 'pages/Translate',
   component: Translate,
@@ -20,6 +48,7 @@ const meta = {
       commands: {
         begin_shortcut_capture: () => undefined,
         end_shortcut_capture: () => undefined,
+        history_list: () => [],
         shortcuts_changed: () => undefined,
         test_shortcut: () => true,
       },
@@ -154,5 +183,87 @@ export const SwapLanguages: Story = {
       const write = getTauriJournal().calls.find((call) => call.command === 'store_set_app_settings')
       expect(write?.args).toEqual({ settings: { 'translate.mainLanguage': 'en', 'translate.altLanguage': 'uk' } })
     })
+  },
+}
+
+export const WithTranslations: Story = {
+  parameters: {
+    tauri: { commands: { history_list: () => translationRecords }, settings: configuredSettings },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByRole('heading', { name: t('translate.recentTitle') })).toBeVisible()
+    await expect(canvas.getByText('Der Zug ist pünktlich.')).toBeVisible()
+    await expect(canvas.getByRole('link', { name: t('history.openAll') })).toHaveAttribute('href', '/history')
+  },
+}
+
+export const NoTranslations: Story = {
+  parameters: { tauri: { settings: configuredSettings } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(t('translate.recentEmpty'))).toBeVisible()
+  },
+}
+
+export const HistoryOff: Story = {
+  parameters: {
+    tauri: {
+      commands: { history_list: () => translationRecords },
+      settings: { ...configuredSettings, historyEnabled: false },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(t('translate.historyOff'))).toBeVisible()
+    await expect(canvas.getByRole('link', { name: t('history.turnOn') })).toHaveAttribute('href', '/general')
+    await expect(canvas.getByText('Der Zug ist pünktlich.')).toBeVisible()
+  },
+}
+
+export const HistoryOffWithoutTranslations: Story = {
+  parameters: { tauri: { settings: { ...configuredSettings, historyEnabled: false } } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(t('translate.historyOff'))).toBeVisible()
+    await expect(canvas.queryByRole('heading', { name: t('translate.recentTitle') })).toBeNull()
+  },
+}
+
+export const ListLoadFailed: Story = {
+  parameters: {
+    tauri: {
+      commands: { history_list: () => { throw new Error('history unavailable') } },
+      settings: configuredSettings,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByRole('alert')).toHaveTextContent(t('translate.recentLoadFailed'))
+    await expect(canvas.getByRole('button', { name: t('common.retry') })).toBeVisible()
+  },
+}
+
+export const DeleteTranslation: Story = {
+  beforeEach: () => {
+    deleteRecords = [translationRecords[0]]
+  },
+  parameters: {
+    tauri: {
+      commands: {
+        history_list: () => deleteRecords,
+        history_delete: () => { deleteRecords = [] },
+      },
+      settings: configuredSettings,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByRole('button', { name: t('record.delete') }))
+    const dialog = within(within(document.body).getByRole('dialog'))
+    await expect(dialog.getByText(t('record.deleteTranslationBody'))).toBeVisible()
+    await userEvent.click(dialog.getByRole('button', { name: t('common.delete') }))
+
+    await expect(await canvas.findByText(t('translate.recentEmpty'))).toBeVisible()
   },
 }

@@ -1,17 +1,14 @@
-import { Trash2 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
-import { Tooltip } from '@/components/ui/tooltip'
 import { AnswerText } from '@/components/AnswerText'
 import CopyButton from '@/components/CopyButton'
 import { AudioProgressBar } from '@/components/history/AudioProgressBar'
+import { DeleteRecordButton } from '@/components/history/DeleteRecordButton'
 import { RecordingPlayButton } from '@/components/history/RecordingPlayButton'
 import { useRecordingPlayback } from '@/components/history/useRecordingPlayback'
 import { getLocale } from '@/i18n'
-import { useT } from '@/i18n/useT'
 import type { HistoryRecord } from '@/services/store'
 
 function AskAnswer({ record, onDelete }: { record: HistoryRecord; onDelete: () => void }) {
-  const t = useT()
   const playback = useRecordingPlayback(record)
   const question = record.llmText || record.asrText
   const answer = record.answerText ?? ''
@@ -30,16 +27,7 @@ function AskAnswer({ record, onDelete }: { record: HistoryRecord; onDelete: () =
             {timestamp.toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })}
           </time>
           <CopyButton text={answer} size="sm" />
-          <Tooltip content={t('record.deleteRecord')}>
-            <button
-              type="button"
-              onClick={onDelete}
-              className="inline-flex items-center rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
-              aria-label={t('record.delete')}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
+          <DeleteRecordButton onClick={onDelete} />
         </div>
       </div>
       <div className="mt-1.5 max-w-[80ch] text-sm leading-relaxed text-foreground/75">

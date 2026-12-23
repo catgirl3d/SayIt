@@ -1,5 +1,5 @@
 use crate::net_policy::{BACKEND_BASE_URL_KEY, TlsPolicyState};
-use crate::storage::{Storage, UsageEventInput, UsageSummary};
+use crate::storage::{HistoryQuery, Storage, UsageEventInput, UsageSummary};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
@@ -133,23 +133,16 @@ pub fn usage_clear(storage: State<Storage>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn history_list(query: Option<Value>, storage: State<Storage>) -> Result<Vec<Value>, String> {
-    let (keyword, favorite_only, answered_only, limit, offset) = parse_history_query(&query);
     storage
-        .history_list(
-            keyword.as_deref(),
-            favorite_only,
-            answered_only,
-            limit,
-            offset,
-        )
+        .history_list(&parse_history_query(&query))
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn history_count(query: Option<Value>, storage: State<Storage>) -> Result<i64, String> {
-    let (keyword, favorite_only, _, _, _) = parse_history_query(&query);
+    let query = parse_history_query(&query);
     storage
-        .history_count(keyword.as_deref(), favorite_only)
+        .history_count(query.keyword.as_deref(), query.favorite_only)
         .map_err(|e| e.to_string())
 }
 
@@ -201,28 +194,21 @@ pub fn history_clear(storage: State<Storage>) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_history_query(
-    query: &Option<Value>,
-) -> (Option<String>, bool, bool, Option<i64>, Option<i64>) {
-    match query {
-        Some(v) => {
-            let keyword = v
-                .get("keyword")
-                .and_then(|k| k.as_str())
-                .map(|s| s.to_string());
-            let favorite_only = v
-                .get("favoriteOnly")
-                .and_then(|f| f.as_bool())
-                .unwrap_or(false);
-            let answered_only = v
-                .get("answeredOnly")
-                .and_then(|a| a.as_bool())
-                .unwrap_or(false);
-            let limit = v.get("limit").and_then(|l| l.as_i64());
-            let offset = v.get("offset").and_then(|o| o.as_i64());
-            (keyword, favorite_only, answered_only, limit, offset)
-        }
-        None => (None, false, false, None, None),
+fn parse_history_query(query: &Option<Value>) -> HistoryQuery {
+    let Some(v) = query else {
+        return HistoryQuery::default();
+    };
+    let flag = |key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
+    HistoryQuery {
+        keyword: v
+            .get("keyword")
+            .and_then(|k| k.as_str())
+            .map(|s| s.to_string()),
+        favorite_only: flag("favoriteOnly"),
+        answered_only: flag("answeredOnly"),
+        translations_only: flag("translationsOnly"),
+        limit: v.get("limit").and_then(|l| l.as_i64()),
+        offset: v.get("offset").and_then(|o| o.as_i64()),
     }
 }
 
@@ -232,20 +218,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parse_history_query_reads_answered_only() {
-        let (_, _, answered_only, _, _) =
-            parse_history_query(&Some(json!({ "answeredOnly": true })));
-        assert!(answered_only);
-
-        let (_, _, answered_only, _, _) =
-            parse_history_query(&Some(json!({ "answeredOnly": false })));
-        assert!(!answered_only);
-
-        let (_, _, answered_only, _, _) =
-            parse_history_query(&Some(json!({ "keyword": "question" })));
-        assert!(!answered_only);
-
-        let (_, _, answered_only, _, _) = parse_history_query(&None);
-        assert!(!answered_only);
+    fn parse_history_query_reads_the_record_filters() {
+        let flags = |query: Option<Value>| {
+            let query = parse_history_query(&query);
+            (query.answered_only, query.translations_only)
+        };
+        assert_eq!(flags(Some(json!({ "answeredOnly": true }))), (true, false));
+        assert_eq!(
+            flags(Some(json!({ "translationsOnly": true }))),
+            (false, true)
+        );
+        assert_eq!(
+            flags(Some(
+                json!({ "answeredOnly": false, "translationsOnly": false })
+            )),
+            (false, false)
+        );
+        assert_eq!(
+            flags(Some(json!({ "keyword": "question" }))),
+            (false, false)
+        );
+        assert_eq!(flags(None), (false, false));
     }
 }
