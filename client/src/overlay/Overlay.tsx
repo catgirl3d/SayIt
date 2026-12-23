@@ -622,7 +622,9 @@ export default function Overlay() {
         setAnswerPhase(payload.answerPhase)
       }
       if (payload.state === 'answer') {
-        setAnswerKind(payload.answerKind === 'selection' ? 'selection' : 'ask')
+        setAnswerKind(payload.answerKind === 'selection' || payload.answerKind === 'translation'
+          ? payload.answerKind
+          : 'ask')
       }
       if (typeof payload.answerQuestion === 'string') setAnswerQuestion(payload.answerQuestion)
       if (typeof payload.answerText === 'string') setAnswerText(payload.answerText)
@@ -900,7 +902,11 @@ export default function Overlay() {
   // re-run the waiting-path ring fade while the circle is already fading out.
   const thinkingEntryRef = useRef<'listening' | 'waiting'>('waiting')
   if (state === 'thinking') {
-    thinkingEntryRef.current = recordingVisualPhase === 'listening' ? 'listening' : 'waiting'
+    // The visual phase keeps the value of the last recording, so it counts only when this pill was
+    // really entered from one. A translation presents processing with no recording before it.
+    thinkingEntryRef.current = pillEnteredFrom === 'recording' && recordingVisualPhase === 'listening'
+      ? 'listening'
+      : 'waiting'
   }
   const thinkingEntryClass = thinkingEntryRef.current === 'listening'
     ? ' overlay-thinking-circle-from-listening'

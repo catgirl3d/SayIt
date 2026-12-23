@@ -329,3 +329,41 @@ describe('overlay answer card', () => {
     expect(latestPayload('present_overlay')).not.toHaveProperty('askRun')
   })
 })
+
+describe('overlay translation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    setLocale('en')
+    native.invoke.mockReset().mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  it('presents the AI processing state with the Esc cancel of the run', () => {
+    const overlay = new OverlayService(() => 0)
+    overlay.showTranslating(7)
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'thinking', thinkingAi: true, elapsedSec: 0, askRun: false,
+    })
+    expect(latestEscapeCall()).toEqual({ mode: 'cancel_processing', token: 7 })
+  })
+
+  it('shows the translation card with the original above it', () => {
+    const overlay = new OverlayService(() => 0)
+    overlay.showTranslation(7, 'Hallo', 'Hello')
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'answer',
+      cardToken: 7,
+      answerPhase: 'ready',
+      answerKind: 'translation',
+      answerQuestion: 'Hallo',
+      answerText: 'Hello',
+    })
+    expect(latestEscapeCall()).toEqual({ mode: 'dismiss_fallback', token: 7 })
+  })
+})

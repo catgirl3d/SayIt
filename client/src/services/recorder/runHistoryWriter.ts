@@ -14,8 +14,8 @@ export interface PendingHistoryArtifact {
 export interface WriteRunHistoryOptions {
   runId: number
   /** `revocable`: the run can still be canceled while the write is in flight (empty and final
-   *  results). `safetyNet`: the run's outcome is already final and nothing revokes the write
-   *  (error, timeout); the run itself may still be finishing. */
+   *  results, translations). `safetyNet`: the run's outcome is already final and nothing revokes
+   *  the write (error, timeout); the run itself may still be finishing. */
   mode: 'revocable' | 'safetyNet'
   audioChunks: ArrayBuffer[]
   audioSaveFailureLog: string

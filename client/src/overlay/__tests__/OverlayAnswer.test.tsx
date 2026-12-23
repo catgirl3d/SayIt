@@ -133,6 +133,27 @@ describe('Overlay answer card', () => {
     expect(document.body.textContent).not.toContain(t('overlay.selectionResultTitle'))
   })
 
+  it('titles a translation card and its close button', async () => {
+    await renderOverlay()
+
+    emitState({
+      state: 'answer',
+      _overlayShowId: 5,
+      _overlayGeneration: 0,
+      _overlayProbe: false,
+      animationsEnabled: true,
+      cardToken: 80,
+      answerPhase: 'ready',
+      answerQuestion: 'Hallo',
+      answerKind: 'translation',
+      answerText: 'Hello',
+    })
+
+    expect(await waitFor(() => document.body.textContent)).toContain('Hello')
+    expect(document.body.textContent).toContain(t('overlay.translationTitle'))
+    expect(document.body.querySelector(`button[aria-label="${t('overlay.dismissTranslation')}"]`)).not.toBeNull()
+  })
+
   it('does not wake the hidden page for an answer payload with show id 0', async () => {
     await renderOverlay()
     emitState({

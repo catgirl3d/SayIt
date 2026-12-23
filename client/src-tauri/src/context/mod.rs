@@ -25,8 +25,9 @@ mod scintilla;
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TextContext {
-    /// Where the text came from, such as `text_pattern2` or `scintilla`. It goes to the log and,
-    /// as an attribute of the context, into the AI prompt.
+    /// Where the text came from, such as `text_pattern2`, `scintilla` or `editor_copy` (copied
+    /// from a VS Code-like editor). It goes to the log and, as an attribute of the context, into
+    /// the AI prompt.
     pub source: String,
     /// Text immediately before the caret/selection. Capped locally before serialization.
     pub text_before: String,
@@ -40,7 +41,8 @@ pub struct TextContext {
     /// The result must not be pasted over the selection. True when UI Automation reports the
     /// selection's IsReadOnly attribute as true, or as mixed when the selection comes from an
     /// ancestor; or when Scintilla reports a single-byte code page, several ranges, or a read-only
-    /// file, where a paste would damage the text or do nothing. Only set for a non-empty selection.
+    /// file, where a paste would damage the text or do nothing; or when a copy from a VS Code-like
+    /// editor does not report a single cursor. Only set for a non-empty selection.
     pub selection_read_only: bool,
 }
 
@@ -576,15 +578,15 @@ fn selection_read_only_flag(
 }
 
 #[cfg(windows)]
-struct SelectionTextOutcome {
-    selected_text: String,
-    selection_truncated: bool,
+pub(crate) struct SelectionTextOutcome {
+    pub(crate) selected_text: String,
+    pub(crate) selection_truncated: bool,
 }
 
 /// Apply the shared rules to raw selected text: sanitize first, then drop a selection over the
 /// character limit as truncated, and treat whitespace-only text as no selection.
 #[cfg(windows)]
-fn selection_text_outcome(raw: &str) -> SelectionTextOutcome {
+pub(crate) fn selection_text_outcome(raw: &str) -> SelectionTextOutcome {
     let text = sanitize_text(raw);
     // Do not send a partial selection to AI: its output would replace the complete selection and
     // could silently discard content it never saw.

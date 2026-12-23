@@ -112,6 +112,20 @@ export const SelectionResult: Story = {
   },
 }
 
+export const Translation: Story = {
+  args: {
+    kind: 'translation',
+    phase: 'ready',
+    question: 'Der schnelle braune Fuchs springt über den faulen Hund.',
+    answer: SELECTION_TRANSLATION,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('heading', { name: t('overlay.translationTitle') })).toBeTruthy()
+    await expect(canvas.getByRole('button', { name: t('overlay.dismissTranslation') })).toBeTruthy()
+  },
+}
+
 export const ErrorSetup: Story = {
   args: {
     phase: 'error',

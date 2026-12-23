@@ -17,6 +17,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Ask AI
 - Open the new Ask AI page and set a shortcut, then hold it while you ask a question out loud and let go. The answer from your AI service appears in a card, with its paragraphs and lists laid out for reading, and nothing is typed into the app. The question and the answer are kept in History, and the Ask AI page lists your recent answers. Ask AI answers from the model's own knowledge, without web search.
 
+#### Translation
+- Open the new Translate page and set a shortcut, then select text in any app and press it. The translation replaces the selected text, or appears in a card when the text can't be edited. You choose which language to translate into, and which one to use when the text is already in that language. The original and the translation are kept in History, and the Translate page lists your recent translations. It uses your AI service, and you don't need to say anything.
+
 ### Changed
 #### Computer subtitles
 - The output device for computer subtitles is now chosen in the page's Settings card instead of the main start row.

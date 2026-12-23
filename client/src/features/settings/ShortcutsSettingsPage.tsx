@@ -36,12 +36,14 @@ export default function ShortcutsSettingsPage() {
   const [handsFreeKey, setHandsFreeKey] = useState('AltRight')
   const [aiToggleKey, setAiToggleKey] = useState('')
   const [askKey, setAskKey] = useState('')
+  const [translateKey, setTranslateKey] = useState('')
 
   useEffect(() => {
     getSetting<string>('shortcutPTT').then((value) => setPttKey(value)).catch(() => { })
     getSetting<string>('shortcutHandsFree').then((value) => setHandsFreeKey(value)).catch(() => { })
     getSetting<string>('shortcutToggleAi').then((value) => setAiToggleKey(value)).catch(() => { })
     getSetting<string>('shortcutAsk').then((value) => setAskKey(value)).catch(() => { })
+    getSetting<string>('shortcutTranslate').then((value) => setTranslateKey(value)).catch(() => { })
   }, [])
 
   const handlePTTChange = async (key: string) => {
@@ -71,12 +73,15 @@ export default function ShortcutsSettingsPage() {
     if (pttShortcutConflictsWithAccelerator(value, askKey)) {
       return t('settings.shortcuts.conflictAsk')
     }
+    if (pttShortcutConflictsWithAccelerator(value, translateKey)) {
+      return t('settings.shortcuts.conflictTranslate')
+    }
     const presetShortcuts = await getPresetShortcuts()
     if (Object.values(presetShortcuts).some(
       (shortcut) => pttShortcutConflictsWithAccelerator(value, shortcut),
     )) return t('settings.shortcuts.conflictPreset')
     return null
-  }, [handsFreeKey, aiToggleKey, askKey, t])
+  }, [handsFreeKey, aiToggleKey, askKey, translateKey, t])
 
   const validateHandsFree = useCallback(async (value: string) => {
     if (!value) return null
@@ -85,10 +90,11 @@ export default function ShortcutsSettingsPage() {
     }
     if (value === aiToggleKey) return t('settings.shortcuts.conflictAiToggle')
     if (sameAccelerator(value, askKey)) return t('settings.shortcuts.conflictAsk')
+    if (sameAccelerator(value, translateKey)) return t('settings.shortcuts.conflictTranslate')
     const presetShortcuts = await getPresetShortcuts()
     if (Object.values(presetShortcuts).includes(value)) return t('settings.shortcuts.conflictPreset')
     return null
-  }, [pttKey, aiToggleKey, askKey, t])
+  }, [pttKey, aiToggleKey, askKey, translateKey, t])
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -120,7 +126,11 @@ export default function ShortcutsSettingsPage() {
         </Card>
         <p className="text-xs text-muted-foreground">
           {t('settings.shortcuts.askMoved')}{' '}
-          <Link to="/ask-ai" className="underline underline-offset-2 hover:text-foreground">{t('nav.askAi')}</Link>
+          <span>
+            <Link to="/ask-ai" className="underline underline-offset-2 hover:text-foreground">{t('nav.askAi')}</Link>
+            {', '}
+            <Link to="/translate" className="underline underline-offset-2 hover:text-foreground">{t('nav.translate')}</Link>
+          </span>
         </p>
       </div>
     </div>

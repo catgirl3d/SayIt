@@ -4,13 +4,16 @@ export interface HistoryListQuery {
   keyword?: string
   favoriteOnly?: boolean
   answeredOnly?: boolean
+  translationsOnly?: boolean
   limit?: number
   offset?: number
 }
 
 export interface HistoryRecord {
-  /** 'ask' marks a question asked through Ask AI; dictation records do not have this field. */
-  intent?: 'ask'
+  /** 'ask' marks a question asked through Ask AI. 'translate' marks a translation made with the
+   *  shortcut: `asrText` is the original and `llmText` the translation. Dictation records do not
+   *  have this field. */
+  intent?: 'ask' | 'translate'
   id: string
   timestamp: number
   asrText: string
@@ -104,7 +107,7 @@ export async function listHistory(query: HistoryListQuery = {}): Promise<History
   return (records as HistoryRecord[]) || []
 }
 
-export async function countHistory(query: Omit<HistoryListQuery, 'limit' | 'offset' | 'answeredOnly'> = {}): Promise<number> {
+export async function countHistory(query: Omit<HistoryListQuery, 'limit' | 'offset' | 'answeredOnly' | 'translationsOnly'> = {}): Promise<number> {
   return api().historyCount(query)
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createRunContext } from '../runContext'
+import { createRunContext, createTranslationRunContext } from '../runContext'
 import type { RunContext } from '../runContext'
 
 const DEFAULT_RUN_CONTEXT: RunContext = {
@@ -18,6 +18,7 @@ const DEFAULT_RUN_CONTEXT: RunContext = {
   probeReady: expect.any(Promise),
   startPerf: 0,
   startTiming: null,
+  isTranslation: false,
 }
 
 describe('createRunContext', () => {
@@ -36,6 +37,15 @@ describe('createRunContext', () => {
   it('defaults the intent to dictate and keeps an explicit ask intent', () => {
     expect(createRunContext().intent).toBe('dictate')
     expect(createRunContext('cloud_api', 'ask').intent).toBe('ask')
+  })
+
+  it('marks a translation run as settled for the provider and cancelable with Esc', () => {
+    expect(createTranslationRunContext()).toStrictEqual({
+      ...DEFAULT_RUN_CONTEXT,
+      isTranslation: true,
+      completion: 'settled',
+      processingCancelable: true,
+    })
   })
 
   it('returns a fresh object on every call', () => {

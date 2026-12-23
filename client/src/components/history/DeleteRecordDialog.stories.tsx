@@ -67,3 +67,11 @@ export const Answer: Story = {
 export const AnswerWithRecording: Story = {
   args: { record: { ...record, answerText: 'The capital of France is Paris.', audioFilePath } },
 }
+
+export const Translation: Story = {
+  args: { record: { ...record, intent: 'translate', asrText: 'Der Zug ist pünktlich.', llmText: 'The train is on time.' } },
+  play: async () => {
+    const dialog = within(within(document.body).getByRole('dialog'))
+    await expect(dialog.getByText(t('record.deleteTranslationBody'))).toBeVisible()
+  },
+}

@@ -258,26 +258,21 @@ export function PTTShortcutInput({
   )
 }
 
-export function ComboShortcutInput({
-  value,
+/**
+ * The recording side of a key-combination setting: captures the keys, checks them and reports the
+ * accepted value through `onChange`. The caller draws the control.
+ */
+export function useComboShortcutRecorder({
   onChange,
-  label,
-  description,
   comboOnly = false,
   allowMouseShortcut = false,
-  emptyLabel,
   validate,
 }: {
-  value: string
   onChange: (value: string) => void
-  label: ReactNode
-  description: string
   /** Accepts only modifier + main-key combinations; single keys and bare modifiers are rejected. */
   comboOnly?: boolean
   /** Combination-first settings can also explicitly allow a mouse side or middle button (AI processing toggle). */
   allowMouseShortcut?: boolean
-  /** Call-to-action shown in the primary style while the value is empty and the input is not recording. */
-  emptyLabel?: string
   validate?: ShortcutValidate
 }) {
   const [recording, setRecording] = useState(false)
@@ -399,6 +394,45 @@ export function ComboShortcutInput({
     }
   }, [recording, handleKeyDown, handleKeyUp, comboOnly, allowMouseShortcut, cancelRecording, onChange, validate, showConflict])
 
+  const toggleRecording = () => {
+    committingRef.current = false
+    setRecording(!recording)
+    setTempValue('')
+    showConflict('')
+  }
+
+  return { recording, tempValue, conflict, showMiddleHint, toggleRecording }
+}
+
+export function ComboShortcutInput({
+  value,
+  onChange,
+  label,
+  description,
+  comboOnly = false,
+  allowMouseShortcut = false,
+  emptyLabel,
+  validate,
+}: {
+  value: string
+  onChange: (value: string) => void
+  label: ReactNode
+  description: string
+  /** Accepts only modifier + main-key combinations; single keys and bare modifiers are rejected. */
+  comboOnly?: boolean
+  /** Combination-first settings can also explicitly allow a mouse side or middle button (AI processing toggle). */
+  allowMouseShortcut?: boolean
+  /** Call-to-action shown in the primary style while the value is empty and the input is not recording. */
+  emptyLabel?: string
+  validate?: ShortcutValidate
+}) {
+  const { recording, tempValue, conflict, showMiddleHint, toggleRecording } = useComboShortcutRecorder({
+    onChange,
+    comboOnly,
+    allowMouseShortcut,
+    validate,
+  })
+
   const callToAction = !value && !recording ? emptyLabel : undefined
   // Display: single keys use getSingleKeyDisplay, combinations use displayAccelerator.
   const isSingleKey = resolveSingleKeyShortcut(tempValue || value) !== undefined
@@ -418,12 +452,7 @@ export function ComboShortcutInput({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
-            onClick={() => {
-              committingRef.current = false
-              setRecording(!recording)
-              setTempValue('')
-              showConflict('')
-            }}
+            onClick={toggleRecording}
             className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-md border px-2 py-1.5 text-sm transition-colors ${recording
               ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
               : callToAction

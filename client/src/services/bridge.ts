@@ -7,6 +7,7 @@ import { listen, emit } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { DiagnosticOccurrence, DiagnosticsPreview, PublicDiagnosticsEnvironment } from '../types/appApi'
+import type { CapturedTextContext } from '@/types/appContext'
 import type { UsageEventInput, UsageSummary } from '@/types/usage'
 
 // Re-export for convenience
@@ -153,6 +154,14 @@ export function getRecordingContext(includeTextContext = false) {
 }
 
 /**
+ * The selection of a VS Code-like editor, which hides it from the capture above. It uses the
+ * clipboard: copies with a key press, then puts the old text back. Null outside such an editor.
+ */
+export function copyEditorSelection(hwnd: string) {
+  return invoke<CapturedTextContext | null>('copy_editor_selection', { hwnd })
+}
+
+/**
  * The window part of the recording target capture: process, title, class and caret from Win32
  * alone, without UI Automation, so it answers at once even when the target application is busy.
  * Its probe carries `decisive`; when that is false, `editable` may come from the process-name
@@ -268,7 +277,7 @@ export function usageClear() {
 
 // ─── History ───
 
-export function historyList(query?: { keyword?: string; favoriteOnly?: boolean; answeredOnly?: boolean; limit?: number; offset?: number }) {
+export function historyList(query?: { keyword?: string; favoriteOnly?: boolean; answeredOnly?: boolean; translationsOnly?: boolean; limit?: number; offset?: number }) {
   return invoke<unknown[]>('history_list', { query })
 }
 
@@ -556,6 +565,13 @@ export function onAskDown(cb: (data?: unknown) => void) {
 
 export function onAskUp(cb: (data?: unknown) => void) {
   const unlisten = listen<unknown>('ask-up', (event) => cb(event.payload))
+  return () => {
+    unlisten.then((fn) => fn())
+  }
+}
+
+export function onTranslateSelection(cb: (data?: unknown) => void) {
+  const unlisten = listen<unknown>('translate-selection', (event) => cb(event.payload))
   return () => {
     unlisten.then((fn) => fn())
   }

@@ -105,10 +105,22 @@ describe('AIProofreadToggle shortcut conflicts', () => {
       if (key === 'shortcutToggleAi') return ''
       if (key === 'aiMinDurationSec') return 0
       if (key === 'shortcutAsk') return 'CommandOrControl+K'
+      if (key === 'shortcutTranslate') return 'CommandOrControl+J'
       return getDefault(key, fallback)
     })
     mocks.setSetting.mockReset().mockResolvedValue(undefined)
     mocks.refreshRecorderSettings.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('rejects a combination assigned to translation', async () => {
+    render(<AIProofreadToggle />)
+
+    fireEvent.click(screen.getByRole('button', { name: t('shortcut.notSet') }))
+    fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', ctrlKey: true })
+    fireEvent.keyUp(window, { key: 'j', code: 'KeyJ', ctrlKey: true })
+
+    await waitFor(() => expect(screen.getByText(t('aiProofread.shortcutConflictTranslate'))).toBeTruthy())
+    expect(mocks.setSetting).not.toHaveBeenCalledWith('shortcutToggleAi', expect.anything())
   })
 
   it('rejects a combination assigned to Ask AI', async () => {

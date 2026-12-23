@@ -129,6 +129,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::context;
 
+#[cfg(windows)]
+mod editor_selection;
+#[cfg(windows)]
+pub use editor_selection::copy_editor_selection;
+
+#[cfg(not(windows))]
+pub fn copy_editor_selection(_target: isize) -> Option<context::TextContext> {
+    None
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct InjectResult {
     pub ok: bool,

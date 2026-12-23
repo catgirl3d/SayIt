@@ -131,6 +131,7 @@ export interface AppAPI {
     keyword?: string
     favoriteOnly?: boolean
     answeredOnly?: boolean
+    translationsOnly?: boolean
     limit?: number
     offset?: number
   }) => Promise<unknown[]>

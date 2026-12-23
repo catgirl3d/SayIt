@@ -7,8 +7,11 @@ export interface RecorderAdmissionPorts {
   currentMode: () => WorkMode
   /** Work mode the current dictation run started with, or null between runs. */
   runMode: () => WorkMode | null
-  /** Dictation is starting, recording, processing or still waiting for a late result. */
+  /** Dictation is starting, recording, processing or still waiting for a late result. A
+   *  translation does not count: it never uses the speech engine. */
   isDictationBusy: () => boolean
+  /** A dictation or a translation owns the overlay. */
+  isRecorderBusy: () => boolean
 }
 
 /**
@@ -33,7 +36,7 @@ export class RecorderAdmission {
   /** Gives the provider and the overlay to subtitles, or throws the reason for the user. The mode is the
    *  engine the subtitle session will actually run on, not the dictation mode selected meanwhile. */
   claimForSubtitles(mode: WorkMode): void {
-    if (this.subtitlesActive || this.ports.isDictationBusy()) throw new Error(t('systemAudio.busy'))
+    if (this.subtitlesActive || this.ports.isRecorderBusy()) throw new Error(t('systemAudio.busy'))
     if (mode === 'local') {
       if (!this.fileAdmissionReady) throw new Error(t('filesUnavailable'))
       if (this.fileReservation) throw new Error(t('filesBusy'))

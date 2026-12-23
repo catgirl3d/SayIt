@@ -328,3 +328,30 @@ export const RecordMenu: Story = {
     await expect(within(menu).getByRole('menuitem', { name: t('record.delete') })).toBeVisible()
   },
 }
+
+export const TranslationDetails: Story = {
+  args: {
+    records: [{
+      id: 'history-translation',
+      timestamp: now - 5 * 60 * 1000,
+      intent: 'translate',
+      asrText: 'Der Zug ist pünktlich.',
+      llmText: 'The train is on time.',
+      asrMs: 0,
+      llmMs: 1240,
+      durationSec: 0,
+      charCount: 21,
+      aiProvider: 'openai',
+      aiModel: 'gpt-4o-mini',
+      aiSource: 'custom',
+      aiStatus: 'applied',
+    }],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
+    await expect(await canvas.findByText(t('record.originalLabel'))).toBeVisible()
+    await expect(canvas.getByText(t('record.translateTime', { total: '1.2' }))).toBeVisible()
+  },
+}

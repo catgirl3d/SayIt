@@ -107,6 +107,13 @@ describe('runtime event allowlist', () => {
     }))
   })
 
+  it('keeps and mirrors an info event from the translate source', () => {
+    addRuntimeEvent('info', 'translate', 'Translate request started', { textLen: 12 })
+
+    expect(getRuntimeEvents()).toHaveLength(1)
+    expect(appendDebugLog).toHaveBeenCalledWith(expect.objectContaining({ source: 'translate' }))
+  })
+
   it('keeps and mirrors only the named subtitle drop diagnostics written by system-audio', () => {
     addRuntimeEvent('info', 'system-audio', 'Subtitle shown untranslated', { reason: 'identical', asrChars: 15 })
     addRuntimeEvent('info', 'system-audio', 'Subtitle fragment empty', { reason: 'no_text', speechMs: 640 })

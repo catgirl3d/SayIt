@@ -24,6 +24,7 @@ export interface DictationHotkeyPorts {
   startRecording: (trigger: StartTrigger) => void
   stopRecording: () => void
   showTimeoutWarning: () => void
+  translateSelection: () => void
 }
 
 type HotkeyLog = (outcome: string, detail?: Record<string, unknown>) => void
@@ -40,6 +41,7 @@ type KeyMode = 'hands_free' | 'ask'
 /**
  * Turns the dictation keys into recorder commands. The hold key (PTT) and the Ask AI key record
  * while they are held; the hands-free key starts a recording and stops it with the next press.
+ * The translate shortcut records nothing and only asks to translate the selected text.
  */
 export class DictationHotkeys {
   private suppressed = false
@@ -76,6 +78,7 @@ export class DictationHotkeys {
       this.handleAskDown(log, this.startTrigger('ask', payload, receivedAt))
     )))
     bridge.onAskUp(this.keyListener('ask_up', (log) => this.handleAskUp(log)))
+    bridge.onTranslateSelection(this.keyListener('translate', (log) => this.handleTranslatePress(log)))
     // The Rust keyboard hook warns before it releases a key held up to the recording limit.
     bridge.onPTTTimeoutWarning(() => {
       if (this.ports.recorderState() !== 'recording') return
@@ -133,7 +136,7 @@ export class DictationHotkeys {
    * and its outcome.
    */
   private keyListener(
-    event: 'down' | 'up' | 'hands_free' | 'ask_down' | 'ask_up',
+    event: 'down' | 'up' | 'hands_free' | 'ask_down' | 'ask_up' | 'translate',
     handle: (log: HotkeyLog, payload: PTTEventPayload, receivedAt: ReceivedAt) => void,
   ): (data?: unknown) => void {
     return (data) => {
@@ -203,6 +206,16 @@ export class DictationHotkeys {
     }
     this.endMode()
     this.stopHeldRecording(log)
+  }
+
+  private handleTranslatePress(log: HotkeyLog): void {
+    if (this.isHoldKeyIgnored(log)) return
+    if (this.ports.recorderState() !== 'idle' || this.startHandshake.isStarting()) {
+      log('ignored', { ignoreReason: 'state_not_idle' })
+      return
+    }
+    log('accepted -> translateSelection')
+    this.ports.translateSelection()
   }
 
   private stopHeldRecording(log: HotkeyLog): void {

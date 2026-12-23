@@ -31,7 +31,8 @@ pub fn shortcuts_changed(
     // Reconfigure PTT + hands-free + AI cleanup single-key/mouse hook
     hook.reconfigure(&app, &ptt_str, &hf_key, &ai_toggle_key);
 
-    // Re-register every global shortcut: hands-free combos, AI-cleanup toggle, Ask AI and presets.
+    // Re-register every global shortcut: hands-free combos, AI-cleanup toggle, Ask AI, translate
+    // and presets.
     register_all_global_shortcuts(&app, storage.inner());
 }
 
@@ -89,13 +90,25 @@ fn emit_on_press(
 fn emit_ask_hold(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
     match state {
         ShortcutState::Pressed => {
-            crate::keyboard::hold_ask_key(&shortcut.key.to_string());
+            crate::keyboard::hold_combo_key(&shortcut.key.to_string());
             emit_global_shortcut(app, "ask-down");
         }
         ShortcutState::Released => {
-            crate::keyboard::release_ask_key();
+            crate::keyboard::release_combo_key();
             emit_global_shortcut(app, "ask-up");
         }
+    }
+}
+
+/// Handler for the translate combination, which acts once per press. Its main key is held until the
+/// release too, so that letting go of Ctrl first cannot type over the selected text.
+fn emit_translate_press(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
+    match state {
+        ShortcutState::Pressed => {
+            crate::keyboard::hold_combo_key(&shortcut.key.to_string());
+            emit_global_shortcut(app, "translate-selection");
+        }
+        ShortcutState::Released => crate::keyboard::release_combo_key(),
     }
 }
 
@@ -103,8 +116,8 @@ fn emit_global_shortcut(app: &AppHandle, event: &str) {
     let _ = app.emit(event, serde_json::json!({ "source": "globalShortcut" }));
 }
 
-/// Centrally registers every global shortcut: hands-free combos, the AI-cleanup toggle, Ask AI
-/// and prompt-preset switches.
+/// Centrally registers every global shortcut: hands-free combos, the AI-cleanup toggle, Ask AI,
+/// translation of the selection and prompt-preset switches.
 ///
 /// `unregister_all` clears every registered global shortcut, so all of these must be
 /// re-registered together in one place; otherwise one group silently wipes out another.
@@ -146,6 +159,14 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     // non-empty key combination.
     let ask_key = shortcut_setting(storage, "shortcutAsk", crate::defaults::SHORTCUT_ASK);
     register_combo(app, &ask_key, "Ask AI", emit_ask_hold);
+
+    // Translate shortcut: unregistered until the user sets it, like the Ask AI one.
+    let translate_key = shortcut_setting(
+        storage,
+        "shortcutTranslate",
+        crate::defaults::SHORTCUT_TRANSLATE,
+    );
+    register_combo(app, &translate_key, "translate", emit_translate_press);
 
     // Prompt-preset switches: presetShortcuts = { presetId: accelerator }
     let preset_map = storage.get("presetShortcuts", None);
@@ -221,7 +242,8 @@ pub fn test_shortcut(
         }
     };
 
-    // Restore all of this app's own registrations (hands-free, AI toggle, Ask AI and presets).
+    // Restore all of this app's own registrations (hands-free, AI toggle, Ask AI, translate and
+    // presets).
     register_all_global_shortcuts(&app, storage.inner());
 
     Ok(available)

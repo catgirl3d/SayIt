@@ -7,6 +7,7 @@ import WelcomeGuide from './components/WelcomeGuide'
 import WorkModeMigrationDialog from './components/WorkModeMigrationDialog'
 import Home from './pages/Home'
 import AskAi from './pages/AskAi'
+import Translate from './pages/Translate'
 import FileTranscription from './pages/FileTranscription'
 import SystemAudio from './pages/SystemAudio'
 import History from './pages/History'
@@ -137,6 +138,7 @@ export default function App({ runtimeConfigReady, needsWorkModeChoice }: AppProp
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/ask-ai" element={<AskAi />} />
+              <Route path="/translate" element={<Translate />} />
               <Route path="/files" element={<FileTranscription />} />
               <Route path="/system-audio" element={<SystemAudio />} />
               <Route path="/history" element={<History />} />

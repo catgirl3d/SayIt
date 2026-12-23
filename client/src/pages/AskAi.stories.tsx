@@ -200,7 +200,7 @@ export const HistoryOff: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText(t('askAi.historyOff'))).toBeVisible()
-    await expect(canvas.getByRole('link', { name: t('askAi.historyEnable') })).toHaveAttribute('href', '/general')
+    await expect(canvas.getByRole('link', { name: t('history.turnOn') })).toHaveAttribute('href', '/general')
     await expect(canvas.getByText('What is the capital of France?')).toBeVisible()
   },
 }

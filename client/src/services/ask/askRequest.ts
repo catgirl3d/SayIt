@@ -3,17 +3,13 @@ import { loadRuntimeAiConfig, type RuntimeAiConfig } from '../aiRuntimeConfig'
 import { addRuntimeEvent } from '../debugLog'
 import { assessAiConfig, buildAiProviderConfig, modelToSend } from '@/services/settings/aiProviderCatalog'
 import {
+  CLOUD_POLISH_MAX_WAIT_MS,
   invokeCloudPolish,
   withCloudPolishTimeout,
   type CloudPolishRequest,
   type CloudPolishResult,
 } from '../transcription/cloudPolishCommand'
 import { buildAskSystemPrompt, localDateString } from './askPrompt'
-
-// Each native attempt is capped at 60 s by ai_openai_compat.rs, and Ollama at 90 s. The
-// token-cap fallback retries only after an immediate HTTP 400 about the token budget; a
-// timed-out attempt is not retried. 100 s therefore covers the realistic worst case.
-export const ASK_ANSWER_TIMEOUT_MS = 100_000
 
 export type AskRequestOutcome =
   | { kind: 'answer'; text: string }
@@ -85,7 +81,7 @@ export async function requestAskAnswer(
       stream: false,
       request_id: null,
     })
-    const result = await withCloudPolishTimeout(request, ASK_ANSWER_TIMEOUT_MS, 'Ask AI')
+    const result = await withCloudPolishTimeout(request, CLOUD_POLISH_MAX_WAIT_MS, 'Ask AI')
     const elapsedMs = Math.max(0, now() - startedAt)
     const text = typeof result?.text === 'string' ? result.text.trim() : ''
     if (!text) {

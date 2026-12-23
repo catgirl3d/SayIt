@@ -207,7 +207,7 @@ describe('AskAi page', () => {
     expect(await screen.findByText('What is the capital of France?')).toBeTruthy()
     expect(screen.getByText('Paris.')).toBeTruthy()
     expect(screen.getByRole('heading', { name: t('askAi.answersTitle') })).toBeTruthy()
-    expect(screen.getByRole('link', { name: t('askAi.allHistory') }).getAttribute('href')).toBe('/history')
+    expect(screen.getByRole('link', { name: t('history.openAll') }).getAttribute('href')).toBe('/history')
     expect(mocks.listHistory).toHaveBeenCalledWith({ answeredOnly: true, limit: 21, offset: 0 })
     expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
     expect(screen.queryByText(t('askAi.historyOff'))).toBeNull()
@@ -416,13 +416,13 @@ describe('AskAi page', () => {
     const first = renderPage()
 
     expect(await screen.findByText(t('askAi.historyOff'))).toBeTruthy()
-    expect(screen.getByRole('link', { name: t('askAi.historyEnable') }).getAttribute('href')).toBe('/general')
+    expect(screen.getByRole('link', { name: t('history.turnOn') }).getAttribute('href')).toBe('/general')
     expect(screen.getByText('Old question')).toBeTruthy()
     first.unmount()
 
     mocks.state.answers = []
     renderPage()
     expect(await screen.findByText(t('askAi.historyOff'))).toBeTruthy()
-    expect(screen.getByRole('link', { name: t('askAi.historyEnable') }).getAttribute('href')).toBe('/general')
+    expect(screen.getByRole('link', { name: t('history.turnOn') }).getAttribute('href')).toBe('/general')
   })
 })

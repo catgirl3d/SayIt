@@ -2,9 +2,12 @@ import { useCallback, useEffect, useState } from 'react'
 import * as bridge from '@/services/bridge'
 import { listHistory, type HistoryRecord } from '@/services/store'
 
-const ASK_ANSWERS_PAGE_SIZE = 20
+const RECENT_PAGE_SIZE = 20
 
-interface AskAnswersState {
+/** Which History records a page lists as its recent ones. */
+export type RecentRecordsFilter = 'answeredOnly' | 'translationsOnly'
+
+export interface RecentRecordsState {
   records: HistoryRecord[]
   hasMore: boolean
   /** The first read has settled, in success or failure. Later reloads keep it true. */
@@ -14,17 +17,17 @@ interface AskAnswersState {
   reload: () => void
 }
 
-export function useAskAnswers(): AskAnswersState {
+export function useRecentRecords(filter: RecentRecordsFilter): RecentRecordsState {
   const [records, setRecords] = useState<HistoryRecord[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [settled, setSettled] = useState(false)
   const [error, setError] = useState(false)
-  const [visible, setVisible] = useState(ASK_ANSWERS_PAGE_SIZE)
+  const [visible, setVisible] = useState(RECENT_PAGE_SIZE)
   const [version, setVersion] = useState(0)
 
   useEffect(() => {
     let active = true
-    listHistory({ answeredOnly: true, limit: visible + 1, offset: 0 }).then(
+    listHistory({ [filter]: true, limit: visible + 1, offset: 0 }).then(
       (fetched) => {
         if (!active) return
         setRecords(fetched.slice(0, visible))
@@ -41,7 +44,7 @@ export function useAskAnswers(): AskAnswersState {
       },
     )
     return () => { active = false }
-  }, [visible, version])
+  }, [filter, visible, version])
 
   useEffect(() => {
     const unlisten = bridge.listen('history-updated', () => {
@@ -54,7 +57,7 @@ export function useAskAnswers(): AskAnswersState {
     setVersion((current) => current + 1)
   }, [])
   const loadMore = useCallback(() => {
-    setVisible((current) => current + ASK_ANSWERS_PAGE_SIZE)
+    setVisible((current) => current + RECENT_PAGE_SIZE)
   }, [])
 
   return { records, hasMore, settled, error, loadMore, reload }
