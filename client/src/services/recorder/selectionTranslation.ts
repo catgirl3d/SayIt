@@ -113,17 +113,24 @@ export class SelectionTranslation {
   private async captureSelection(runId: number): Promise<Selection | null> {
     let appContext: ActiveAppContext | null = null
     let probe: ProbeResult | null = null
+    let captured: CapturedTextContext | undefined
     try {
       const capture = await bridge.getRecordingContext(true)
       appContext = capture.appContext as ActiveAppContext | null
       probe = capture.probe as unknown as ProbeResult
+      captured = appContext?.textContext
+      // VS Code-like editors hide their selection from the capture. The copy sends keys, so a
+      // canceled run must not ask for it.
+      const nothingFound = !captured?.selectedText.trim() && !captured?.selectionTruncated
+      if (nothingFound && probe.hwnd && this.ports.isRunCurrent(runId)) {
+        captured = (await bridge.copyEditorSelection(probe.hwnd)) ?? captured
+      }
     } catch (error) {
       // The message of the error could quote window or editor text.
       addRuntimeEvent('warn', 'translate', 'Could not read the selection', { error: errorName(error), runId })
     }
     if (!this.ports.isRunCurrent(runId)) return null
 
-    const captured = appContext?.textContext
     // The request sends the captured selection as it is and the paste replaces all of it, so a
     // selection that the request context would clip is refused too.
     const tooLong = Boolean(

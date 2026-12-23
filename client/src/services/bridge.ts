@@ -7,6 +7,7 @@ import { listen, emit } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { DiagnosticOccurrence, DiagnosticsPreview, PublicDiagnosticsEnvironment } from '../types/appApi'
+import type { CapturedTextContext } from '@/types/appContext'
 import type { UsageEventInput, UsageSummary } from '@/types/usage'
 
 // Re-export for convenience
@@ -150,6 +151,14 @@ export interface RecordingCapture {
  */
 export function getRecordingContext(includeTextContext = false) {
   return invoke<RecordingCapture>('get_recording_context', { includeTextContext })
+}
+
+/**
+ * The selection of a VS Code-like editor, which hides it from the capture above. It uses the
+ * clipboard: copies with a key press, then puts the old text back. Null outside such an editor.
+ */
+export function copyEditorSelection(hwnd: string) {
+  return invoke<CapturedTextContext | null>('copy_editor_selection', { hwnd })
 }
 
 /**

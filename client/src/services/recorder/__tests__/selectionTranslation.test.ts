@@ -5,6 +5,7 @@ import type { WriteRunHistoryOptions, WriteRunHistoryResult } from '../runHistor
 
 const mocks = vi.hoisted(() => ({
   getRecordingContext: vi.fn(),
+  copyEditorSelection: vi.fn(),
   loadTranslateLanguages: vi.fn(),
   requestTranslation: vi.fn(),
   applyTextTransforms: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/services/bridge', () => ({
   getRecordingContext: (...args: unknown[]) => mocks.getRecordingContext(...args),
+  copyEditorSelection: (...args: unknown[]) => mocks.copyEditorSelection(...args),
 }))
 vi.mock('@/services/debugLog', () => ({
   addRuntimeEvent: (...args: unknown[]) => mocks.addRuntimeEvent(...args),
@@ -85,6 +87,7 @@ function createFlow() {
 
 beforeEach(() => {
   mocks.getRecordingContext.mockReset().mockResolvedValue(capture())
+  mocks.copyEditorSelection.mockReset().mockResolvedValue(null)
   mocks.loadTranslateLanguages.mockReset().mockResolvedValue(LANGUAGES)
   mocks.requestTranslation.mockReset().mockResolvedValue({
     kind: 'translation', text: 'secret translation', provider: 'openai', model: 'gpt', elapsedMs: 420,
@@ -312,4 +315,113 @@ describe('SelectionTranslation', () => {
       expect(ports.settleRun).not.toHaveBeenCalled()
     },
   )
+})
+
+describe('SelectionTranslation in an editor that hides its selection', () => {
+  const copied = (overrides: Partial<CapturedTextContext> = {}) =>
+    textContext({ source: 'editor_copy', textBefore: '', textAfter: '', ...overrides })
+
+  it.each([
+    { name: 'the capture found no selection', context: textContext({ selectedText: '' }) },
+    { name: 'the capture found a blank selection', context: textContext({ selectedText: ' \n' }) },
+    { name: 'the capture found no text at all', context: null },
+  ])('translates the copied selection when $name', async ({ context }) => {
+    mocks.getRecordingContext.mockResolvedValue(capture(context))
+    mocks.copyEditorSelection.mockResolvedValue(copied({ selectedText: 'secret copied' }))
+    const { flow, paste } = createFlow()
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection.mock.calls).toEqual([[PROBE.hwnd]])
+    expect(mocks.requestTranslation.mock.calls[0][0]).toMatchObject({ text: 'secret copied' })
+    expect(paste.pasteText).toHaveBeenCalledWith('secret translation', PROBE, expect.any(Boolean))
+    expect(JSON.stringify(mocks.addRuntimeEvent.mock.calls)).not.toContain('secret')
+  })
+
+  it.each([
+    { name: 'there is a selection', context: textContext() },
+    { name: 'the native capture truncated it', context: textContext({ selectedText: '', selectionTruncated: true }) },
+    { name: 'it is over the limit', context: textContext({ selectedText: 'x'.repeat(6001) }) },
+  ])('does not copy when $name', async ({ context }) => {
+    mocks.getRecordingContext.mockResolvedValue(capture(context))
+    const { flow } = createFlow()
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection).not.toHaveBeenCalled()
+  })
+
+  it('does not copy without a window handle', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(null, { ...PROBE, hwnd: '' }))
+    const { flow, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection).not.toHaveBeenCalled()
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('no_selection')
+  })
+
+  it('says nothing is selected when the copy gives nothing', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(null))
+    const { flow, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection).toHaveBeenCalledTimes(1)
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('no_selection')
+    expect(mocks.requestTranslation).not.toHaveBeenCalled()
+  })
+
+  it('says the copied selection is too long', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(null))
+    mocks.copyEditorSelection.mockResolvedValue(copied({ selectedText: '', selectionTruncated: true }))
+    const { flow, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('selection_too_long')
+    expect(mocks.requestTranslation).not.toHaveBeenCalled()
+  })
+
+  it('shows the card for a copied selection that cannot be replaced', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(null))
+    mocks.copyEditorSelection.mockResolvedValue(copied({ selectionReadOnly: true }))
+    const { flow, paste, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showTranslation).toHaveBeenCalledWith(RUN, 'secret original', 'secret translation')
+    expect(paste.pasteText).not.toHaveBeenCalled()
+  })
+
+  it('sends no keys when the run is canceled during the capture', async () => {
+    const { flow, state } = createFlow()
+    mocks.getRecordingContext.mockImplementation(async () => {
+      state.current = false
+      return capture(null)
+    })
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection).not.toHaveBeenCalled()
+  })
+
+  it('does nothing more when the run is canceled during the copy', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(null))
+    const { flow, overlay, ports, state } = createFlow()
+    mocks.copyEditorSelection.mockImplementation(async () => {
+      state.current = false
+      return copied()
+    })
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection).toHaveBeenCalledTimes(1)
+    expect(mocks.requestTranslation).not.toHaveBeenCalled()
+    expect(overlay.showTranslateNotice).not.toHaveBeenCalled()
+    expect(ports.settleRun).not.toHaveBeenCalled()
+  })
+
+  it('treats a rejected copy as no selection without logging its message', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(null))
+    mocks.copyEditorSelection.mockRejectedValue(new Error('secret editor text'))
+    const { flow, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(mocks.copyEditorSelection).toHaveBeenCalledTimes(1)
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('no_selection')
+    expect(JSON.stringify(mocks.addRuntimeEvent.mock.calls)).not.toContain('secret')
+  })
 })

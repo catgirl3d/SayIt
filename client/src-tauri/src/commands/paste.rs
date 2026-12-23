@@ -1,4 +1,4 @@
-use crate::context::AppContext;
+use crate::context::{AppContext, TextContext};
 use crate::inject;
 use crate::window::WindowState;
 use serde::Serialize;
@@ -217,6 +217,21 @@ pub async fn get_active_app_context() -> Result<Option<Value>, String> {
     Ok(Some(val))
 }
 
+/// Reads the selection of a VS Code-like editor in the window `hwnd` by copying it, for when
+/// `get_recording_context` found none.
+#[tauri::command]
+pub async fn copy_editor_selection(hwnd: String) -> Result<Option<TextContext>, String> {
+    let target = hwnd
+        .parse::<isize>()
+        .map_err(|error| format!("invalid window handle: {error}"))?;
+    run_off_main_thread(move || {
+        // It saves and restores the clipboard, as a paste does.
+        let _one_clipboard_user_at_a_time = lock_ignoring_poison(&PASTE_LOCK);
+        inject::copy_editor_selection(target)
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn copy_text(text: String) -> Result<(), String> {
     inject_to_clipboard(&text).map_err(|e| e.to_string())
@@ -240,11 +255,12 @@ fn inject_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
-/// Serializes the blocking part of `paste_text`; see the comment there.
+/// Serializes the blocking parts of `paste_text` and `copy_editor_selection`, which both save and
+/// restore the clipboard; see the comment in `paste_text`.
 static PASTE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Takes the lock even when an earlier holder panicked: the lock only orders pastes and guards no
-/// data, so a paste that panicked must not make every later paste fail.
+/// Takes the lock even when an earlier holder panicked: the lock only orders clipboard users and
+/// guards no data, so a paste that panicked must not make every later paste fail.
 fn lock_ignoring_poison(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -317,6 +333,7 @@ mod tests {
             "get_recording_window",
             "get_probe_result",
             "get_active_app_context",
+            "copy_editor_selection",
         ] {
             let marker = format!("pub async fn {command}(");
             let start = SOURCE.find(&marker).unwrap_or_else(|| {
@@ -333,10 +350,10 @@ mod tests {
                 body.contains("run_off_main_thread"),
                 "{command} must run its work through run_off_main_thread"
             );
-            if command == "paste_text" {
+            if command == "paste_text" || command == "copy_editor_selection" {
                 assert!(
                     body.contains("lock_ignoring_poison(&PASTE_LOCK)"),
-                    "paste_text must hold PASTE_LOCK: on the blocking pool two pastes can overlap"
+                    "{command} must hold PASTE_LOCK: it saves and restores the clipboard, and on the blocking pool two of those can overlap"
                 );
             }
         }
