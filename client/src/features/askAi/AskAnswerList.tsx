@@ -12,10 +12,7 @@ import type { HistoryRecord } from '@/services/store'
 
 function AskAnswer({ record, onDelete }: { record: HistoryRecord; onDelete: () => void }) {
   const t = useT()
-  const playback = useRecordingPlayback(
-    record.audioFilePath,
-    record.audioDurationSec || record.durationSec || 0,
-  )
+  const playback = useRecordingPlayback(record)
   const question = record.llmText || record.asrText
   const answer = record.answerText ?? ''
   const timestamp = new Date(record.timestamp)

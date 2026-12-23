@@ -148,10 +148,7 @@ function HistoryItem({
   const answerCopy = useCopyText()
   const [correcting, setCorrecting] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const playback = useRecordingPlayback(
-    record.audioFilePath,
-    record.audioDurationSec || record.durationSec || 0,
-  )
+  const playback = useRecordingPlayback(record)
 
   const scheduleDownloadReset = useCallback((delay: number) => {
     if (downloadResetTimerRef.current !== null) clearTimeout(downloadResetTimerRef.current)

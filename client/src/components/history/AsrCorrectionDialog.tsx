@@ -60,13 +60,7 @@ export function AsrCorrectionDialog({
   const [withdrawing, setWithdrawing] = useState(false)
   const [error, setError] = useState('')
   const editorRef = useRef<HTMLTextAreaElement | null>(null)
-  // Seed with the audio duration stored on the record, so the total length is visible even before
-  // play is pressed (audioDurationSec is the real audio length; durationSec is how long the hotkey
-  // was held, used only as a fallback for old records that lack the former)
-  const playback = useRecordingPlayback(
-    record.audioFilePath,
-    record.audioDurationSec || record.durationSec || 0,
-  )
+  const playback = useRecordingPlayback(record)
 
   const submitted = Boolean(record.asrCorrectionId)
 
