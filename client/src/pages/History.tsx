@@ -35,12 +35,12 @@ import { Modal } from '@/components/ui/modal'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useSlidingIndicator } from '@/components/ui/useSlidingIndicator'
 import { Feedback } from '@/components/ui/feedback'
+import { DeleteRecordDialog } from '@/components/history/DeleteRecordDialog'
 import HistoryRecordList from '@/components/history/HistoryRecordList'
 import { exportHistory } from '@/services/exports'
 import {
   clearHistory,
   countHistory,
-  deleteHistoryWithRecording,
   listHistory,
   setHistoryFavorite,
   updateHistoryRecord,
@@ -439,6 +439,7 @@ export default function History() {
   const [isClearing, setIsClearing] = useState(false)
   const [clearError, setClearError] = useState(false)
   const [loadError, setLoadError] = useState(false)
+  const [recordToDelete, setRecordToDelete] = useState<HistoryRecord | null>(null)
   const loadRequestGeneration = useRef(0)
   const reprocessWarningGeneration = useRef(0)
 
@@ -484,12 +485,6 @@ export default function History() {
     })
     return () => { void unlisten.then((fn) => fn()) }
   }, [debouncedKeyword, visibleCount, favoriteOnly, loadRecords])
-
-  const handleDelete = async (id: string) => {
-    const record = records.find((r) => r.id === id)
-    await deleteHistoryWithRecording(record ?? { id })
-    void loadRecords(debouncedKeyword, visibleCount, favoriteOnly)
-  }
 
   const handleToggleFavorite = async (id: string, nextFavorite: boolean) => {
     await setHistoryFavorite(id, nextFavorite)
@@ -739,7 +734,7 @@ export default function History() {
 
       <HistoryRecordList
         records={records}
-        onDelete={handleDelete}
+        onDelete={(id) => setRecordToDelete(records.find((r) => r.id === id) ?? null)}
         onToggleFavorite={handleToggleFavorite}
         onReprocess={handleReprocess}
         onEdit={handleEdit}
@@ -754,6 +749,17 @@ export default function History() {
             {t('history.loadMore')}
           </Button>
         </div>
+      )}
+
+      {recordToDelete && (
+        <DeleteRecordDialog
+          record={recordToDelete}
+          onCancel={() => setRecordToDelete(null)}
+          onDeleted={() => {
+            setRecordToDelete(null)
+            void loadRecords(debouncedKeyword, visibleCount, favoriteOnly)
+          }}
+        />
       )}
 
       {isClearDialogOpen && (

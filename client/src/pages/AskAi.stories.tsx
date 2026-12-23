@@ -268,6 +268,9 @@ export const DeleteAnswer: Story = {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText('What is the capital of France?')).toBeVisible()
     await userEvent.click(canvas.getByRole('button', { name: t('record.delete') }))
+    const dialog = within(await within(document.body).findByRole('dialog'))
+    await expect(canvas.getByText('What is the capital of France?')).toBeVisible()
+    await userEvent.click(dialog.getByRole('button', { name: t('common.delete') }))
 
     await waitFor(() => {
       expect(canvas.queryByText('What is the capital of France?')).toBeNull()

@@ -4,8 +4,9 @@ import { History, Info, Keyboard, MessageCircleQuestion, Mic } from 'lucide-reac
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import AlphaBadge from '@/components/AlphaBadge'
+import { DeleteRecordDialog } from '@/components/history/DeleteRecordDialog'
 import { useT } from '@/i18n/useT'
-import { deleteHistoryWithRecording, getSetting, setSetting, type HistoryRecord } from '@/services/store'
+import { getSetting, setSetting, type HistoryRecord } from '@/services/store'
 import { loadRuntimeAiConfig, type RuntimeAiConfig } from '@/services/aiRuntimeConfig'
 import * as bridge from '@/services/bridge'
 import AskShortcutInput from '@/features/askAi/AskShortcutInput'
@@ -21,7 +22,7 @@ export default function AskAi() {
   const [settingsSettled, setSettingsSettled] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
-  const [deleteFailed, setDeleteFailed] = useState(false)
+  const [answerToDelete, setAnswerToDelete] = useState<HistoryRecord | null>(null)
   const [loadVersion, setLoadVersion] = useState(0)
   const answers = useAskAnswers()
 
@@ -59,17 +60,6 @@ export default function AskAi() {
     setShortcut(next)
     setSaveFailed(false)
     bridge.notifyShortcutsChanged()
-  }
-
-  const handleDeleteAnswer = async (record: HistoryRecord) => {
-    try {
-      await deleteHistoryWithRecording(record)
-    } catch {
-      setDeleteFailed(true)
-      return
-    }
-    setDeleteFailed(false)
-    answers.reload()
   }
 
   const steps = [
@@ -165,8 +155,7 @@ export default function AskAi() {
                       {t('askAi.allHistory')}
                     </Link>
                   </div>
-                  {deleteFailed && <p role="alert" className="text-xs text-destructive">{t('askAi.deleteFailed')}</p>}
-                  <AskAnswerList records={answers.records} onDelete={(record) => { void handleDeleteAnswer(record) }} />
+                  <AskAnswerList records={answers.records} onDelete={setAnswerToDelete} />
                   {answers.hasMore && (
                     <div className="flex justify-center">
                       <Button variant="outline" size="sm" onClick={answers.loadMore}>
@@ -179,6 +168,16 @@ export default function AskAi() {
             </section>
           )}
         </>
+      )}
+      {answerToDelete && (
+        <DeleteRecordDialog
+          record={answerToDelete}
+          onCancel={() => setAnswerToDelete(null)}
+          onDeleted={() => {
+            setAnswerToDelete(null)
+            answers.reload()
+          }}
+        />
       )}
     </div>
   )

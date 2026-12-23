@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
@@ -98,6 +98,11 @@ function invokedCommands(): string[] {
 async function chooseRecordAction(key: 'record.reprocess' | 'record.delete'): Promise<void> {
   fireEvent.click(await screen.findByRole('button', { name: t('record.more') }))
   fireEvent.click(screen.getByRole('menuitem', { name: t(key) }))
+}
+
+function clickInDeleteDialog(key: 'common.cancel' | 'common.delete'): void {
+  const dialog = screen.getByRole('dialog', { name: t('record.deleteTitle') })
+  fireEvent.click(within(dialog).getByRole('button', { name: t(key) }))
 }
 
 describe('history export attempt handling', () => {
@@ -1512,11 +1517,67 @@ describe('history delete with recording', () => {
 
     render(createElement(History))
     await chooseRecordAction('record.delete')
+    clickInDeleteDialog('common.delete')
 
     await waitFor(() => expect(mocks.deleteAudioFile).toHaveBeenCalledWith(record.audioFilePath))
     expect(mocks.historyDelete).not.toHaveBeenCalled()
     releaseAudio()
     await waitFor(() => expect(mocks.historyDelete).toHaveBeenCalledWith(record.id))
     expect(calls).toEqual([`audio:${record.audioFilePath}`, 'audio-done', `record:${record.id}`])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mocks.listHistory).toHaveBeenCalledTimes(2)
+  })
+
+  it('says in the dialog that the record could not be deleted and keeps it in the list', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mocks.historyDelete.mockRejectedValue(new Error('database locked'))
+
+    render(createElement(History))
+    await chooseRecordAction('record.delete')
+    clickInDeleteDialog('common.delete')
+
+    const dialog = within(screen.getByRole('dialog', { name: t('record.deleteTitle') }))
+    expect((await dialog.findByRole('alert')).textContent).toBe(t('record.deleteFailed'))
+    clickInDeleteDialog('common.cancel')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: t('record.more') })).toBeTruthy()
+
+    // The error belongs to that attempt: the next dialog opens without it.
+    await chooseRecordAction('record.delete')
+    expect(screen.queryByRole('alert')).toBeNull()
+    logged.mockRestore()
+  })
+
+  it('asks first and deletes nothing when the user cancels', async () => {
+    render(createElement(History))
+    await chooseRecordAction('record.delete')
+
+    expect(mocks.deleteAudioFile).not.toHaveBeenCalled()
+    expect(mocks.historyDelete).not.toHaveBeenCalled()
+    clickInDeleteDialog('common.cancel')
+    await act(async () => { await Promise.resolve() })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mocks.deleteAudioFile).not.toHaveBeenCalled()
+    expect(mocks.historyDelete).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: t('record.more') })).toBeTruthy()
+  })
+
+  it('still deletes the recording when the record leaves the list while the dialog is open', async () => {
+    const listeners: Array<() => void> = []
+    mocks.listen.mockImplementation(async (event: string, listener: () => void) => {
+      if (event === 'history-updated') listeners.push(listener)
+      return () => undefined
+    })
+
+    render(createElement(History))
+    await chooseRecordAction('record.delete')
+    mocks.listHistory.mockResolvedValue([])
+    act(() => { listeners.forEach((listener) => listener()) })
+    await waitFor(() => expect(screen.queryByRole('button', { name: t('record.more') })).toBeNull())
+    clickInDeleteDialog('common.delete')
+
+    await waitFor(() => expect(mocks.historyDelete).toHaveBeenCalledWith(record.id))
+    expect(mocks.deleteAudioFile).toHaveBeenCalledWith(record.audioFilePath)
   })
 })
