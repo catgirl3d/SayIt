@@ -55,8 +55,13 @@ export function normalizeRecordingContext(
     usable: textContext,
   })
   if (appContext) {
-    if (textContext) appContext.textContext = textContext
-    else delete appContext.textContext
+    if (textContext) {
+      const selectionReadOnly = appContext.textContext?.selectionReadOnly
+      appContext.textContext = { ...textContext, selectionReadOnly }
+    } else {
+      if (appContext.textContext?.selectionTruncated) appContext.selectionTooLong = true
+      delete appContext.textContext
+    }
   }
   return { appContext, textContext, textContextLog }
 }

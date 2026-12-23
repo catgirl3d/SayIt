@@ -61,6 +61,27 @@ describe('runtime event allowlist', () => {
     }))
   })
 
+  it('keeps and mirrors the selection result card record of the recorder', () => {
+    const detail = { runId: 51, reason: 'not_editable', textLen: 12, late: false }
+
+    addRuntimeEvent('info', 'recorder', 'Showing selection result card', detail)
+
+    expect(getRuntimeEvents()).toHaveLength(1)
+    expect(getRuntimeEvents()[0]).toMatchObject({
+      source: 'recorder',
+      message: 'Showing selection result card',
+      level: 'info',
+      detail,
+    })
+    expect(appendDebugLog).toHaveBeenCalledTimes(1)
+    expect(appendDebugLog).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'runtime',
+      source: 'recorder',
+      message: 'Showing selection result card',
+      detail,
+    }))
+  })
+
   it('keeps warnings from any source', () => {
     addRuntimeEvent('warn', 'server', 'Anything went wrong')
 

@@ -76,10 +76,11 @@ export const OVERLAY_EXIT_HIDE_DELAY_MS = 400
  */
 export const OVERLAY_WINDOW_WIDTH = 600
 
-/** What was pasted when AI processing gave no usable result: the unprocessed text or the untouched selection. */
-export type InsertedWithoutAi = 'raw_text' | 'original_selection'
+/** What the user is left with when AI processing gave no usable result: the unprocessed text that
+ *  was pasted, or the untouched selection, whether it was pasted back or left alone. */
+export type TextWithoutAi = 'raw_text' | 'original_selection'
 
-const AI_CLEANUP_FAILURE_TOAST_KEYS: Record<InsertedWithoutAi, Record<AiFailureReason, TranslationKey>> = {
+const AI_CLEANUP_FAILURE_TOAST_KEYS: Record<TextWithoutAi, Record<AiFailureReason, TranslationKey>> = {
   raw_text: {
     timeout: 'overlay.toastAiCleanupTimeout',
     provider_error: 'overlay.toastAiCleanupError',
@@ -92,6 +93,11 @@ const AI_CLEANUP_FAILURE_TOAST_KEYS: Record<InsertedWithoutAi, Record<AiFailureR
     empty_result: 'overlay.toastAiSelectionEmpty',
     incomplete_profile: 'overlay.toastAiSelectionProfile',
   },
+}
+
+/** Puts a second fact on the same toast: a toast has one line, and a second toast would replace it. */
+function withWarningLabel(label: string, warningLabel?: string): string {
+  return warningLabel ? `${label} · ${warningLabel}` : label
 }
 
 function normalizeWidthPreset(value: unknown): OverlayWidthPreset {
@@ -630,20 +636,20 @@ export class OverlayService {
     }, 10000)
   }
 
-  showAnswerPending(token: number, question: string) {
+  private presentAnswer(payload: Omit<AnswerOverlayPayload, 'state'>) {
+    const { cardToken } = payload
     this.beginPresentation('answer')
-    this.activeCardToken = token
-    this.answerPayload = {
-      state: 'answer',
-      cardToken: token,
-      answerPhase: 'pending',
-      answerQuestion: question,
-    }
-    this.setEscapeMode(token > 0 ? 'dismiss_fallback' : 'off', token)
+    this.activeCardToken = cardToken
+    this.answerPayload = { state: 'answer', ...payload }
+    this.setEscapeMode(cardToken > 0 ? 'dismiss_fallback' : 'off', cardToken)
     this.answerPresented = bridge.presentOverlay({
       ...this.answerPayload,
       ...this.getCommonPayload(),
     })
+  }
+
+  showAnswerPending(token: number, question: string) {
+    this.presentAnswer({ cardToken: token, answerPhase: 'pending', answerQuestion: question })
   }
 
   private settlePendingAnswer(
@@ -680,6 +686,18 @@ export class OverlayService {
       answerPhase: 'error',
       answerErrorTitle: title,
       answerErrorDetail: detail,
+    })
+  }
+
+  /** Shows the result of a command for selected text that cannot replace the selection. The result
+   *  is already there, so this card has no pending phase. */
+  showSelectionResult(token: number, command: string, text: string) {
+    this.presentAnswer({
+      cardToken: token,
+      answerPhase: 'ready',
+      answerQuestion: command,
+      answerKind: 'selection',
+      answerText: text,
     })
   }
 
@@ -823,9 +841,9 @@ export class OverlayService {
   }
 
   /**
-   * Confirm a setting that a shortcut has changed. An Ask AI card stays instead: the user may
-   * still be waiting for the answer or reading it, and with History off the answer is stored
-   * nowhere else.
+   * Confirm a setting that a shortcut has changed. An answer card (Ask AI or a selection result)
+   * stays instead: the user may still be waiting for the answer or reading it, and with History
+   * off the answer is stored nowhere else.
    */
   private showSettingToast(text: string, durationMs: number) {
     if (this.currentState === 'answer') return
@@ -843,31 +861,36 @@ export class OverlayService {
   }
 
   /**
-   * Explain a failed AI cleanup once the fallback text has actually been inserted.
+   * Explain a failed AI cleanup once the fallback text has actually been inserted, or once a
+   * command for selected text has left the selection as it was.
    *
    * The toast carries the reason (no response, provider error, empty response, incomplete
    * profile) because the inserted fallback text alone cannot tell the user whether the AI
-   * stage ran at all. `inserted` says what was pasted: the unprocessed text, or the untouched
-   * selection when a selected-text edit could not be applied. `warningLabel` is a short,
-   * already translated second fact for the same single-line toast (e.g. the dictionary was
-   * dropped).
+   * stage ran at all. `warningLabel` is a short, already translated second fact for the same
+   * single-line toast (e.g. the dictionary was dropped).
    */
-  showAiCleanupFailed(reason: AiFailureReason, inserted: InsertedWithoutAi, warningLabel?: string) {
+  showAiCleanupFailed(reason: AiFailureReason, textWithoutAi: TextWithoutAi, warningLabel?: string) {
     addRuntimeEvent('warn', 'recorder', 'Showing AI cleanup failure toast', { reason })
-    const baseLabel = t(AI_CLEANUP_FAILURE_TOAST_KEYS[inserted][reason])
-    this.showToast(warningLabel ? `${baseLabel} · ${warningLabel}` : baseLabel, 'warn', 4000)
+    const baseLabel = t(AI_CLEANUP_FAILURE_TOAST_KEYS[textWithoutAi][reason])
+    this.showToast(withWarningLabel(baseLabel, warningLabel), 'warn', 4000)
   }
 
-  /**
-   * Explain once that the server provides no AI processing. `inserted` says what was pasted: the
-   * unprocessed text, or the untouched selection when a selected-text edit could not be applied.
-   */
-  showServerAiUnavailable(inserted: InsertedWithoutAi) {
+  /** Explain once that the server provides no AI processing. `warningLabel` is the same as in
+   *  showAiCleanupFailed. */
+  showServerAiUnavailable(textWithoutAi: TextWithoutAi, warningLabel?: string) {
     addRuntimeEvent('warn', 'recorder', 'Showing server AI unavailable toast')
-    const key = inserted === 'raw_text'
+    const baseLabel = t(textWithoutAi === 'raw_text'
       ? 'overlay.toastServerAiUnavailable'
-      : 'overlay.toastServerAiSelectionUnchanged'
-    this.showToast(t(key), 'warn', 4000)
+      : 'overlay.toastServerAiSelectionUnchanged')
+    this.showToast(withWarningLabel(baseLabel, warningLabel), 'warn', 4000)
+  }
+
+  /** Say that AI did not carry out a command for selected text, when no more specific notice is due.
+   *  `warningLabel` is the same as in showAiCleanupFailed. */
+  showSelectionUnchanged(warningLabel?: string) {
+    addRuntimeEvent('warn', 'recorder', 'Showing selection unchanged toast')
+    const baseLabel = t('overlay.toastSelectionUnchanged')
+    this.showToast(withWarningLabel(baseLabel, warningLabel), 'warn', 4000)
   }
 
   /**
@@ -886,7 +909,7 @@ export class OverlayService {
   showNoSpeech(diagnostic?: Record<string, unknown>, warningLabel?: string) {
     addRuntimeEvent('warn', 'recorder', 'Showing no-speech warning', diagnostic ?? {})
     const baseLabel = t('overlay.toastNoSpeech')
-    this.showToast(warningLabel ? `${baseLabel} · ${warningLabel}` : baseLabel, 'warn', 1500)
+    this.showToast(withWarningLabel(baseLabel, warningLabel), 'warn', 1500)
   }
 
   /** Keep the native 56px toast short; recovery cards and History carry the full notice. */

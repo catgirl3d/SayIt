@@ -184,6 +184,25 @@ describe('selection-edit service freeze at recording start', () => {
     })
   })
 
+  it('clears the short-speech AI threshold for a selection but keeps it for caret-only context', async () => {
+    harness.settings.set('aiMinDurationSec', 10)
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      expect(harness.provider.start.mock.calls[0][0]).toMatchObject({ aiMinDurationSec: 0 })
+
+      await testSeam(recorder).cancelRecording(testSeam(recorder).activeRunId)
+      harness.recordingContext.appContext.textContext.selectedText = ''
+      harness.provider.start.mockClear()
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      expect(harness.provider.start.mock.calls[0][0]).toMatchObject({ aiMinDurationSec: 10 })
+    } finally {
+      recorder.cleanup()
+    }
+  })
+
   it('records the text-context result on Recording started without editor text', async () => {
     const recorder = await createRecorder()
     await recorder.startRecording()

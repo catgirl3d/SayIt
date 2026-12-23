@@ -9,6 +9,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Added
 #### AI Processing
 - In Server mode, when the server doesn't provide AI processing but AI processing is on, SayIt now says so: a short notice after the text is inserted and a banner on Home that leads to AI services. The AI services page no longer claims that the server does the AI processing in that case.
+- Context awareness now works in Notepad++. Dictation follows the text around the cursor, and a command such as "translate" replaces the selected text. For a column, several selections, a read-only file or a file in ANSI encoding, the result appears in a card instead.
 
 #### Computer subtitles
 - Computer subtitles can use their own speech recognition, separate from dictation: choose Auto (follow the Voice engine), a downloaded local model, or a cloud service in the new Recognition engine selector. Auto shows the engine that subtitles will follow.
@@ -30,6 +31,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 ### Fixed
 #### AI Processing
 - When your AI service fails to edit selected text, the notice now says that the selected text was left unchanged. Before, it claimed that unprocessed text had been inserted.
+- Commands for selected text, such as "translate", now also work on text you can't edit, for example on web pages and in chats. The result appears in a card that stays until you close it. Before, SayIt often missed such a selection, and nothing visible happened.
+- Commands for selected text are now always processed by AI, even when "Skip AI processing for short speech" is on.
+- With context awareness on, SayIt no longer types over a selection of more than 6,000 characters, which is too long for a command such as "translate". The selected text stays as it is, and a card shows what you said, so you can copy it.
 
 #### Computer subtitles
 - Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.

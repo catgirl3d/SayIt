@@ -1,9 +1,17 @@
+/** Editor text for one AI request. */
 export interface TextContext {
   source: string
   textBefore: string
   selectedText: string
   textAfter: string
   selectionTruncated: boolean
+}
+
+/** Editor text as the native layer captured it. */
+export interface CapturedTextContext extends TextContext {
+  /** The result must not be pasted over the selection. Only the delivery of the result needs this,
+   *  so it is not a part of the AI request. */
+  selectionReadOnly?: boolean
 }
 
 /** Native capture diagnostics: a reason code and timings only, never editor text. */
@@ -43,7 +51,10 @@ export interface ActiveAppContext {
   isPassword?: boolean
   isCurrentAppProcess?: boolean
   /** Only populated for a recording when context-aware writing is explicitly enabled. */
-  textContext?: TextContext
+  textContext?: CapturedTextContext
+  /** The selection is over the capture limit, so `textContext` was dropped. Not set by the native
+   *  layer: it tells the delivery not to paste the dictated text over that selection. */
+  selectionTooLong?: boolean
   /** Present when text capture was requested, whether it succeeded or not. */
   textContextDiag?: TextContextDiag
 }

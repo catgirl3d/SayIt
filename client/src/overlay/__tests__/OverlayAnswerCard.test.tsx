@@ -41,7 +41,7 @@ describe('OverlayAnswerCard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: t('overlay.copyText') }))
 
-    await waitFor(() => expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('warn', 'overlay', 'Answer card copy failed'))
+    await waitFor(() => expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('warn', 'overlay', 'Answer card copy failed', { kind: 'ask' }))
     expect(screen.getByText('Paris.')).toBeTruthy()
     expect(screen.getByRole('button', { name: t('overlay.copyText') })).toBeTruthy()
     expect(mocks.addRuntimeEvent.mock.calls.flat()).not.toContain('Paris.')
@@ -54,6 +54,13 @@ describe('OverlayAnswerCard', () => {
     fireEvent.click(screen.getByRole('button', { name: t('overlay.dismissAnswer') }))
 
     expect(onDismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('names the close button after the selection result', () => {
+    render(<OverlayAnswerCard kind="selection" phase="ready" question="translate" answer="Paris." onDismiss={() => undefined} />)
+
+    expect(screen.getByRole('button', { name: t('overlay.dismissSelectionResult') })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: t('overlay.dismissAnswer') })).toBeNull()
   })
 
   it('shows the error phase without a copy button', () => {

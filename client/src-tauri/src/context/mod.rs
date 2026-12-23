@@ -19,10 +19,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId,
 };
 
+#[cfg(windows)]
+mod scintilla;
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TextContext {
-    /// UI Automation pattern used to obtain the text. Useful for diagnostics only.
+    /// Where the text came from, such as `text_pattern2` or `scintilla`. It goes to the log and,
+    /// as an attribute of the context, into the AI prompt.
     pub source: String,
     /// Text immediately before the caret/selection. Capped locally before serialization.
     pub text_before: String,
@@ -33,6 +37,11 @@ pub struct TextContext {
     /// A large selection is deliberately not sent to AI, because replacing a partial selection
     /// would risk data loss.
     pub selection_truncated: bool,
+    /// The result must not be pasted over the selection. True when UI Automation reports the
+    /// selection's IsReadOnly attribute as true, or as mixed when the selection comes from an
+    /// ancestor; or when Scintilla reports a single-byte code page, several ranges, or a read-only
+    /// file, where a paste would damage the text or do nothing. Only set for a non-empty selection.
+    pub selection_read_only: bool,
 }
 
 /// Why text capture succeeded or stopped. Only codes and timings: this reaches sayit.log.
@@ -44,19 +53,27 @@ pub struct TextContext {
 /// - `no_focused_element`: the focused element could not be obtained
 /// - `password`: a password control, never read by design
 /// - `element_disabled`: the focused element is disabled or its enabled state is unreadable
-/// - `no_text_pattern`: no readable text interface on the element or four ancestors
+/// - `no_text_pattern`: no readable text interface on the element or four ancestors, and no
+///   selection on a higher ancestor with a text pattern
 /// - `text_pattern2_cast_failed`: TextPattern2 existed but could not be cast to TextPattern,
 ///   and no other layer produced text
 /// - `no_caret`: an interface exists but neither a caret nor a selection was available
+/// - `scintilla_no_reply`: a Scintilla message failed or timed out, or the editor reported fewer
+///   than one selection range
+/// - `scintilla_code_page`: the Scintilla document uses a code page other than UTF-8 and
+///   single-byte
+/// - `scintilla_too_large`: the Scintilla document is over the size limit for reading
+/// - `scintilla_text_mismatch`: the Scintilla text length or a position did not match the document
 /// - `empty`: text was readable but the caret surroundings and selection were empty
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TextContextDiag {
     pub result: String,
     /// Layer where text was found, relative to the focused element (0 = the element itself).
+    /// Absent when the selection was found on an ancestor above the four layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u8>,
-    /// Time spent in the text-capture step. UIA can be slow in some applications.
+    /// Time spent in the text-capture step: UI Automation, plus the Scintilla read when it runs.
     pub elapsed_ms: u64,
 }
 
@@ -233,8 +250,8 @@ pub fn capture_context(reason: &str) -> AppContext {
 /// This part never waits on the target application, so a busy or hung app cannot delay it.
 /// `GetWindowText` on another process's window reads the caption the system stores for it
 /// without sending `WM_GETTEXT`, and `GetClassName`, `GetGUIThreadInfo` and the process queries
-/// send no messages to the target. UI Automation is the part that waits on the target, and it
-/// stays in `capture_context_with_text`.
+/// send no messages to the target. UI Automation and the Scintilla reader are the parts that wait
+/// on the target, and they stay in `capture_context_with_text`.
 #[cfg(windows)]
 pub(crate) fn capture_window_context(reason: &str) -> AppContext {
     let mut ctx = AppContext {
@@ -298,7 +315,32 @@ pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool
     unsafe {
         populate_uia_fields(&mut ctx, include_text_context);
     }
+
+    if let Some(diag) = ctx
+        .text_context_diag
+        .as_mut()
+        .filter(|diag| should_read_scintilla(diag, &ctx.focus_class))
+    {
+        let started = std::time::Instant::now();
+        let focus_hwnd = ctx.focus_hwnd.parse::<isize>().unwrap_or(0);
+        match scintilla::read_scintilla_context(focus_hwnd) {
+            Ok(text) => {
+                ctx.text_context = Some(text);
+                diag.result = "captured".to_string();
+                diag.depth = Some(0);
+            }
+            Err(reason) => diag.result = reason.to_string(),
+        }
+        diag.elapsed_ms += started.elapsed().as_millis() as u64;
+    }
     ctx
+}
+
+/// Read Scintilla only after UI Automation ruled out a password or disabled element and reported
+/// no text pattern on the focused Scintilla editor control.
+#[cfg(windows)]
+fn should_read_scintilla(diag: &TextContextDiag, focus_class: &str) -> bool {
+    diag.result == "no_text_pattern" && focus_class.to_lowercase().contains("scintilla")
 }
 
 /// 捕获当前前台窗口所在显示器的物理工作区。
@@ -493,6 +535,71 @@ enum TextPatternOutcome {
     Unavailable,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionReadOnlyAttribute {
+    ReadOnly,
+    Mixed,
+    NotReadOnly,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionLayer {
+    Focused,
+    Ancestor,
+}
+
+#[cfg(windows)]
+fn should_search_ancestor_selection(
+    pattern_failure: Option<&'static str>,
+    value_pattern_present: bool,
+) -> bool {
+    pattern_failure.is_none() && !value_pattern_present
+}
+
+#[cfg(windows)]
+fn accept_ancestor_selection(context: &TextContext) -> bool {
+    !context.selected_text.is_empty() || context.selection_truncated
+}
+
+#[cfg(windows)]
+fn selection_read_only_flag(
+    attribute: Option<SelectionReadOnlyAttribute>,
+    layer: SelectionLayer,
+) -> bool {
+    match attribute {
+        Some(SelectionReadOnlyAttribute::ReadOnly) => true,
+        Some(SelectionReadOnlyAttribute::Mixed) => layer == SelectionLayer::Ancestor,
+        Some(SelectionReadOnlyAttribute::NotReadOnly) | None => false,
+    }
+}
+
+#[cfg(windows)]
+struct SelectionTextOutcome {
+    selected_text: String,
+    selection_truncated: bool,
+}
+
+/// Apply the shared rules to raw selected text: sanitize first, then drop a selection over the
+/// character limit as truncated, and treat whitespace-only text as no selection.
+#[cfg(windows)]
+fn selection_text_outcome(raw: &str) -> SelectionTextOutcome {
+    let text = sanitize_text(raw);
+    // Do not send a partial selection to AI: its output would replace the complete selection and
+    // could silently discard content it never saw.
+    let selection_truncated = text.chars().count() > SELECTED_TEXT_LIMIT as usize;
+    let selected_text = if selection_truncated || text.trim().is_empty() {
+        String::new()
+    } else {
+        text
+    };
+    SelectionTextOutcome {
+        selected_text,
+        selection_truncated,
+    }
+}
+
 /// Decide what one element contributes. TextPattern2 is tried before TextPattern, and a failure
 /// in either pattern must not hide a capture from the other or from an ancestor.
 #[cfg(windows)]
@@ -515,7 +622,9 @@ fn choose_text_pattern_outcome(
 
 #[cfg(windows)]
 unsafe fn text_pattern2_outcome(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    layer: SelectionLayer,
 ) -> TextPatternOutcome {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationTextPattern, IUIAutomationTextPattern2, UIA_TextPattern2Id,
@@ -532,7 +641,7 @@ unsafe fn text_pattern2_outcome(
         .ok()
         .filter(|_| active.as_bool());
     match pattern2.cast::<IUIAutomationTextPattern>() {
-        Ok(base) => match text_context_from_pattern(&base, caret, "text_pattern2") {
+        Ok(base) => match text_context_from_pattern(uia, &base, caret, "text_pattern2", layer) {
             Ok(context) => TextPatternOutcome::Captured(context),
             Err(reason) => TextPatternOutcome::Failed(reason),
         },
@@ -542,7 +651,10 @@ unsafe fn text_pattern2_outcome(
 
 #[cfg(windows)]
 unsafe fn text_pattern_outcome(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    source: &str,
+    layer: SelectionLayer,
 ) -> TextPatternOutcome {
     use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
 
@@ -550,7 +662,7 @@ unsafe fn text_pattern_outcome(
     else {
         return TextPatternOutcome::Unavailable;
     };
-    match text_context_from_pattern(&pattern, None, "text_pattern") {
+    match text_context_from_pattern(uia, &pattern, None, source, layer) {
         Ok(context) => TextPatternOutcome::Captured(context),
         Err(reason) => TextPatternOutcome::Failed(reason),
     }
@@ -560,6 +672,13 @@ unsafe fn text_pattern_outcome(
 /// the focused element and a few ancestors because Chromium/Office often put it on the enclosing
 /// Document element. ValuePattern is a conservative fallback for simple inputs and is treated as
 /// text-before-caret only (most such controls expose no selection/caret API through UIA).
+///
+/// When the five layers yield no text pattern and the focused element has no ValuePattern, the
+/// nearest ancestor with a TextPattern is looked up in one TreeWalker call, to pick up a selection
+/// made on a page while the focus sits on a group or button. Only an actual selection (or one
+/// reported as too long) is accepted; caret surroundings alone are ignored. A non-empty selection
+/// is marked read-only from its range's IsReadOnly attribute; on an ancestor a mixed attribute
+/// also counts as read-only, because the page text still cannot be replaced.
 ///
 /// Returns the text, the diagnostic reason code, and the depth where text was found.
 #[cfg(windows)]
@@ -579,7 +698,7 @@ unsafe fn capture_uia_text_context(
     let value_pattern_present = value_pattern.is_some();
     let value_fallback = value_pattern
         .and_then(|pattern| pattern.CurrentValue().ok())
-        .map(|value| sanitize_uia_text(&value.to_string()))
+        .map(|value| sanitize_text(&value.to_string()))
         .filter(|value| !value.is_empty());
 
     // The final reason when no layer produced text: an empty document is more useful than a
@@ -587,9 +706,14 @@ unsafe fn capture_uia_text_context(
     let mut pattern_failure: Option<&'static str> = None;
 
     for depth in 0..=4u8 {
+        let layer = if depth == 0 {
+            SelectionLayer::Focused
+        } else {
+            SelectionLayer::Ancestor
+        };
         let (text, failure) = choose_text_pattern_outcome(
-            text_pattern2_outcome(&element),
-            text_pattern_outcome(&element),
+            text_pattern2_outcome(uia, &element, layer),
+            text_pattern_outcome(uia, &element, "text_pattern", layer),
         );
         if let Some(context) = text {
             return (Some(context), "captured", Some(depth));
@@ -614,15 +738,70 @@ unsafe fn capture_uia_text_context(
         return (Some(context), "captured", Some(0));
     }
 
+    if should_search_ancestor_selection(pattern_failure, value_pattern_present) {
+        if let Some(context) = ancestor_selection_context(uia, focused) {
+            return (Some(context), "captured", None);
+        }
+    }
+
     let reason = text_context_failure_reason(pattern_failure, value_pattern_present);
     (None, reason, None)
 }
 
 #[cfg(windows)]
+unsafe fn ancestor_selection_context(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    focused: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+) -> Option<TextContext> {
+    use windows::Win32::UI::Accessibility::UIA_IsTextPatternAvailablePropertyId;
+
+    let condition = uia
+        .CreatePropertyCondition(
+            UIA_IsTextPatternAvailablePropertyId,
+            &windows::core::VARIANT::from(true),
+        )
+        .ok()?;
+    let walker = uia.CreateTreeWalker(&condition).ok()?;
+    let ancestor = walker.GetParentElement(focused).ok()?;
+    match text_pattern_outcome(
+        uia,
+        &ancestor,
+        "ancestor_selection",
+        SelectionLayer::Ancestor,
+    ) {
+        TextPatternOutcome::Captured(context) if accept_ancestor_selection(&context) => {
+            Some(context)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+unsafe fn selection_read_only_attribute(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    range: &windows::Win32::UI::Accessibility::IUIAutomationTextRange,
+) -> Option<SelectionReadOnlyAttribute> {
+    use windows::Win32::UI::Accessibility::UIA_IsReadOnlyAttributeId;
+
+    let variant = range.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?;
+    if let Ok(unknown) = windows::core::IUnknown::try_from(&variant) {
+        let mixed = uia.ReservedMixedAttributeValue().ok()?;
+        return (unknown == mixed).then_some(SelectionReadOnlyAttribute::Mixed);
+    }
+    match bool::try_from(&variant) {
+        Ok(true) => Some(SelectionReadOnlyAttribute::ReadOnly),
+        Ok(false) => Some(SelectionReadOnlyAttribute::NotReadOnly),
+        Err(_) => None,
+    }
+}
+
+#[cfg(windows)]
 unsafe fn text_context_from_pattern(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     pattern: &windows::Win32::UI::Accessibility::IUIAutomationTextPattern,
     caret: Option<windows::Win32::UI::Accessibility::IUIAutomationTextRange>,
     source: &str,
+    layer: SelectionLayer,
 ) -> Result<TextContext, &'static str> {
     use windows::Win32::UI::Accessibility::IUIAutomationTextRange;
 
@@ -636,16 +815,19 @@ unsafe fn text_context_from_pattern(
     let mut selection_truncated = false;
     if let Some(ref range) = selection_range {
         if let Ok(text) = range.GetText(SELECTED_TEXT_LIMIT + 1) {
-            let raw = sanitize_uia_text(&text.to_string());
-            if raw.chars().count() > SELECTED_TEXT_LIMIT as usize {
-                // Do not send a partial selection to AI: its output would replace the complete
-                // selection and could silently discard content it never saw.
-                selection_truncated = true;
-            } else if !raw.trim().is_empty() {
-                selected_text = raw;
-            }
+            let outcome = selection_text_outcome(&text.to_string());
+            selected_text = outcome.selected_text;
+            selection_truncated = outcome.selection_truncated;
         }
     }
+
+    let selection_read_only = !selected_text.is_empty()
+        && selection_read_only_flag(
+            selection_range
+                .as_ref()
+                .and_then(|range| selection_read_only_attribute(uia, range)),
+            layer,
+        );
 
     let anchor: IUIAutomationTextRange = if !selected_text.is_empty() {
         selection_range.clone().ok_or("no_caret")?
@@ -669,6 +851,7 @@ unsafe fn text_context_from_pattern(
         selected_text,
         text_after,
         selection_truncated,
+        selection_read_only,
     })
 }
 
@@ -702,7 +885,7 @@ unsafe fn text_before_range(
     range
         .GetText(TEXT_BEFORE_LIMIT)
         .ok()
-        .map(|v| sanitize_uia_text(&v.to_string()))
+        .map(|v| sanitize_text(&v.to_string()))
 }
 
 #[cfg(windows)]
@@ -735,10 +918,10 @@ unsafe fn text_after_range(
     range
         .GetText(TEXT_AFTER_LIMIT)
         .ok()
-        .map(|v| sanitize_uia_text(&v.to_string()))
+        .map(|v| sanitize_text(&v.to_string()))
 }
 
-fn sanitize_uia_text(value: &str) -> String {
+fn sanitize_text(value: &str) -> String {
     value
         .replace('\0', "")
         .replace("\r\n", "\n")
@@ -1031,5 +1214,145 @@ mod tests {
         );
         assert!(captured.is_none());
         assert_eq!(failure, Some("empty"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ancestor_search_runs_only_without_pattern_failure_or_value_pattern() {
+        let cases = [
+            (None, false, true),
+            (None, true, false),
+            (Some("empty"), false, false),
+            (Some("no_caret"), false, false),
+            (Some("text_pattern2_cast_failed"), false, false),
+            (Some("empty"), true, false),
+        ];
+        for (failure, value_pattern_present, expected) in cases {
+            assert_eq!(
+                should_search_ancestor_selection(failure, value_pattern_present),
+                expected,
+                "failure={failure:?} value_pattern_present={value_pattern_present}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ancestor_selection_accepts_selections_and_truncation_but_not_caret_text() {
+        let cases = [
+            ("selected text", false, true),
+            ("", true, true),
+            ("", false, false),
+        ];
+        for (selected_text, selection_truncated, expected) in cases {
+            let context = TextContext {
+                text_before: "before".to_string(),
+                selected_text: selected_text.to_string(),
+                text_after: "after".to_string(),
+                selection_truncated,
+                ..Default::default()
+            };
+            assert_eq!(
+                accept_ancestor_selection(&context),
+                expected,
+                "selected_text={selected_text:?} selection_truncated={selection_truncated}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selection_read_only_flags_every_attribute_and_layer() {
+        use SelectionLayer::{Ancestor, Focused};
+        use SelectionReadOnlyAttribute::{Mixed, NotReadOnly, ReadOnly};
+
+        let cases = [
+            (Some(ReadOnly), Focused, true),
+            (Some(ReadOnly), Ancestor, true),
+            (Some(Mixed), Focused, false),
+            (Some(Mixed), Ancestor, true),
+            (Some(NotReadOnly), Focused, false),
+            (Some(NotReadOnly), Ancestor, false),
+            (None, Focused, false),
+            (None, Ancestor, false),
+        ];
+        for (attribute, layer, expected) in cases {
+            assert_eq!(
+                selection_read_only_flag(attribute, layer),
+                expected,
+                "attribute={attribute:?} layer={layer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_context_serializes_selection_read_only_in_camel_case() {
+        let context = TextContext {
+            selection_read_only: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&context).unwrap();
+        assert_eq!(
+            json.get("selectionReadOnly")
+                .and_then(|value| value.as_bool()),
+            Some(true)
+        );
+        assert!(json.get("selection_read_only").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scintilla_is_asked_only_after_uia_found_no_text_pattern() {
+        let diag = |result: &str| TextContextDiag {
+            result: result.to_string(),
+            depth: None,
+            elapsed_ms: 1,
+        };
+        let cases = [
+            ("no_text_pattern", "Scintilla", true),
+            ("password", "Scintilla", false),
+            ("element_disabled", "Scintilla", false),
+            ("no_focused_element", "Scintilla", false),
+            ("captured", "Scintilla", false),
+            ("no_text_pattern", "Edit", false),
+        ];
+        for (result, focus_class, expected) in cases {
+            assert_eq!(
+                should_read_scintilla(&diag(result), focus_class),
+                expected,
+                "result={result} focus_class={focus_class}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selection_text_outcome_applies_the_shared_selection_rules() {
+        let six_thousand = "a".repeat(6000);
+        let six_thousand_one = "a".repeat(6001);
+        let six_thousand_one_spaces = " ".repeat(6001);
+        let cases = [
+            (
+                "6000 characters",
+                six_thousand.clone(),
+                six_thousand.as_str(),
+                false,
+            ),
+            ("6001 characters", six_thousand_one, "", true),
+            ("6001 spaces", six_thousand_one_spaces, "", true),
+            (
+                "CRLF and CR normalize",
+                "a\r\nb\rc".to_string(),
+                "a\nb\nc",
+                false,
+            ),
+            ("whitespace only", " \r\n\t ".to_string(), "", false),
+            ("empty", String::new(), "", false),
+        ];
+        for (name, raw, expected_text, expected_truncated) in cases {
+            let outcome = selection_text_outcome(&raw);
+            assert_eq!(outcome.selected_text, expected_text, "{name}");
+            assert_eq!(outcome.selection_truncated, expected_truncated, "{name}");
+        }
     }
 }

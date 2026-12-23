@@ -4,8 +4,9 @@ import { MicVocal, Sparkles, type LucideIcon } from 'lucide-react'
 import { isLocale, setLocale } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { addRuntimeEvent } from '../services/debugLog'
-import { formatRecordingTimer } from '../services/recorder/types'
+import { formatRecordingTimer, SELECTION_TOO_LONG_REASON } from '../services/recorder/types'
 import type {
+  AnswerCardKind,
   AnswerCardPhase,
   AnswerOverlayPayload,
   FailureOverlayPayload,
@@ -391,11 +392,13 @@ export default function Overlay() {
   const [presentationId, setPresentationId] = useState(0)
   const [presentationEntrance, setPresentationEntrance] = useState<'circle' | 'pill'>('pill')
   const [fallbackText, setFallbackText] = useState('')
+  const [fallbackReason, setFallbackReason] = useState('')
   const [failureTitle, setFailureTitle] = useState('')
   const [failureDetail, setFailureDetail] = useState('')
   const [failureRecovery, setFailureRecovery] = useState<'unknown' | 'history' | 'none'>('unknown')
   const [cardToken, setCardToken] = useState(0)
   const [answerPhase, setAnswerPhase] = useState<AnswerCardPhase>('pending')
+  const [answerKind, setAnswerKind] = useState<AnswerCardKind>('ask')
   const [answerQuestion, setAnswerQuestion] = useState('')
   const [answerText, setAnswerText] = useState('')
   const [answerErrorTitle, setAnswerErrorTitle] = useState('')
@@ -609,6 +612,7 @@ export default function Overlay() {
       if (typeof payload.barCount === 'number' && payload.barCount > 0) setBarCount(payload.barCount)
       if (typeof payload.recordingWidth === 'number' && payload.recordingWidth > 0) setRecordingWidth(payload.recordingWidth)
       if (typeof payload.fallbackText === 'string') setFallbackText(payload.fallbackText)
+      if (payload.state === 'fallback') setFallbackReason(payload.fallbackReason ?? '')
       if (typeof payload.failureTitle === 'string') setFailureTitle(payload.failureTitle)
       if (typeof payload.failureDetail === 'string') setFailureDetail(payload.failureDetail)
       if (payload.failureRecovery === 'unknown' || payload.failureRecovery === 'history' || payload.failureRecovery === 'none') {
@@ -616,6 +620,9 @@ export default function Overlay() {
       }
       if (payload.answerPhase === 'pending' || payload.answerPhase === 'ready' || payload.answerPhase === 'error') {
         setAnswerPhase(payload.answerPhase)
+      }
+      if (payload.state === 'answer') {
+        setAnswerKind(payload.answerKind === 'selection' ? 'selection' : 'ask')
       }
       if (typeof payload.answerQuestion === 'string') setAnswerQuestion(payload.answerQuestion)
       if (typeof payload.answerText === 'string') setAnswerText(payload.answerText)
@@ -974,6 +981,7 @@ export default function Overlay() {
         />
       ) : state === 'answer' ? (
         <OverlayAnswerCard
+          kind={answerKind}
           phase={answerPhase}
           question={answerQuestion}
           answer={answerText}
@@ -1005,7 +1013,7 @@ export default function Overlay() {
             <div className="space-y-1">
               <span className="block text-xs font-medium tracking-[0.16em]" style={{ color: 'var(--overlay-text-muted)' }}>{t('overlay.recognizedText')}</span>
               <span className="block text-xs" style={{ color: 'var(--overlay-text-dim)' }}>
-                {t('overlay.fallbackHint')}
+                {t(fallbackReason === SELECTION_TOO_LONG_REASON ? 'overlay.selectionTooLongHint' : 'overlay.fallbackHint')}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -1014,7 +1022,7 @@ export default function Overlay() {
             </div>
           </div>
           <div className="mt-4 flex-1 overflow-hidden rounded-lg px-3 py-3" style={{ background: 'var(--overlay-surface)' }}>
-            <p className="max-h-[108px] overflow-auto pr-1 text-sm leading-6 select-text">
+            <p className="max-h-24 overflow-auto pr-1 text-sm leading-6 select-text">
               {fallbackText || t('overlay.noText')}
             </p>
           </div>

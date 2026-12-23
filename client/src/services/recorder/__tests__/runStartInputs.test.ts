@@ -89,7 +89,7 @@ describe('normalizeRecordingContext', () => {
     expect(result.appContext).toBe(appContext)
     expect(result.textContext).not.toBeNull()
     expect(result.textContext?.selectedText).toBe('selected')
-    expect(appContext.textContext).toBe(result.textContext)
+    expect(appContext.textContext).toEqual(result.textContext)
     expect(result.textContextLog).toEqual({
       result: 'captured',
       kind: 'selection',
@@ -102,7 +102,19 @@ describe('normalizeRecordingContext', () => {
     })
   })
 
-  it('removes a truncated selection from the app context but logs why', () => {
+  it('keeps the read-only selection flag for the delivery and out of the AI request', () => {
+    const appContext: ActiveAppContext = {
+      textContext: { ...SELECTION, selectionReadOnly: true },
+    }
+
+    const result = normalizeRecordingContext(appContext, { featureOn: true, aiOn: true, captureFailed: false })
+
+    expect(result.appContext?.textContext).toEqual({ ...SELECTION, selectionReadOnly: true })
+    expect(result.appContext).not.toHaveProperty('selectionTooLong')
+    expect(result.textContext).toEqual(SELECTION)
+  })
+
+  it('removes a truncated selection from the app context, but marks it for the delivery and logs why', () => {
     const appContext: ActiveAppContext = {
       processName: 'Editor.exe',
       textContext: { ...SELECTION, selectionTruncated: true },
@@ -113,6 +125,7 @@ describe('normalizeRecordingContext', () => {
 
     expect(result.textContext).toBeNull()
     expect('textContext' in appContext).toBe(false)
+    expect(result.appContext?.selectionTooLong).toBe(true)
     expect(result.textContextLog).toEqual({
       result: 'selection_too_long',
       source: 'uia',

@@ -252,6 +252,39 @@ describe('Ask AI recording start', () => {
     }
   })
 
+  it('ignores the AI minimum duration when a selection run stops', async () => {
+    harness.settings.set('aiEnabled', true)
+    harness.settings.set('aiMinDurationSec', 10)
+    harness.settings.set('contextAwareWritingEnabled', true)
+    Object.assign(harness.recordingContext.appContext, {
+      textContext: {
+        source: 'uia',
+        textBefore: '',
+        selectedText: 'Original selection',
+        textAfter: '',
+        selectionTruncated: false,
+      },
+    })
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const seam = testSeam(recorder)
+      seam.audioSentSamples = 16000
+      seam.wallTimeAtStopSec = 1
+
+      await seam.stopRecording()
+
+      const stopOptions = harness.provider.stop.mock.calls[0][0] as Record<string, unknown>
+      expect(stopOptions.disableAiCause).not.toBe('below_min_duration')
+      const stopSent = eventDetail('Stop sent')
+      expect(stopSent?.skipAiForShortSpeech).toBeUndefined()
+    } finally {
+      delete (harness.recordingContext.appContext as { textContext?: unknown }).textContext
+      recorder.cleanup()
+    }
+  })
+
   it('returns to idle with the pending answer card and drops the answer when dictation starts', async () => {
     harness.settings.set('historyEnabled', false)
     harness.settings.set('cloudAi.provider', 'ollama')

@@ -210,6 +210,33 @@ describe('overlay answer card', () => {
     expect(latestEscapeCall()).toMatchObject({ mode: 'off' })
   })
 
+  it('presents a ready selection result card directly without auto-hide and dismisses by token', async () => {
+    const overlay = new OverlayService(() => 0)
+
+    overlay.showSelectionResult(41, 'translate', 'Переклад')
+
+    expect(overlay.cardToken).toBe(41)
+    expect(payloads('present_overlay')).toHaveLength(1)
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'answer',
+      cardToken: 41,
+      answerPhase: 'ready',
+      answerQuestion: 'translate',
+      answerKind: 'selection',
+      answerText: 'Переклад',
+    })
+    expect(latestEscapeCall()).toMatchObject({ mode: 'dismiss_fallback', token: 41 })
+    expect(payloads('update_overlay_state')).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(hideCount()).toBe(0)
+
+    expect(overlay.dismissCard(41)).toBe(true)
+    expect(hideCount()).toBe(1)
+    expect(overlay.cardToken).toBe(0)
+    expect(overlay.dismissCard(41)).toBe(false)
+  })
+
   it('never auto-hides in ready or error phase', async () => {
     const ready = new OverlayService(() => 0)
     ready.showAnswerPending(41, 'Question')

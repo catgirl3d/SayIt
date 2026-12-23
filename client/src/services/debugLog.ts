@@ -30,7 +30,7 @@ const MAX_AUDIO_BYTES_PER_SESSION = 256 * 1024
 const MAX_AUDIO_BYTES_TOTAL = 2 * 1024 * 1024
 const ENABLE_INFO_CONSOLE = false
 
-const RECORDER_KEY_EVENT = /(Recording started|Recording start timing|Recording stopped|Entered processing|Final result received|External text insertion succeeded|External text insertion failed|Processing timed out|Showing fallback card)/i
+const RECORDER_KEY_EVENT = /(Recording started|Recording start timing|Recording stopped|Entered processing|Final result received|External text insertion succeeded|External text insertion failed|Processing timed out|Showing fallback card|Showing selection result card)/i
 const WEBSOCKET_KEY_EVENT = /(Connection closed|Connection timed out|Failed to send start|Failed to send stop|Connecting|Connected|Reconnected|Ready received|disconnect)/i
 const INSERTION_EVENT = /(Paste decision|External text insertion|fallback|Target is SayIt|Target is not editable)/i
 // The single structured record of whether and how a run's AI stage executed, written once per run by the

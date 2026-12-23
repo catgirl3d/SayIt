@@ -1030,12 +1030,14 @@ export class RecorderOrchestrator {
   }
 
   // This run keeps the AI settings it started with: changing them mid-recording must not
-  // change what this run does or what the overlay says.
+  // change what this run does or what the overlay says. A command on selected text always runs
+  // AI, regardless of the short-speech threshold.
   private freezeRunAiConfig() {
     const policy = runIntentPolicy(this.run.intent, this.settings.current)
+    const hasSelection = Boolean(this.run.appContext?.textContext?.selectedText)
     const runAi = {
       aiEnabled: policy.aiEnabled,
-      aiMinDurationSec: policy.aiMinDurationSec,
+      aiMinDurationSec: hasSelection ? 0 : policy.aiMinDurationSec,
     }
     this.run.aiConfig = runAi
     return runAi
