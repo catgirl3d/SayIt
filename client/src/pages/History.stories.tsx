@@ -64,6 +64,8 @@ const historyRecords: HistoryRecord[] = [
   },
 ]
 
+let deletableRecords: HistoryRecord[] = []
+
 const settings = {
   dismissedNoticeIds: [],
 }
@@ -104,6 +106,39 @@ export const WithRecords: Story = {
     await expect(canvas.getByRole('button', { name: t('history.filterAll') })).toHaveAttribute('aria-pressed', 'false')
     // The filter is not only painted: the list reloads with favoriteOnly=true.
     await waitFor(() => expect(hasFavoriteOnlyHistoryCall()).toBe(true))
+  },
+}
+
+export const DeleteRecord: Story = {
+  beforeEach: () => {
+    deletableRecords = [historyRecords[1]]
+  },
+  parameters: {
+    tauri: {
+      commands: {
+        history_list: () => deletableRecords,
+        history_count: () => deletableRecords.length,
+        history_delete: (args: unknown) => {
+          const id = (args as { id?: string } | undefined)?.id
+          deletableRecords = deletableRecords.filter((record) => record.id !== id)
+        },
+      },
+      settings,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const page = within(document.body)
+    const text = 'The staging notes are ready for review.'
+    await userEvent.click(await canvas.findByRole('button', { name: t('record.more') }))
+    await userEvent.click(page.getByRole('menuitem', { name: t('record.delete') }))
+
+    const dialog = within(await page.findByRole('dialog'))
+    await expect(canvas.getAllByText(text)[0]).toBeVisible()
+    await userEvent.click(dialog.getByRole('button', { name: t('common.delete') }))
+
+    await waitFor(() => expect(canvas.queryByText(text)).toBeNull())
+    await expect(canvas.getByText(t('history.empty'))).toBeVisible()
   },
 }
 

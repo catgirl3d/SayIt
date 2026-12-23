@@ -25,6 +25,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### History
 - Opened History entries are easier to read. Less common actions, including Delete, are now in a "More actions" menu, the raw transcript appears only when it differs from the text, and the play button shows the length of the recording.
+- SayIt now asks for confirmation before it deletes a History record, and tells you if the deletion fails.
 
 ### Fixed
 #### AI Processing

@@ -88,6 +88,11 @@ function renderPage() {
   )
 }
 
+function clickInDeleteDialog(key: 'common.cancel' | 'common.delete'): void {
+  const dialog = screen.getByRole('dialog', { name: t('record.deleteTitle') })
+  fireEvent.click(within(dialog).getByRole('button', { name: t(key) }))
+}
+
 async function emitHistoryUpdated() {
   await waitFor(() => expect(mocks.state.historyUpdatedListener).not.toBeNull())
   act(() => { mocks.state.historyUpdatedListener?.() })
@@ -356,33 +361,53 @@ describe('AskAi page', () => {
     renderPage()
 
     fireEvent.click(await screen.findByRole('button', { name: t('record.delete') }))
+    clickInDeleteDialog('common.delete')
 
     await waitFor(() => expect(screen.queryByText('Delete me?')).toBeNull())
     expect(mocks.deleteHistoryWithRecording).toHaveBeenCalledWith(record)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(await screen.findByText(t('askAi.stepHold'))).toBeTruthy()
   })
 
-  it('keeps the row and shows an alert when deleting fails, then clears it on the next success', async () => {
+  it('asks before deleting an answer and keeps it when the user cancels', async () => {
+    mocks.state.answers = [answerRecord('a1', 'Delete me?', 'Delete me answer.')]
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: t('record.delete') }))
+    expect(mocks.deleteHistoryWithRecording).not.toHaveBeenCalled()
+    clickInDeleteDialog('common.cancel')
+    await act(async () => { await Promise.resolve() })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mocks.deleteHistoryWithRecording).not.toHaveBeenCalled()
+    expect(screen.getByText('Delete me?')).toBeTruthy()
+  })
+
+  it('keeps the row and shows an error in the dialog when deleting fails, then deletes on retry', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const record = answerRecord('a1', 'Delete me?', 'Delete me answer.')
     mocks.state.answers = [record, answerRecord('a2', 'Keep me?', 'Keep me answer.')]
     mocks.deleteHistoryWithRecording.mockRejectedValueOnce(new Error('database locked'))
     renderPage()
 
     fireEvent.click((await screen.findAllByRole('button', { name: t('record.delete') }))[0])
+    clickInDeleteDialog('common.delete')
 
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toBe(t('askAi.deleteFailed'))
+    const dialog = within(screen.getByRole('dialog', { name: t('record.deleteTitle') }))
+    expect((await dialog.findByRole('alert')).textContent).toBe(t('record.deleteFailed'))
     expect(screen.getByText('Delete me?')).toBeTruthy()
     expect(screen.getByText('Keep me?')).toBeTruthy()
 
     mocks.deleteHistoryWithRecording.mockImplementation(async (target: HistoryRecord) => {
       mocks.state.answers = mocks.state.answers.filter((item) => item.id !== target.id)
     })
-    fireEvent.click(screen.getAllByRole('button', { name: t('record.delete') })[0])
+    clickInDeleteDialog('common.delete')
 
     await waitFor(() => expect(screen.queryByText('Delete me?')).toBeNull())
     expect(screen.getByText('Keep me?')).toBeTruthy()
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    logged.mockRestore()
   })
 
   it('shows the History-off note linking to General and keeps older answers', async () => {
