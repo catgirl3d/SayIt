@@ -148,6 +148,13 @@ const crossMonthRecords = [
   crossMonthRecord('history-august', new Date(2026, 7, 18, 12).getTime(), 'Oldest August note'),
 ]
 
+async function chooseAction(canvasElement: HTMLElement, name: string) {
+  await userEvent.click(within(canvasElement).getByRole('button', { name: t('record.more') }))
+  // The menu is a portal, so it is outside the canvas.
+  const body = within(canvasElement.ownerDocument.body)
+  await userEvent.click(await body.findByRole('menuitem', { name }))
+}
+
 export const RichHistory: Story = {
   args: {
     records,
@@ -169,8 +176,7 @@ export const DownloadSuccess: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
-    await userEvent.click(await canvas.findByRole('button', { name: t('record.downloadAudio') }))
+    await chooseAction(canvasElement, t('record.downloadAudio'))
     await expect(await canvas.findByText(t('record.savedTo', { path: 'C:\\Users\\Storybook\\Downloads\\sayit-demo.wav' }))).toBeTruthy()
     await expect(canvasElement.querySelector('.success-check')).not.toBeNull()
   },
@@ -190,8 +196,7 @@ export const DownloadAlreadyExists: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
-    await userEvent.click(await canvas.findByRole('button', { name: t('record.downloadAudio') }))
+    await chooseAction(canvasElement, t('record.downloadAudio'))
     await expect(await canvas.findByText(t('record.downloadAlreadyExists'), { exact: false })).toBeTruthy()
     await expect(canvasElement.querySelector('.lucide-x')).not.toBeNull()
     await expect(canvasElement.querySelector('.success-check')).toBeNull()
@@ -231,8 +236,7 @@ export const ReprocessFailure: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
-    await userEvent.click(await canvas.findByRole('button', { name: t('record.reprocess') }))
+    await chooseAction(canvasElement, t('record.reprocess'))
     await expect(await canvas.findByRole('alert')).toHaveTextContent(
       t('record.reprocessFailed', { reason: 'Retranscription timed out' }),
     )
@@ -262,7 +266,65 @@ export const AskAiAnswer: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
-    await expect(await canvas.findByText(t('record.answerLabel'))).toBeVisible()
-    await expect(canvas.getByText(/Paris is the capital of France\./)).toBeVisible()
+    await expect(await canvas.findByText(/Paris is the capital of France\./)).toBeVisible()
+    await expect(canvas.queryByText(t('record.asrLabel'))).toBeNull()
+  },
+}
+
+const processedRecord: HistoryRecord = {
+  ...records[1],
+  id: 'history-processed',
+  asrText: 'um let us move the meeting to thursday at uh fifteen hundred',
+  llmText: "Let's move the meeting to Thursday at 15:00.",
+  llmMs: 410,
+  aiStatus: 'applied',
+}
+
+export const ProcessedDetails: Story = {
+  args: {
+    records: [processedRecord],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: t('record.details') }))
+    await expect(await canvas.findByText(t('record.asrLabel'))).toBeVisible()
+    await expect(canvas.getByText(processedRecord.asrText)).toBeVisible()
+    await expect(canvas.getByText('AI: openai_compat (gpt-4o-mini)')).toBeVisible()
+  },
+}
+
+export const FailedDetails: Story = {
+  args: {
+    records: [
+      { ...processedRecord, id: 'history-ai-failed', llmText: '', llmMs: 0, aiStatus: 'failed' },
+      records[3],
+    ],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    for (const details of canvas.getAllByRole('button', { name: t('record.details') })) {
+      await userEvent.click(details)
+    }
+    await expect(await canvas.findByText(t('record.aiNotAppliedFailed'))).toBeVisible()
+    await expect(canvas.getByText(t('record.reasonLabel'))).toBeVisible()
+  },
+}
+
+export const RecordMenu: Story = {
+  args: {
+    records: [askAiAnswerRecord, { ...processedRecord, workMode: 'server', asrProvider: 'server', aiProvider: 'server' }],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    for (const details of canvas.getAllByRole('button', { name: t('record.details') })) {
+      await userEvent.click(details)
+    }
+    await userEvent.click(canvas.getAllByRole('button', { name: t('record.more') })[1])
+    const menu = within(canvasElement.ownerDocument.body).getByRole('menu', { name: t('record.more') })
+    await expect(within(menu).getByRole('menuitem', { name: t('record.edit') })).toBeVisible()
+    await expect(within(menu).getByRole('menuitem', { name: t('record.delete') })).toBeVisible()
   },
 }

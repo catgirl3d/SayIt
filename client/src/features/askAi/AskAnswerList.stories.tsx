@@ -69,3 +69,26 @@ export const LongAnswer: Story = {
     await expect(canvas.getByText(/deliberately long word follows/)).toBeVisible()
   },
 }
+
+const EMPTY_WAV_BASE64 = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAESsAAABAAgAZGF0YQAAAAA='
+
+export const WithRecording: Story = {
+  parameters: {
+    tauri: {
+      commands: {
+        audio_file_exists: () => true,
+        read_audio_file: () => EMPTY_WAV_BASE64,
+      },
+    },
+  },
+  args: {
+    records: [
+      { ...defaultRecord, audioFilePath: 'C:\\Storybook\\ask-answer.wav', audioDurationSec: 3.1 },
+      { ...longAnswerRecord, answerText: 'An answer whose recording was not kept.' },
+    ],
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('button', { name: t('record.play') })).toHaveTextContent('00:03')
+  },
+}

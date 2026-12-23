@@ -9,8 +9,8 @@
 // and whose height is capped, as the model picker used to compute by hand.
 
 export interface PlacementOptions {
-  /** Horizontal alignment against the anchor: its left edge, or centered over it. Defaults to 'start'. */
-  align?: 'start' | 'center'
+  /** Horizontal alignment against the anchor: its left edge, its center or its right edge. Defaults to 'start'. */
+  align?: 'start' | 'center' | 'end'
   /** Distance between the anchor and the panel. Defaults to 8. */
   gap?: number
   /** Free space kept between the panel and each viewport edge. Defaults to 8. */
@@ -34,7 +34,9 @@ export function placeCard(
   // the window: such a panel starts at the margin instead.
   top = Math.min(Math.max(top, margin), Math.max(margin, viewport.height - panel.height - margin))
 
-  let left = options.align === 'center' ? anchor.left + anchor.width / 2 - panel.width / 2 : anchor.left
+  let left = anchor.left
+  if (options.align === 'center') left = anchor.left + anchor.width / 2 - panel.width / 2
+  if (options.align === 'end') left = anchor.left + anchor.width - panel.width
   if (left + panel.width > viewport.width - margin) {
     left = viewport.width - panel.width - margin
   }

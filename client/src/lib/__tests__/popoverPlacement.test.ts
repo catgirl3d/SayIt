@@ -60,6 +60,13 @@ describe('placeCard', () => {
     expect(placeCard(anchor, panel, viewport, { align: 'center' })).toEqual({ top: 144, left: 206 })
   })
 
+  it('lines the right edges up with align end and keeps the left margin', () => {
+    const panel = { width: 224, height: 250 }
+
+    expect(placeCard(rect(100, 700, 24), panel, viewport, { align: 'end' })).toEqual({ top: 144, left: 500 })
+    expect(placeCard(rect(100, 40, 24), panel, viewport, { align: 'end' })).toEqual({ top: 144, left: 8 })
+  })
+
   it('clamps to the left window edge', () => {
     const anchor = rect(100, 0, 24)
 
