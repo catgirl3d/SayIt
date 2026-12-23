@@ -60,8 +60,16 @@ describe('AIInstructionsPage preset shortcut conflicts', () => {
       if (key === 'shortcutPTT') return 'ControlRight'
       if (key === 'shortcutHandsFree') return 'AltRight'
       if (key === 'shortcutAsk') return 'Control+K'
+      if (key === 'shortcutTranslate') return 'Control+J'
       return ''
     })
+  })
+
+  it('rejects the translate combination in the preset shortcut validator', async () => {
+    render(<AIInstructionsPage />)
+    await waitFor(() => expect(mocks.validate).toBeTypeOf('function'))
+
+    await expect(mocks.validate?.('CommandOrControl+J')).resolves.toBe(t('aiInstructions.conflictTranslate'))
   })
 
   it('rejects an Ask AI combination in the preset shortcut validator', async () => {

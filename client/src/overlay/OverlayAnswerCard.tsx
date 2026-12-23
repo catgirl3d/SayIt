@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AnswerText } from '@/components/AnswerText'
+import type { TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import * as bridge from '@/services/bridge'
 import { addRuntimeEvent } from '@/services/debugLog'
@@ -16,6 +17,12 @@ export interface OverlayAnswerCardProps {
   onDismiss: () => void
 }
 
+const CARD_TEXT_KEYS: Record<AnswerCardKind, { title: TranslationKey; dismiss: TranslationKey }> = {
+  ask: { title: 'overlay.answerTitle', dismiss: 'overlay.dismissAnswer' },
+  selection: { title: 'overlay.selectionResultTitle', dismiss: 'overlay.dismissSelectionResult' },
+  translation: { title: 'overlay.translationTitle', dismiss: 'overlay.dismissTranslation' },
+}
+
 export default function OverlayAnswerCard({
   kind = 'ask',
   phase,
@@ -26,7 +33,7 @@ export default function OverlayAnswerCard({
   onDismiss,
 }: OverlayAnswerCardProps) {
   const t = useT()
-  const isSelection = kind === 'selection'
+  const textKeys = CARD_TEXT_KEYS[kind]
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
@@ -59,7 +66,7 @@ export default function OverlayAnswerCard({
       <div className="flex shrink-0 items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold leading-5">
-            {t(isSelection ? 'overlay.selectionResultTitle' : 'overlay.answerTitle')}
+            {t(textKeys.title)}
           </h2>
           <p
             className="mt-0.5 truncate text-xs leading-4"
@@ -75,7 +82,7 @@ export default function OverlayAnswerCard({
           )}
           <OverlayCardCloseButton
             onClick={onDismiss}
-            ariaLabel={t(isSelection ? 'overlay.dismissSelectionResult' : 'overlay.dismissAnswer')}
+            ariaLabel={t(textKeys.dismiss)}
           />
         </div>
       </div>

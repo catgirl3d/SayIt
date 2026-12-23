@@ -62,6 +62,8 @@ export interface RunContext {
   startPerf: number
   /** Null until the start of the run has begun. */
   startTiming: RunStartTiming | null
+  /** The run translates the selected text: there is no recording and no provider session. */
+  isTranslation: boolean
 }
 
 /** A stopped run as its result needs it: copied from the run and the recording, so nothing that
@@ -103,5 +105,12 @@ export function createRunContext(mode: WorkMode | null = null, intent: RunIntent
     probeReady: Promise.resolve(null),
     startPerf: 0,
     startTiming: null,
+    isTranslation: false,
   }
+}
+
+/** The run of a translation. It is settled from the start as far as the provider goes, so its
+ *  callbacks leave this run alone. */
+export function createTranslationRunContext(): RunContext {
+  return { ...createRunContext(), isTranslation: true, completion: 'settled', processingCancelable: true }
 }

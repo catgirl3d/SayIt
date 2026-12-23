@@ -1,0 +1,235 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CapturedTextContext } from '@/types/appContext'
+import type { ProbeResult } from '../PasteService'
+
+const mocks = vi.hoisted(() => ({
+  getRecordingContext: vi.fn(),
+  loadTranslateLanguages: vi.fn(),
+  requestTranslation: vi.fn(),
+  applyTextTransforms: vi.fn(),
+  addRuntimeEvent: vi.fn(),
+}))
+
+vi.mock('@/services/bridge', () => ({
+  getRecordingContext: (...args: unknown[]) => mocks.getRecordingContext(...args),
+}))
+vi.mock('@/services/debugLog', () => ({
+  addRuntimeEvent: (...args: unknown[]) => mocks.addRuntimeEvent(...args),
+}))
+vi.mock('@/services/translate/translateLanguages', () => ({
+  loadTranslateLanguages: () => mocks.loadTranslateLanguages(),
+}))
+vi.mock('@/services/translate/translateRequest', () => ({
+  requestTranslation: (...args: unknown[]) => mocks.requestTranslation(...args),
+}))
+vi.mock('@/services/textPostProcess', () => ({
+  applyTextTransforms: (...args: unknown[]) => mocks.applyTextTransforms(...args),
+}))
+
+import { RecorderSettings } from '../recorderSettings'
+import { SelectionTranslation } from '../selectionTranslation'
+
+const PROBE: ProbeResult = { editable: true, hwnd: '0x1', process: 'Editor.exe', detail: 'editable' }
+const LANGUAGES = { main: 'uk', alt: 'en' }
+const RUN = 3
+
+function textContext(overrides: Partial<CapturedTextContext> = {}): CapturedTextContext {
+  return {
+    source: 'uia',
+    textBefore: 'before secret',
+    selectedText: '  secret original\r\n',
+    textAfter: 'after secret',
+    selectionTruncated: false,
+    ...overrides,
+  }
+}
+
+function capture(context: CapturedTextContext | null = textContext(), probe: ProbeResult = PROBE) {
+  return { appContext: { textContext: context ?? undefined, textContextDiag: { result: 'captured', elapsedMs: 1 } }, probe }
+}
+
+function createFlow() {
+  const settings = new RecorderSettings()
+  const overlay = {
+    showTranslation: vi.fn(),
+    showTranslateNotice: vi.fn(),
+    showAiCleanupFailed: vi.fn(),
+    disableEscapeAction: vi.fn(async () => undefined),
+  }
+  const paste = {
+    getProbeResult: vi.fn(async () => PROBE),
+    pasteText: vi.fn(async (..._args: unknown[]) => ({ ok: true } as { ok: boolean; reason?: string })),
+  }
+  const state = { current: true }
+  const ports = {
+    isRunCurrent: vi.fn(() => state.current),
+    closeCancelWindow: vi.fn(),
+    waitForModifierRelease: vi.fn(async () => undefined),
+    settleRun: vi.fn(),
+  }
+  const flow = new SelectionTranslation(
+    { overlay: overlay as never, paste, settings },
+    ports,
+  )
+  return { flow, overlay, paste, ports, state, settings }
+}
+
+beforeEach(() => {
+  mocks.getRecordingContext.mockReset().mockResolvedValue(capture())
+  mocks.loadTranslateLanguages.mockReset().mockResolvedValue(LANGUAGES)
+  mocks.requestTranslation.mockReset().mockResolvedValue({ kind: 'translation', text: 'secret translation' })
+  mocks.applyTextTransforms.mockReset().mockImplementation(async (text: string) => text)
+  mocks.addRuntimeEvent.mockReset()
+})
+
+describe('SelectionTranslation', () => {
+  it('replaces an editable selection and keeps its outer whitespace', async () => {
+    const { flow, paste, ports, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(mocks.getRecordingContext).toHaveBeenCalledWith(true)
+    expect(mocks.requestTranslation).toHaveBeenCalledWith({
+      text: 'secret original', languages: LANGUAGES, textContext: null,
+    })
+    expect(mocks.applyTextTransforms).toHaveBeenCalledWith('secret translation', { rawAsr: false })
+    expect(paste.pasteText).toHaveBeenCalledWith('  secret translation\r\n', PROBE, expect.any(Boolean))
+    expect(paste.getProbeResult).not.toHaveBeenCalled()
+    expect(ports.settleRun.mock.calls).toEqual([[RUN]])
+    expect(overlay.showTranslation).not.toHaveBeenCalled()
+    expect(JSON.stringify(mocks.addRuntimeEvent.mock.calls)).not.toContain('secret')
+  })
+
+  it('sends the surrounding text only when context awareness is on', async () => {
+    const { flow, settings } = createFlow()
+    ;(settings.current as { contextAwareWriting: boolean }).contextAwareWriting = true
+    await flow.run(RUN)
+
+    expect(mocks.requestTranslation.mock.calls[0][0]).toMatchObject({
+      textContext: { source: 'uia', textBefore: 'before secret', selectedText: '', textAfter: 'after secret' },
+    })
+  })
+
+  it('shows the card for a read-only selection without pasting', async () => {
+    mocks.getRecordingContext.mockResolvedValue(capture(textContext({ selectionReadOnly: true })))
+    const { flow, paste, overlay, ports } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showTranslation).toHaveBeenCalledWith(RUN, 'secret original', 'secret translation')
+    expect(paste.pasteText).not.toHaveBeenCalled()
+    expect(ports.settleRun.mock.calls).toEqual([[RUN, { keepOverlay: true }]])
+  })
+
+  it.each([
+    { name: 'the target is not editable', probe: { ...PROBE, editable: false }, ok: true },
+    { name: 'the paste fails', probe: PROBE, ok: false },
+  ])('shows the card when $name', async ({ probe, ok }) => {
+    mocks.getRecordingContext.mockResolvedValue(capture(textContext(), probe))
+    const { flow, paste, overlay, ports } = createFlow()
+    paste.pasteText.mockResolvedValue({ ok, reason: 'send_failed' })
+    await flow.run(RUN)
+
+    expect(overlay.showTranslation).toHaveBeenCalledWith(RUN, 'secret original', 'secret translation')
+    expect(ports.settleRun.mock.calls).toEqual([[RUN, { keepOverlay: true }]])
+  })
+
+  it.each([
+    { name: 'there is no app context', answer: { appContext: null, probe: PROBE } },
+    { name: 'there is no text context', answer: capture(null) },
+    { name: 'there is only a caret', answer: capture(textContext({ selectedText: '' })) },
+    { name: 'the selection is blank', answer: capture(textContext({ selectedText: ' \n' })) },
+  ])('says nothing is selected when $name', async ({ answer }) => {
+    mocks.getRecordingContext.mockResolvedValue(answer)
+    const { flow, overlay, ports } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('no_selection')
+    expect(mocks.requestTranslation).not.toHaveBeenCalled()
+    expect(ports.settleRun.mock.calls).toEqual([[RUN, { keepOverlay: true }]])
+  })
+
+  it('treats a rejected capture as no selection without logging its message', async () => {
+    mocks.getRecordingContext.mockRejectedValue(new Error('secret window title'))
+    const { flow, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('no_selection')
+    expect(JSON.stringify(mocks.addRuntimeEvent.mock.calls)).not.toContain('secret')
+  })
+
+  it.each([
+    { name: 'the native capture truncated it', context: textContext({ selectedText: '', selectionTruncated: true }) },
+    { name: 'it is over the limit', context: textContext({ selectedText: 'x'.repeat(6001) }) },
+  ])('refuses a selection when $name', async ({ context }) => {
+    mocks.getRecordingContext.mockResolvedValue(capture(context))
+    const { flow, overlay } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showTranslateNotice).toHaveBeenCalledWith('selection_too_long')
+    expect(mocks.requestTranslation).not.toHaveBeenCalled()
+  })
+
+  it.each(['timeout', 'provider_error', 'empty_result', 'incomplete_profile'] as const)(
+    'leaves the selection when AI fails with %s',
+    async (reason) => {
+      mocks.requestTranslation.mockResolvedValue({ kind: 'failed', reason })
+      const { flow, overlay, paste, ports } = createFlow()
+      await flow.run(RUN)
+
+      expect(overlay.showAiCleanupFailed).toHaveBeenCalledWith(reason, 'original_selection')
+      expect(paste.pasteText).not.toHaveBeenCalled()
+      expect(ports.settleRun.mock.calls).toEqual([[RUN, { keepOverlay: true }]])
+    },
+  )
+
+  it('stops when the run is canceled during the capture', async () => {
+    const { flow, overlay, ports, state } = createFlow()
+    mocks.getRecordingContext.mockImplementation(async () => {
+      state.current = false
+      return capture(null)
+    })
+    await flow.run(RUN)
+
+    expect(mocks.requestTranslation).not.toHaveBeenCalled()
+    expect(overlay.showTranslateNotice).not.toHaveBeenCalled()
+    expect(ports.settleRun).not.toHaveBeenCalled()
+  })
+
+  it('stops when the run is canceled during the request', async () => {
+    const { flow, overlay, paste, ports, state } = createFlow()
+    mocks.requestTranslation.mockImplementation(async () => {
+      state.current = false
+      return { kind: 'translation', text: 'late' }
+    })
+    await flow.run(RUN)
+
+    expect(paste.pasteText).not.toHaveBeenCalled()
+    expect(overlay.showTranslation).not.toHaveBeenCalled()
+    expect(ports.settleRun).not.toHaveBeenCalled()
+  })
+
+  it('applies the text replacements to the translation', async () => {
+    mocks.applyTextTransforms.mockResolvedValue('replaced')
+    const { flow, paste } = createFlow()
+    await flow.run(RUN)
+
+    expect(paste.pasteText).toHaveBeenCalledWith('  replaced\r\n', PROBE, expect.any(Boolean))
+  })
+
+  it('keeps the translation when the replacements fail', async () => {
+    mocks.applyTextTransforms.mockRejectedValue(new Error('secret rule'))
+    const { flow, paste } = createFlow()
+    await flow.run(RUN)
+
+    expect(paste.pasteText).toHaveBeenCalledWith('  secret translation\r\n', PROBE, expect.any(Boolean))
+    expect(JSON.stringify(mocks.addRuntimeEvent.mock.calls)).not.toContain('secret')
+  })
+
+  it('treats a translation the replacements emptied as an empty result', async () => {
+    mocks.applyTextTransforms.mockResolvedValue('  ')
+    const { flow, overlay, paste } = createFlow()
+    await flow.run(RUN)
+
+    expect(overlay.showAiCleanupFailed).toHaveBeenCalledWith('empty_result', 'original_selection')
+    expect(paste.pasteText).not.toHaveBeenCalled()
+  })
+})

@@ -1,6 +1,7 @@
 import { getLocale, t, type TranslationKey } from '@/i18n'
 import * as bridge from '../bridge'
 import { getDefault } from '../defaults'
+import { SELECTED_TEXT_LIMIT } from '../contextAware'
 import { addRuntimeEvent } from '../debugLog'
 import { getSetting } from '../store'
 import { clampSec } from '../timeModel'
@@ -546,6 +547,21 @@ export class OverlayService {
     })
   }
 
+  /** Shows that AI is translating the selection. Nothing was recorded, so the window is still
+   *  hidden and the processing state has to be presented, not updated. */
+  showTranslating(token: number) {
+    this.beginPresentation('thinking')
+    this.currentThinkingAi = true
+    this.setEscapeMode('cancel_processing', token)
+    void bridge.presentOverlay({
+      state: 'thinking',
+      thinkingAi: true,
+      elapsedSec: 0,
+      ...this.getHintRowPayload(),
+      ...this.getCommonPayload(),
+    })
+  }
+
   /**
    * Notice that the single-recording limit is coming up. **It flashes once and goes away**;
    * afterwards the countdown in the timer area keeps telling how much time is left.
@@ -698,6 +714,17 @@ export class OverlayService {
       answerQuestion: command,
       answerKind: 'selection',
       answerText: text,
+    })
+  }
+
+  /** Shows the translation of a selection that cannot be replaced. */
+  showTranslation(token: number, original: string, translation: string) {
+    this.presentAnswer({
+      cardToken: token,
+      answerPhase: 'ready',
+      answerQuestion: original,
+      answerKind: 'translation',
+      answerText: translation,
     })
   }
 
@@ -885,12 +912,21 @@ export class OverlayService {
     this.showToast(withWarningLabel(baseLabel, warningLabel), 'warn', 4000)
   }
 
-  /** Say that AI did not carry out a command for selected text, when no more specific notice is due.
-   *  `warningLabel` is the same as in showAiCleanupFailed. */
+  /** Say that a voice command or a translation left the selected text as it was, when no more
+   *  specific notice is due. `warningLabel` is the same as in showAiCleanupFailed. */
   showSelectionUnchanged(warningLabel?: string) {
     addRuntimeEvent('warn', 'recorder', 'Showing selection unchanged toast')
     const baseLabel = t('overlay.toastSelectionUnchanged')
     this.showToast(withWarningLabel(baseLabel, warningLabel), 'warn', 4000)
+  }
+
+  /** Say why the translate shortcut did nothing with the selection. */
+  showTranslateNotice(reason: 'no_selection' | 'selection_too_long') {
+    addRuntimeEvent('warn', 'recorder', 'Showing translate notice', { reason })
+    const text = reason === 'no_selection'
+      ? t('overlay.toastTranslateNoSelection')
+      : t('overlay.toastTranslateTooLong', { limit: SELECTED_TEXT_LIMIT })
+    this.showToast(text, 'warn', 4000)
   }
 
   /**

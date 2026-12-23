@@ -37,10 +37,13 @@ const SETTINGS_EXPORT_KEYS = [
   'shortcutHandsFree',
   'shortcutToggleAi',
   'shortcutAsk',
+  'shortcutTranslate',
   'shortcutKey',
   'shortcutPTT',
   'shortcutPTTCombo',
   'styleProfile',
+  'translate.mainLanguage',
+  'translate.altLanguage',
   'ui.animations',
   'ui.windowIcon',
 ] as const

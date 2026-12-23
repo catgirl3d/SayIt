@@ -84,6 +84,11 @@ export const DEFAULTS: Record<string, unknown> = {
   shortcutToggleAi: '',
   // Ask AI shortcut. Empty = feature off; only key combinations are accepted.
   shortcutAsk: '',
+  // Shortcut that translates the selected text. Empty = feature off; only key combinations are accepted.
+  shortcutTranslate: '',
+  // Translate into the main language; text already written in it goes into the other one.
+  'translate.mainLanguage': 'uk',
+  'translate.altLanguage': 'en',
 
   // ── Microphone ──
   selectedMic: '', // Device ID; empty string = system default

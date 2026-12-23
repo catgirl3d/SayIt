@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { describeProviderError } from '@/lib/errorMessages'
 import type { RuntimeAiConfig } from '@/services/aiRuntimeConfig'
 import { buildAiProviderConfig } from '@/services/settings/aiProviderCatalog'
-import { ASK_ANSWER_TIMEOUT_MS, requestAskAnswer, type AskRequestDeps } from '../askRequest'
+import { CLOUD_POLISH_MAX_WAIT_MS } from '@/services/transcription/cloudPolishCommand'
+import { requestAskAnswer, type AskRequestDeps } from '../askRequest'
 import { buildAskSystemPrompt, localDateString } from '../askPrompt'
 
 const QUESTION = 'What is the capital of France?'
@@ -166,7 +167,7 @@ describe('ask request', () => {
     })
 
     const pending = requestAskAnswer(QUESTION, deps)
-    await vi.advanceTimersByTimeAsync(ASK_ANSWER_TIMEOUT_MS)
+    await vi.advanceTimersByTimeAsync(CLOUD_POLISH_MAX_WAIT_MS)
     const outcome = await pending
 
     expect(outcome.kind).toBe('failed')

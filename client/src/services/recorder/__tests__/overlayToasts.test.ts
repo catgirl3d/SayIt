@@ -235,3 +235,32 @@ describe('overlay toasts', () => {
     })
   })
 })
+
+describe('overlay translate notices', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    setLocale('en')
+    native.invoke.mockReset().mockResolvedValue(undefined)
+    runtimeEvents.addRuntimeEvent.mockReset()
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    { reason: 'no_selection', text: () => t('overlay.toastTranslateNoSelection') },
+    { reason: 'selection_too_long', text: () => t('overlay.toastTranslateTooLong', { limit: 6000 }) },
+  ] as const)('warns about $reason and hides after 4000ms', async ({ reason, text }) => {
+    const overlay = new OverlayService(() => 0)
+    overlay.showTranslateNotice(reason)
+
+    expect(latestPayload('present_overlay')).toMatchObject({ state: 'toast', toastTone: 'warn', toastText: text() })
+    expect(runtimeEvents.addRuntimeEvent).toHaveBeenCalledWith('warn', 'recorder', 'Showing translate notice', { reason })
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(hideCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(hideCount()).toBe(1)
+  })
+})

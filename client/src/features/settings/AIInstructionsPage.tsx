@@ -89,17 +89,19 @@ export default function AIInstructionsPage() {
     }
   }
 
-  // A preset shortcut must not match the push-to-talk, hands-free or Ask AI shortcut, otherwise
-  // one keypress triggers two features. Duplicate preset assignments are intentionally left alone:
-  // handleSetPresetShortcut clears the previous preset so the latest assignment wins.
+  // A preset shortcut must not match the push-to-talk, hands-free, Ask AI or translate shortcut,
+  // otherwise one keypress triggers two features. Duplicate preset assignments are intentionally
+  // left alone: handleSetPresetShortcut clears the previous preset so the latest assignment wins.
   const validatePresetShortcut = async (value: string): Promise<string | null> => {
     if (!value) return null
     const ptt = await getSetting<string>('shortcutPTT')
     const handsFree = await getSetting<string>('shortcutHandsFree')
     const ask = await getSetting<string>('shortcutAsk')
+    const translate = await getSetting<string>('shortcutTranslate')
     if (value === ptt) return t('aiInstructions.conflictPtt')
     if (value === handsFree) return t('aiInstructions.conflictHandsFree')
     if (sameAccelerator(value, ask)) return t('aiInstructions.conflictAsk')
+    if (sameAccelerator(value, translate)) return t('aiInstructions.conflictTranslate')
     return null
   }
 

@@ -109,13 +109,16 @@ export function normalizeContextSelectionEditPrompt(value: unknown): string {
   return !prompt || isKnownBuiltin ? CONTEXT_SELECTION_EDIT_PROMPT : prompt
 }
 
+/** The most selected characters one AI request may carry. */
+export const SELECTED_TEXT_LIMIT = 6000
+
 /** Drop empty/unsafe captures before they can enter a provider request. */
 export function usableTextContext(context: TextContext | null | undefined): TextContext | null {
   if (!context || context.selectionTruncated) return null
   const normalized: TextContext = {
     source: String(context.source || '').slice(0, 64),
     textBefore: String(context.textBefore || '').slice(-500),
-    selectedText: String(context.selectedText || '').slice(0, 6000),
+    selectedText: String(context.selectedText || '').slice(0, SELECTED_TEXT_LIMIT),
     textAfter: String(context.textAfter || '').slice(0, 300),
     selectionTruncated: false,
   }

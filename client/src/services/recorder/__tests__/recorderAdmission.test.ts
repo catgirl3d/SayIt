@@ -11,17 +11,20 @@ function setup(initial: {
   mode?: WorkMode
   runMode?: WorkMode | null
   busy?: boolean
+  translating?: boolean
   filesReady?: boolean
 } = {}) {
   const state = {
     mode: initial.mode ?? 'local' as WorkMode,
     runMode: initial.runMode ?? null,
     busy: initial.busy ?? false,
+    translating: initial.translating ?? false,
   }
   const admission = new RecorderAdmission({
     currentMode: () => state.mode,
     runMode: () => state.runMode,
     isDictationBusy: () => state.busy,
+    isRecorderBusy: () => state.busy || state.translating,
   })
   admission.setFileTranscriptionAdmissionReady(initial.filesReady ?? true)
   return { admission, state }
@@ -163,6 +166,18 @@ describe('RecorderAdmission', () => {
       const { admission } = setup({ mode })
       admission.claimForSubtitles(mode)
       expectFileAdmission(admission, refused)
+    })
+  })
+
+  describe('during a translation', () => {
+    it('refuses subtitles, which need the overlay', () => {
+      const { admission } = setup({ translating: true })
+      expect(() => admission.claimForSubtitles('local')).toThrow(t('systemAudio.busy'))
+    })
+
+    it('admits a file, which needs only the speech engine', () => {
+      const { admission } = setup({ mode: 'local', translating: true })
+      expect(() => admission.reserveFileTranscription()).not.toThrow()
     })
   })
 

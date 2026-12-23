@@ -561,6 +561,13 @@ export function onAskUp(cb: (data?: unknown) => void) {
   }
 }
 
+export function onTranslateSelection(cb: (data?: unknown) => void) {
+  const unlisten = listen<unknown>('translate-selection', (event) => cb(event.payload))
+  return () => {
+    unlisten.then((fn) => fn())
+  }
+}
+
 export function onEscapeAction(cb: (data: { mode: EscapeActionMode; token: number }) => void) {
   const unlisten = listen<{ mode: EscapeActionMode; token: number }>('escape-action', (event) => cb(event.payload))
   return () => {

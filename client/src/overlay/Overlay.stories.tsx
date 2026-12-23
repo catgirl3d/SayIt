@@ -308,6 +308,20 @@ export const HiddenBetweenShows: Story = {
   },
 }
 
+/** A translation presents processing on a hidden window: no recording comes before it. */
+export const ProcessingWithoutRecording: Story = {
+  render: () => <Stage />,
+  play: async () => {
+    await waitUntilListening()
+    await emit('overlay-hidden', { showId: 1 })
+    await emitState({ state: 'thinking', ...SHOW, _overlayShowId: 2, thinkingAi: true, elapsedSec: 0 })
+
+    await waitFor(() => {
+      expect(document.querySelector('.overlay-thinking-circle-from-waiting')).not.toBeNull()
+    })
+  },
+}
+
 async function waitUntilAskListening(micSourceLabel?: string) {
   await waitUntilReady()
   await emitState({

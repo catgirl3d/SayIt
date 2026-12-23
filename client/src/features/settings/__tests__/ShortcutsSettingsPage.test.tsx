@@ -61,6 +61,7 @@ describe('ShortcutsSettingsPage Ask AI shortcut', () => {
   beforeEach(() => {
     mocks.getSetting.mockReset().mockImplementation(async (key: string, fallback?: unknown) => {
       if (key === 'shortcutAsk') return 'CommandOrControl+K'
+      if (key === 'shortcutTranslate') return 'CommandOrControl+J'
       if (key === 'shortcutPTT') return 'ControlRight'
       if (key === 'shortcutHandsFree') return 'AltRight'
       if (key === 'shortcutToggleAi') return ''
@@ -81,6 +82,32 @@ describe('ShortcutsSettingsPage Ask AI shortcut', () => {
     recordAccelerator(t('settings.shortcuts.handsFree'), 'k', 'KeyK', { ctrlKey: true })
     await waitFor(() => expect(within(rootForLabel(t('settings.shortcuts.handsFree'))).getByText(t('settings.shortcuts.conflictAsk'))).toBeTruthy())
     expect(mocks.setSetting).not.toHaveBeenCalledWith('shortcutHandsFree', expect.anything())
+  })
+
+  it('refuses the saved translate combination in both PTT and hands-free validators', async () => {
+    mocks.getSetting.mockImplementation(async (key: string, fallback?: unknown) => {
+      if (key === 'shortcutTranslate') return 'CommandOrControl+K'
+      if (key === 'shortcutPTT') return 'ControlRight'
+      if (key === 'shortcutHandsFree') return 'AltRight'
+      if (key === 'shortcutToggleAi' || key === 'shortcutAsk') return ''
+      return getDefault(key, fallback)
+    })
+    renderPage()
+    await act(async () => undefined)
+
+    recordPttCombo(t('settings.shortcuts.ptt'))
+    await waitFor(() => expect(within(rootForLabel(t('settings.shortcuts.ptt'))).getByText(t('settings.shortcuts.conflictTranslate'))).toBeTruthy())
+    expect(mocks.setSetting).not.toHaveBeenCalledWith('shortcutPTT', expect.anything())
+
+    recordAccelerator(t('settings.shortcuts.handsFree'), 'k', 'KeyK', { ctrlKey: true })
+    await waitFor(() => expect(within(rootForLabel(t('settings.shortcuts.handsFree'))).getByText(t('settings.shortcuts.conflictTranslate'))).toBeTruthy())
+    expect(mocks.setSetting).not.toHaveBeenCalledWith('shortcutHandsFree', expect.anything())
+  })
+
+  it('points to the Translate page for its shortcut', () => {
+    renderPage()
+
+    expect(screen.getByRole('link', { name: t('nav.translate') }).getAttribute('href')).toBe('/translate')
   })
 
   it('points to the Ask AI page and no longer hosts the Ask AI input', () => {

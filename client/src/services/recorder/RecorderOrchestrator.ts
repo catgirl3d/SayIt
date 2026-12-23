@@ -44,7 +44,7 @@ import {
   writeNoSpeechRun,
   writeTimedOutRun,
 } from './emptyRunHistory'
-import { ResultDelivery } from './resultDelivery'
+import { ResultDelivery, type ResultDeliveryPorts } from './resultDelivery'
 import { ProviderConnection } from './providerConnection'
 import { RecorderAdmission } from './recorderAdmission'
 import { SystemOutputMute } from './systemOutputMute'
@@ -55,7 +55,14 @@ import {
   type TimedOutProcessingContext,
 } from './processingTimeout'
 import { RecorderSettings } from './recorderSettings'
-import { createRunContext, type RunContext, type RunSnapshot, type RunStartTiming } from './runContext'
+import {
+  createRunContext,
+  createTranslationRunContext,
+  type RunContext,
+  type RunSnapshot,
+  type RunStartTiming,
+} from './runContext'
+import { SelectionTranslation } from './selectionTranslation'
 import { intentOfTrigger, runIntentPolicy, type RunIntent } from './runIntent'
 import { createStartTimeline, type StartTimeline } from './startTimeline'
 import {
@@ -74,12 +81,15 @@ import { type TextContextLog } from '../contextAware'
 
 type StateTransition =
   | ['idle', 'recording']
+  | ['idle', 'processing']
   | ['recording', 'processing']
   | ['recording', 'idle']
   | ['processing', 'idle']
 
 const VALID_TRANSITIONS: StateTransition[] = [
   ['idle', 'recording'],
+  // A translation run: there is nothing to record.
+  ['idle', 'processing'],
   ['recording', 'processing'],
   ['recording', 'idle'],
   ['processing', 'idle'],
@@ -150,27 +160,34 @@ export class RecorderOrchestrator {
   private readonly microphone = new MicrophoneMonitor(this.overlayService, (runId) => {
     void this.cancelRecording(runId, { showCanceled: false, reason: 'mic_muted_timeout' })
   })
+  private readonly paste = new PasteService()
+  /** What the delivery of a final and a translation need from the run they work for. */
+  private readonly resultPorts: ResultDeliveryPorts = {
+    isRunCurrent: (runId) => this.isRunCurrent(runId),
+    settleRun: (runId, options) => this.settleRun(runId, options),
+    closeCancelWindow: () => { this.run.processingCancelable = false },
+    waitForModifierRelease: () => this.hotkeys.waitForModifierRelease(),
+  }
   private readonly delivery = new ResultDelivery(
     {
       overlay: this.overlayService,
-      paste: new PasteService(),
+      paste: this.paste,
       history: this.history,
       settings: this.settings,
       ask: this.askAnswerFlow,
     },
-    {
-      isRunCurrent: (runId) => this.isRunCurrent(runId),
-      settleRun: (runId, options) => this.settleRun(runId, options),
-      closeCancelWindow: () => { this.run.processingCancelable = false },
-      waitForModifierRelease: () => this.hotkeys.waitForModifierRelease(),
-    },
+    this.resultPorts,
+  )
+  private readonly translation = new SelectionTranslation(
+    { overlay: this.overlayService, paste: this.paste, settings: this.settings },
+    this.resultPorts,
   )
   private get provider(): TranscriptionProvider { return getProvider() }
   readonly admission = new RecorderAdmission({
     currentMode: () => this.provider.mode,
     runMode: () => this.run.mode,
-    isDictationBusy: () => this.state !== 'idle' || this.startHandshake.isStarting()
-      || this.processingTimeout.isBusy() || this.activeRunId !== 0,
+    isDictationBusy: () => this.isRecorderBusy() && !this.run.isTranslation,
+    isRecorderBusy: () => this.isRecorderBusy(),
   })
   private readonly connection = new ProviderConnection({
     currentProvider: getProvider,
@@ -183,6 +200,7 @@ export class RecorderOrchestrator {
     startRecording: (trigger) => { void this.startRecording(trigger) },
     stopRecording: () => { void this.stopRecording() },
     showTimeoutWarning: () => this.overlayService.showTimeoutWarning(),
+    translateSelection: () => this.translateSelection(),
   })
 
   setStateListener(cb: (s: RecorderState) => void) {
@@ -195,6 +213,12 @@ export class RecorderOrchestrator {
 
   private isRunCurrent(runId: number) {
     return runId !== 0 && this.activeRunId === runId
+  }
+
+  /** A dictation or a translation owns the overlay. */
+  private isRecorderBusy() {
+    return this.state !== 'idle' || this.startHandshake.isStarting()
+      || this.processingTimeout.isBusy() || this.activeRunId !== 0
   }
 
   /** Idempotently finishes the given run; every cleanup is conditioned on runId, so it never
@@ -597,7 +621,8 @@ export class RecorderOrchestrator {
     this.processingTimeout.clearTimer()
     this.processingTimeout.dropTimedOutRun()
     this.run.processingCancelable = false
-    this.connection.retireSession()
+    // A translation never used the provider; retiring would drop an idle dictation connection.
+    if (!this.run.isTranslation) this.connection.retireSession()
     this.recording.discardAudio()
     this.finishRun(canceledRunId)
     if (historyArtifact) {
@@ -612,6 +637,33 @@ export class RecorderOrchestrator {
     })
     this.overlayService.showCanceled()
     this.resetToIdle({ keepOverlay: true })
+  }
+
+  // ── Translation of the selection ──
+
+  /** Runs a translation as a run in the processing state, so the busy lock and the Esc and card
+   *  tokens work as they do for a dictation. */
+  private translateSelection() {
+    // Also covers the wait for a late final, whose run must not lose its id.
+    if (this.admission.subtitlesActive || this.isRecorderBusy()) {
+      addRuntimeEvent('info', 'translate', 'Ignored translate request', { state: this.state })
+      return
+    }
+    const runId = ++this.runSequence
+    this.activeRunId = runId
+    this.run = createTranslationRunContext()
+    this.transition('processing')
+    this.overlayService.showTranslating(runId)
+    void this.translation.run(runId).catch((error) => {
+      // The name only: the message could quote the selected text.
+      addRuntimeEvent('error', 'translate', 'Translation failed', {
+        error: error instanceof Error ? error.name : typeof error,
+        runId,
+      })
+      if (!this.isRunCurrent(runId)) return
+      this.overlayService.showSelectionUnchanged()
+      this.settleRun(runId, { keepOverlay: true })
+    })
   }
 
   // ── Provider callbacks ──

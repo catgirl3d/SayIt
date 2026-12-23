@@ -23,6 +23,7 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("shortcutHandsFree", r#""AltRight""#),
     ("shortcutToggleAi", r#""""#),
     ("shortcutAsk", r#""""#),
+    ("shortcutTranslate", r#""""#),
     ("autoLaunch", "true"),
     ("selectedMic", r#""""#),
     ("hotwords", "[]"),

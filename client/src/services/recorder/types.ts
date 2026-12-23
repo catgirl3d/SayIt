@@ -33,7 +33,7 @@ export const SELECTION_TOO_LONG_REASON = 'selection_too_long'
 
 export type AnswerCardPhase = 'pending' | 'ready' | 'error'
 
-export type AnswerCardKind = 'ask' | 'selection'
+export type AnswerCardKind = 'ask' | 'selection' | 'translation'
 
 export interface AnswerOverlayPayload {
   state: 'answer'

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Listener = (data?: unknown) => void
-type KeyEvent = 'down' | 'up' | 'hands_free' | 'ask_down' | 'ask_up' | 'timeout_warning'
+type KeyEvent = 'down' | 'up' | 'hands_free' | 'ask_down' | 'ask_up' | 'translate' | 'timeout_warning'
 
 const harness = vi.hoisted(() => ({
   listeners: {} as Partial<Record<KeyEvent, Listener>>,
@@ -13,6 +13,7 @@ vi.mock('@/services/bridge', () => ({
   onToggleHandsFree: (cb: Listener) => { harness.listeners.hands_free = cb },
   onAskDown: (cb: Listener) => { harness.listeners.ask_down = cb },
   onAskUp: (cb: Listener) => { harness.listeners.ask_up = cb },
+  onTranslateSelection: (cb: Listener) => { harness.listeners.translate = cb },
   onPTTTimeoutWarning: (cb: Listener) => { harness.listeners.timeout_warning = cb },
 }))
 vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: harness.runtimeEvents }))
@@ -36,16 +37,18 @@ function createHotkeys() {
   const startRecording = vi.fn(() => { if (!recorder.refusesStart) handshake.begin() })
   const stopRecording = vi.fn()
   const showTimeoutWarning = vi.fn()
+  const translateSelection = vi.fn()
   const hotkeys = new DictationHotkeys(handshake, {
     recorderState: () => recorder.state,
     areSubtitlesActive: () => recorder.subtitlesActive,
     startRecording,
     stopRecording,
     showTimeoutWarning,
+    translateSelection,
   })
   hotkeys.listen()
   return {
-    recorder, handshake, hotkeys, startRecording, stopRecording, showTimeoutWarning,
+    recorder, handshake, hotkeys, startRecording, stopRecording, showTimeoutWarning, translateSelection,
     finishStart() {
       handshake.release()
       recorder.state = 'recording'
@@ -192,6 +195,44 @@ describe('key events', () => {
     hotkeys.setSuppressed(false)
     emit('down')
     expect(startRecording).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('translate shortcut', () => {
+  it('asks for a translation while the recorder is idle', () => {
+    const { translateSelection } = createHotkeys()
+    emit('translate')
+    expect(translateSelection).toHaveBeenCalledTimes(1)
+    expect(messages()).toEqual(['event:translate', 'event:translate accepted -> translateSelection'])
+  })
+
+  it.each(['recording', 'processing'] as const)('does nothing while the recorder is %s', (state) => {
+    const { recorder, translateSelection } = createHotkeys()
+    recorder.state = state
+    emit('translate')
+    expect(translateSelection).not.toHaveBeenCalled()
+    expect(takeIgnoreReasons()).toEqual(['state_not_idle'])
+  })
+
+  it('does nothing while a recording is starting', () => {
+    const { handshake, translateSelection } = createHotkeys()
+    handshake.begin()
+    emit('translate')
+    expect(translateSelection).not.toHaveBeenCalled()
+    expect(takeIgnoreReasons()).toEqual(['state_not_idle'])
+  })
+
+  it('does nothing while the dictation keys are suppressed or subtitles are active', () => {
+    const { recorder, hotkeys, translateSelection } = createHotkeys()
+    hotkeys.setSuppressed(true)
+    emit('translate')
+    expect(takeIgnoreReasons()).toEqual(['ptt_suppressed'])
+
+    hotkeys.setSuppressed(false)
+    recorder.subtitlesActive = true
+    emit('translate')
+    expect(translateSelection).not.toHaveBeenCalled()
+    expect(harness.runtimeEvents).not.toHaveBeenCalled()
   })
 })
 

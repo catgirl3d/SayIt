@@ -29,6 +29,11 @@ export async function loadSelectionAiConfig(
   textContext: TextContext | null | undefined,
 ): Promise<SelectionAiConfig | null> {
   if (!textContext?.selectedText || textContext.selectionTruncated) return null
+  return loadDedicatedSelectionAiConfig()
+}
+
+/** The service chosen for selection edits, or null when none is chosen or it cannot be read. */
+export async function loadDedicatedSelectionAiConfig(): Promise<SelectionAiConfig | null> {
   try {
     const profileId = await getSetting<string>(CONTEXT_SELECTION_AI_PROFILE_KEY)
     if (!profileId) return null

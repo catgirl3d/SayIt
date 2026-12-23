@@ -233,6 +233,19 @@ describe('overlay motion', () => {
     expect(fromWaiting?.querySelector('.overlay-thinking-ring-layer')).not.toBeNull()
   })
 
+  it('treats a processing show without a recording as entered from waiting', async () => {
+    const root = await renderOverlay()
+    emitListening()
+    emitHidden(5)
+    emitThinking(7, { thinkingAi: true })
+    // The phase of the last recording is still remembered, so a second update must not flip it back.
+    emitThinking(7, { thinkingAi: true })
+
+    const circle = root.querySelector('.overlay-thinking-circle')
+    expect(circle?.classList.contains('overlay-thinking-circle-from-waiting')).toBe(true)
+    expect(circle?.classList.contains('overlay-thinking-circle-from-listening')).toBe(false)
+  })
+
   it('breathes recording warnings and the countdown instead of pulsing', async () => {
     const root = await renderOverlay()
     emitListening({
