@@ -29,11 +29,14 @@ export interface FailureOverlayPayload {
 
 export type AnswerCardPhase = 'pending' | 'ready' | 'error'
 
+export type AnswerCardKind = 'ask' | 'selection'
+
 export interface AnswerOverlayPayload {
   state: 'answer'
   cardToken: number
   answerPhase: AnswerCardPhase
   answerQuestion: string
+  answerKind?: AnswerCardKind
   answerText?: string
   answerErrorTitle?: string
   answerErrorDetail?: string

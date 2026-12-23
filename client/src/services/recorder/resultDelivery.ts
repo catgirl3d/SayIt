@@ -9,7 +9,7 @@ import { DEEPGRAM_KEYTERM_LIMIT, type AsrWarningCode } from '../transcription/ty
 import { getServerAiNoticeState } from '../transcription/serverAiNotice'
 import { insertFinalText, type InsertionOutcome, type TextInsertionPorts } from './finalTextInsertion'
 import { finalFailReason, resolveAiCleanupFailure } from './helpers'
-import type { InsertedWithoutAi, OverlayService } from './OverlayService'
+import type { OverlayService, TextWithoutAi } from './OverlayService'
 import type { PasteService } from './PasteService'
 import type { RecorderSettings } from './recorderSettings'
 import type { RunSnapshot } from './runContext'
@@ -268,14 +268,17 @@ export class ResultDelivery {
     this.ports.settleRun(run.runId, { keepOverlay: true })
   }
 
-  /** Records usage for a final with text and inserts it; a failed insertion falls back to the card. */
+  /**
+   * Records usage for a final with text and inserts it. Text that did not get into the
+   * document is shown on the transcript card, or for a selection run on the result card when AI
+   * applied the command. When AI did not apply it, there is only a notice.
+   */
   private async insertText(
     delivery: Delivery,
     text: string,
     selectedEditWasApplied: boolean,
   ): Promise<void> {
-    const { result, run, warning } = delivery
-    const { runId } = run
+    const { result, run } = delivery
     // The single usage write point: the run is current, the text is non-empty,
     // and it is not a suppressed late final — independent of the history setting.
     void recordRunUsage(run, {
@@ -287,46 +290,71 @@ export class ResultDelivery {
       }),
     }, this.services.settings)
 
-    let outcome: InsertionOutcome
+    const outcome = await this.tryInsert(delivery, text)
+    if (outcome.status === 'stale') return
+    if (outcome.status === 'inserted') {
+      this.settleWithNotice(delivery, { selectedEditWasApplied, selectionLeftUnchanged: false })
+    } else if (!selectedEditWasApplied) {
+      // Only a selection run can have an edit that was not applied, and its text is the untouched
+      // selection: a card would show the user their own text as if it were the result.
+      this.settleWithNotice(delivery, { selectedEditWasApplied, selectionLeftUnchanged: true })
+    } else if (this.isSelectionRun(run)) {
+      this.showSelectionResultCard(delivery, text, outcome.reason)
+    } else {
+      this.showFallback(delivery, text, outcome.reason)
+    }
+  }
+
+  /** Inserts the text. An exception counts as a failed insertion, so the text still gets its card. */
+  private async tryInsert(delivery: Delivery, text: string): Promise<InsertionOutcome> {
+    const { runId, probeResult, probeReady } = delivery.run
     try {
-      outcome = await insertFinalText(
-        { runId, text, probe: run.probeResult, probeReady: run.probeReady, receivedAt: delivery.receivedAt },
+      return await insertFinalText(
+        { runId, text, probe: probeResult, probeReady, receivedAt: delivery.receivedAt },
         this.services,
         this.ports,
       )
     } catch (error) {
-      if (!this.ports.isRunCurrent(runId)) return
+      if (!this.ports.isRunCurrent(runId)) return { status: 'stale' }
       addRuntimeEvent('error', 'recorder', 'Text insertion threw; showing fallback card', {
         error: String(error),
         runId,
       })
-      outcome = { status: 'failed', reason: 'paste_exception' }
+      return { status: 'failed', reason: 'paste_exception' }
     }
-    if (outcome.status === 'stale') return
-    if (outcome.status === 'failed') {
-      this.showFallback(delivery, text, outcome.reason)
-      return
-    }
+  }
 
-    // Post-insertion notices are reported only after the text is actually inserted; when the
-    // Deepgram dictionary notice is also due, it rides along on the AI cleanup failure toast.
+  /**
+   * Settles the run and shows the notice that is due, if any. `selectionLeftUnchanged` says that a
+   * command for selected text was neither carried out nor pasted: then there is always a notice,
+   * or the user would see nothing at all. When the Deepgram dictionary notice is also due, it
+   * rides along on the other notice, because a second toast would replace the first.
+   */
+  private settleWithNotice(
+    delivery: Delivery,
+    { selectedEditWasApplied, selectionLeftUnchanged }: {
+      selectedEditWasApplied: boolean
+      selectionLeftUnchanged: boolean
+    },
+  ): void {
+    const { result, run, warning } = delivery
     const { overlay } = this.services
-    const insertedWithoutAi: InsertedWithoutAi = selectedEditWasApplied ? 'raw_text' : 'original_selection'
+    const textWithoutAi: TextWithoutAi = selectedEditWasApplied ? 'raw_text' : 'original_selection'
     const aiCleanupFailure = resolveAiCleanupFailure(result)
     const serverAiToast = this.shouldShowServerAiUnavailableToast(result, run)
+    const warningLabel = warning ? t('asr.deepgramKeytermLimitToast') : undefined
     if (serverAiToast) this.serverAiUnavailableToastShown = true
-    if (warning && !aiCleanupFailure) overlay.showAsrWarning()
-    this.ports.settleRun(runId, {
-      keepOverlay: Boolean(warning) || Boolean(aiCleanupFailure) || serverAiToast,
+    this.ports.settleRun(run.runId, {
+      keepOverlay: Boolean(warning || aiCleanupFailure) || serverAiToast || selectionLeftUnchanged,
     })
     if (aiCleanupFailure) {
-      overlay.showAiCleanupFailed(
-        aiCleanupFailure,
-        insertedWithoutAi,
-        warning ? t('asr.deepgramKeytermLimitToast') : undefined,
-      )
+      overlay.showAiCleanupFailed(aiCleanupFailure, textWithoutAi, warningLabel)
     } else if (serverAiToast) {
-      overlay.showServerAiUnavailable(insertedWithoutAi)
+      overlay.showServerAiUnavailable(textWithoutAi, warningLabel)
+    } else if (selectionLeftUnchanged) {
+      overlay.showSelectionUnchanged(warningLabel)
+    } else if (warning) {
+      overlay.showAsrWarning()
     }
   }
 
@@ -335,6 +363,23 @@ export class ResultDelivery {
     if (run.providerAiExpected !== false) return false
     if (result.aiSource !== 'server' || result.aiStatus !== 'unavailable') return false
     return getServerAiNoticeState().dismissed === false
+  }
+
+  private isSelectionRun(run: RunSnapshot): boolean {
+    return Boolean(run.appContext?.textContext?.selectedText)
+  }
+
+  /** Shows the result of a selection command that cannot replace the selection and settles the run. */
+  private showSelectionResultCard(delivery: Delivery, text: string, reason: string): void {
+    const { result, run, late } = delivery
+    addRuntimeEvent('info', 'recorder', 'Showing selection result card', {
+      runId: run.runId,
+      reason,
+      textLen: text.length,
+      late,
+    })
+    this.services.overlay.showSelectionResult(run.runId, result.asrText, text)
+    this.ports.settleRun(run.runId, { keepOverlay: true })
   }
 
   /** Shows the text on the fallback card and settles the run, keeping the card on screen. */

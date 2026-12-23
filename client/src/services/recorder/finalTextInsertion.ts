@@ -20,7 +20,7 @@ export interface TextInsertionPorts {
 
 export type InsertionOutcome =
   | { status: 'inserted' }
-  /** The text was not inserted; the caller shows it on the fallback card. */
+  /** The text was not inserted; the caller decides what to show instead. */
   | { status: 'failed'; reason: string }
   /** The run ended while the insertion was waiting; someone else settled it. */
   | { status: 'stale' }

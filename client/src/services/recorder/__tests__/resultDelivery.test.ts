@@ -131,6 +131,8 @@ function createDeliveryFixture() {
   const showServerAiUnavailable = vi
     .spyOn(overlay, 'showServerAiUnavailable')
     .mockImplementation(() => {})
+  const showSelectionResult = vi.spyOn(overlay, 'showSelectionResult').mockImplementation(() => {})
+  const showSelectionUnchanged = vi.spyOn(overlay, 'showSelectionUnchanged').mockImplementation(() => {})
   vi.spyOn(overlay, 'updateFailureRecovery').mockImplementation(() => {})
   const disableEscapeAction = vi.spyOn(overlay, 'disableEscapeAction').mockResolvedValue(undefined)
 
@@ -169,6 +171,8 @@ function createDeliveryFixture() {
     showAsrWarning,
     showAiCleanupFailed,
     showServerAiUnavailable,
+    showSelectionResult,
+    showSelectionUnchanged,
     disableEscapeAction,
     write,
     discard,
@@ -490,6 +494,125 @@ describe('ResultDelivery', () => {
   })
 })
 
+describe('ResultDelivery selection runs that cannot insert', () => {
+  const readOnlyProbe: ProbeResult = { ...EDITABLE, editable: false }
+  const selectionRun = (overrides: Partial<RunSnapshot> = {}) => makeRun({
+    probeResult: readOnlyProbe,
+    appContext: makeAppContext('original selection'),
+    ...overrides,
+  })
+
+  it('shows a selection result card when a selected-text edit cannot be inserted', async () => {
+    const fixture = createDeliveryFixture()
+    const result = makeResult({ asrText: 'translate', llmText: 'Переклад', contextApplied: true })
+
+    await fixture.delivery.deliver(result, selectionRun(), makeOptions())
+
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.showSelectionResult).toHaveBeenCalledWith(51, 'translate', 'Переклад')
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+    expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Showing selection result card',
+      expect.objectContaining({
+        runId: 51,
+        reason: 'not_editable',
+        textLen: 'Переклад'.length,
+        late: false,
+      }),
+    )
+    const logged = harness.addRuntimeEvent.mock.calls.find(
+      ([, , message]) => message === 'Showing selection result card',
+    )
+    expect(JSON.stringify(logged?.[3])).not.toContain('Переклад')
+  })
+
+  it('shows the custom AI failure notice instead of a card when the command was not applied', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({
+        asrText: 'translate',
+        aiSource: 'custom',
+        aiStatus: 'failed',
+        aiFailureReason: 'timeout',
+        contextApplied: false,
+      }),
+      selectionRun(),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.showSelectionResult).not.toHaveBeenCalled()
+    expect(fixture.showSelectionUnchanged).not.toHaveBeenCalled()
+    expect(fixture.showAiCleanupFailed).toHaveBeenCalledWith('timeout', 'original_selection', undefined)
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('shows the general notice when a failed selection command has no other notice due', async () => {
+    harness.noticeState = { serverLlm: false, dismissed: true }
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ aiSource: 'server', aiStatus: 'unavailable', contextApplied: false }),
+      selectionRun({ providerAiExpected: false }),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.showSelectionResult).not.toHaveBeenCalled()
+    expect(fixture.showServerAiUnavailable).not.toHaveBeenCalled()
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.showSelectionUnchanged).toHaveBeenCalledWith(undefined)
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('passes the dictionary warning label to the general selection notice', async () => {
+    harness.noticeState = { serverLlm: false, dismissed: true }
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ aiSource: 'server', aiStatus: 'unavailable', contextApplied: false }),
+      selectionRun({ providerAiExpected: false }),
+      makeOptions({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }),
+    )
+
+    expect(fixture.showSelectionUnchanged).toHaveBeenCalledWith(t('asr.deepgramKeytermLimitToast'))
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('uses the once-per-launch server notice for a failed selection, then the general notice', async () => {
+    harness.noticeState = { serverLlm: false, dismissed: false }
+    const fixture = createDeliveryFixture()
+    const result = makeResult({ aiSource: 'server', aiStatus: 'unavailable', contextApplied: false })
+    const run = selectionRun({ providerAiExpected: false })
+
+    await fixture.delivery.deliver(
+      result,
+      run,
+      makeOptions({ asrWarning: DEEPGRAM_KEYTERM_LIMIT }),
+    )
+
+    expect(fixture.showServerAiUnavailable)
+      .toHaveBeenCalledWith('original_selection', t('asr.deepgramKeytermLimitToast'))
+    expect(fixture.showAsrWarning).not.toHaveBeenCalled()
+    expect(fixture.showSelectionUnchanged).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+
+    await fixture.delivery.deliver(result, { ...run, runId: 52 }, makeOptions())
+
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
+    expect(fixture.showSelectionUnchanged).toHaveBeenCalledWith(undefined)
+    expect(fixture.settleRun).toHaveBeenLastCalledWith(52, { keepOverlay: true })
+  })
+})
+
 describe('ResultDelivery for Ask AI', () => {
   it('shows the pending answer, settles immediately and writes ask History without preset metadata', async () => {
     const fixture = createDeliveryFixture()
@@ -662,7 +785,7 @@ describe('ResultDelivery server AI unavailable toast', () => {
     await fixture.delivery.deliver(unavailableResult, affectedRun(), makeOptions())
 
     expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
-    expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith('raw_text')
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith('raw_text', undefined)
     expect(fixture.showAsrWarning).not.toHaveBeenCalled()
     expect(fixture.showAiCleanupFailed).not.toHaveBeenCalled()
     expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
@@ -767,10 +890,10 @@ describe('ResultDelivery server AI unavailable toast', () => {
       name: 'a selection the server did not edit',
       selectedText: 'original selection',
       pasted: 'original selection',
-      inserted: 'original_selection',
+      textWithoutAi: 'original_selection',
     },
-    { name: 'caret-only context', selectedText: '', pasted: 'hello', inserted: 'raw_text' },
-  ])('words the toast as $inserted for $name', async ({ selectedText, pasted, inserted }) => {
+    { name: 'caret-only context', selectedText: '', pasted: 'hello', textWithoutAi: 'raw_text' },
+  ])('words the toast as $textWithoutAi for $name', async ({ selectedText, pasted, textWithoutAi }) => {
     const fixture = createDeliveryFixture()
     const run = affectedRun({ appContext: makeAppContext(selectedText) })
 
@@ -781,7 +904,7 @@ describe('ResultDelivery server AI unavailable toast', () => {
     )
 
     expect(fixture.pasteText).toHaveBeenCalledWith(pasted, EDITABLE, expect.any(Boolean))
-    expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith(inserted)
+    expect(fixture.showServerAiUnavailable).toHaveBeenCalledWith(textWithoutAi, undefined)
   })
 })
 
@@ -798,17 +921,17 @@ describe('ResultDelivery AI cleanup failure toast', () => {
       name: 'a selection the AI did not edit',
       appContext: makeAppContext('original selection'),
       pasted: 'original selection',
-      inserted: 'original_selection',
+      textWithoutAi: 'original_selection',
     },
-    { name: 'caret-only context', appContext: makeAppContext(''), pasted: 'hello', inserted: 'raw_text' },
-    { name: 'no text context', appContext: null, pasted: 'hello', inserted: 'raw_text' },
-  ])('words the toast as $inserted for $name', async ({ appContext, pasted, inserted }) => {
+    { name: 'caret-only context', appContext: makeAppContext(''), pasted: 'hello', textWithoutAi: 'raw_text' },
+    { name: 'no text context', appContext: null, pasted: 'hello', textWithoutAi: 'raw_text' },
+  ])('words the toast as $textWithoutAi for $name', async ({ appContext, pasted, textWithoutAi }) => {
     const fixture = createDeliveryFixture()
 
     await fixture.delivery.deliver(failedResult, makeRun({ appContext }), makeOptions())
 
     expect(fixture.pasteText).toHaveBeenCalledWith(pasted, EDITABLE, expect.any(Boolean))
-    expect(fixture.showAiCleanupFailed).toHaveBeenCalledWith('timeout', inserted, undefined)
+    expect(fixture.showAiCleanupFailed).toHaveBeenCalledWith('timeout', textWithoutAi, undefined)
   })
 
   it('passes the dictionary warning label along with the untouched selection', async () => {

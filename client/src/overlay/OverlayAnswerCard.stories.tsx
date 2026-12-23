@@ -20,6 +20,14 @@ const LONG_ANSWER = [
 
 const LONG_UNBROKEN = `https://example.com/${'very-long-path-segment-'.repeat(12)}?query=${'value'.repeat(30)}`
 
+const SELECTION_TRANSLATION = [
+  'The quick brown fox jumps over the lazy dog.',
+  '',
+  'A second paragraph shows how a translation of several paragraphs keeps its layout.',
+  '',
+  'The last paragraph stays readable while the card scrolls.',
+].join('\n')
+
 function Frame({ children }: { children: ReactNode }) {
   return (
     <div className="h-[244px] w-[600px] overflow-hidden bg-black">
@@ -92,6 +100,15 @@ export const LongUnbrokenAnswer: Story = {
   args: {
     phase: 'ready',
     answer: LONG_UNBROKEN,
+  },
+}
+
+export const SelectionResult: Story = {
+  args: {
+    kind: 'selection',
+    phase: 'ready',
+    question: 'translate',
+    answer: SELECTION_TRANSLATION,
   },
 }
 

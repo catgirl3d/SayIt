@@ -6,6 +6,7 @@ import { useT } from '@/i18n/useT'
 import { addRuntimeEvent } from '../services/debugLog'
 import { formatRecordingTimer } from '../services/recorder/types'
 import type {
+  AnswerCardKind,
   AnswerCardPhase,
   AnswerOverlayPayload,
   FailureOverlayPayload,
@@ -396,6 +397,7 @@ export default function Overlay() {
   const [failureRecovery, setFailureRecovery] = useState<'unknown' | 'history' | 'none'>('unknown')
   const [cardToken, setCardToken] = useState(0)
   const [answerPhase, setAnswerPhase] = useState<AnswerCardPhase>('pending')
+  const [answerKind, setAnswerKind] = useState<AnswerCardKind>('ask')
   const [answerQuestion, setAnswerQuestion] = useState('')
   const [answerText, setAnswerText] = useState('')
   const [answerErrorTitle, setAnswerErrorTitle] = useState('')
@@ -616,6 +618,9 @@ export default function Overlay() {
       }
       if (payload.answerPhase === 'pending' || payload.answerPhase === 'ready' || payload.answerPhase === 'error') {
         setAnswerPhase(payload.answerPhase)
+      }
+      if (payload.state === 'answer') {
+        setAnswerKind(payload.answerKind === 'selection' ? 'selection' : 'ask')
       }
       if (typeof payload.answerQuestion === 'string') setAnswerQuestion(payload.answerQuestion)
       if (typeof payload.answerText === 'string') setAnswerText(payload.answerText)
@@ -974,6 +979,7 @@ export default function Overlay() {
         />
       ) : state === 'answer' ? (
         <OverlayAnswerCard
+          kind={answerKind}
           phase={answerPhase}
           question={answerQuestion}
           answer={answerText}

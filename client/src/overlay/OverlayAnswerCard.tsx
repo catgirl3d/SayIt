@@ -3,10 +3,11 @@ import { AnswerText } from '@/components/AnswerText'
 import { useT } from '@/i18n/useT'
 import * as bridge from '@/services/bridge'
 import { addRuntimeEvent } from '@/services/debugLog'
-import type { AnswerCardPhase } from '@/services/recorder/types'
+import type { AnswerCardKind, AnswerCardPhase } from '@/services/recorder/types'
 import { OverlayCardCloseButton, OverlayCardCopyButton } from './OverlayCardButtons'
 
 export interface OverlayAnswerCardProps {
+  kind?: AnswerCardKind
   phase: AnswerCardPhase
   question: string
   answer?: string
@@ -16,6 +17,7 @@ export interface OverlayAnswerCardProps {
 }
 
 export default function OverlayAnswerCard({
+  kind = 'ask',
   phase,
   question,
   answer = '',
@@ -24,6 +26,7 @@ export default function OverlayAnswerCard({
   onDismiss,
 }: OverlayAnswerCardProps) {
   const t = useT()
+  const isSelection = kind === 'selection'
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
@@ -35,9 +38,9 @@ export default function OverlayAnswerCard({
     try {
       await bridge.copyText(answer)
       setCopied(true)
-      addRuntimeEvent('info', 'overlay', 'Answer card copied', { textLen: answer.length })
+      addRuntimeEvent('info', 'overlay', 'Answer card copied', { kind, textLen: answer.length })
     } catch {
-      addRuntimeEvent('warn', 'overlay', 'Answer card copy failed')
+      addRuntimeEvent('warn', 'overlay', 'Answer card copy failed', { kind })
     }
   }
 
@@ -55,7 +58,9 @@ export default function OverlayAnswerCard({
     >
       <div className="flex shrink-0 items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold leading-5">{t('overlay.answerTitle')}</h2>
+          <h2 className="truncate text-sm font-semibold leading-5">
+            {t(isSelection ? 'overlay.selectionResultTitle' : 'overlay.answerTitle')}
+          </h2>
           <p
             className="mt-0.5 truncate text-xs leading-4"
             style={{ color: 'var(--overlay-text-muted)' }}
@@ -68,7 +73,10 @@ export default function OverlayAnswerCard({
           {phase === 'ready' && answer && (
             <OverlayCardCopyButton copied={copied} onClick={handleCopy} />
           )}
-          <OverlayCardCloseButton onClick={onDismiss} ariaLabel={t('overlay.dismissAnswer')} />
+          <OverlayCardCloseButton
+            onClick={onDismiss}
+            ariaLabel={t(isSelection ? 'overlay.dismissSelectionResult' : 'overlay.dismissAnswer')}
+          />
         </div>
       </div>
 

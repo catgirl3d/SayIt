@@ -96,6 +96,43 @@ describe('Overlay answer card', () => {
     expect(mocks.dismissOverlayCard).toHaveBeenCalledWith(77)
   })
 
+  it('shows the selection result title and returns to the ask title when answerKind is missing', async () => {
+    await renderOverlay()
+
+    emitState({
+      state: 'answer',
+      _overlayShowId: 5,
+      _overlayGeneration: 0,
+      _overlayProbe: false,
+      animationsEnabled: true,
+      cardToken: 78,
+      answerPhase: 'ready',
+      answerQuestion: 'translate',
+      answerKind: 'selection',
+      answerText: 'Переклад',
+    })
+
+    expect(await waitFor(() => document.body.textContent)).toContain('Переклад')
+    expect(document.body.textContent).toContain(t('overlay.selectionResultTitle'))
+    expect(document.body.textContent).not.toContain(t('overlay.answerTitle'))
+
+    emitState({
+      state: 'answer',
+      _overlayShowId: 5,
+      _overlayGeneration: 0,
+      _overlayProbe: false,
+      animationsEnabled: true,
+      cardToken: 79,
+      answerPhase: 'ready',
+      answerQuestion: 'What is the capital of France?',
+      answerText: 'Paris.',
+    })
+
+    expect(await waitFor(() => document.body.textContent)).toContain('Paris.')
+    expect(document.body.textContent).toContain(t('overlay.answerTitle'))
+    expect(document.body.textContent).not.toContain(t('overlay.selectionResultTitle'))
+  })
+
   it('does not wake the hidden page for an answer payload with show id 0', async () => {
     await renderOverlay()
     emitState({

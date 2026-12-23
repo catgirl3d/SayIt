@@ -89,9 +89,9 @@ describe('overlay toasts', () => {
     ['empty_result', 'original_selection', 'overlay.toastAiSelectionEmpty'],
     ['incomplete_profile', 'raw_text', 'overlay.toastAiCleanupProfile'],
     ['incomplete_profile', 'original_selection', 'overlay.toastAiSelectionProfile'],
-  ] as const)('shows the %s AI cleanup failure toast with its own reason for %s', (reason, inserted, key) => {
+  ] as const)('shows the %s AI cleanup failure toast with its own reason for %s', (reason, textWithoutAi, key) => {
     const overlay = new OverlayService(() => 0)
-    overlay.showAiCleanupFailed(reason, inserted)
+    overlay.showAiCleanupFailed(reason, textWithoutAi)
 
     expect(latestPayload('present_overlay')).toMatchObject({
       state: 'toast',
@@ -119,12 +119,21 @@ describe('overlay toasts', () => {
     expect(hideCount()).toBe(1)
   })
 
-  it.each([
-    { inserted: 'raw_text' as const, key: 'overlay.toastServerAiUnavailable' as const },
-    { inserted: 'original_selection' as const, key: 'overlay.toastServerAiSelectionUnchanged' as const },
-  ])('shows the server AI unavailable toast for $inserted and hides it after 4000ms', async ({ inserted, key }) => {
+  it('appends the dictionary warning label to the server AI unavailable toast', () => {
     const overlay = new OverlayService(() => 0)
-    overlay.showServerAiUnavailable(inserted)
+    overlay.showServerAiUnavailable('raw_text', t('asr.deepgramKeytermLimitToast'))
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      toastText: `${t('overlay.toastServerAiUnavailable')} · ${t('asr.deepgramKeytermLimitToast')}`,
+    })
+  })
+
+  it.each([
+    { textWithoutAi: 'raw_text' as const, key: 'overlay.toastServerAiUnavailable' as const },
+    { textWithoutAi: 'original_selection' as const, key: 'overlay.toastServerAiSelectionUnchanged' as const },
+  ])('shows the server AI unavailable toast for $textWithoutAi and hides it after 4000ms', async ({ textWithoutAi, key }) => {
+    const overlay = new OverlayService(() => 0)
+    overlay.showServerAiUnavailable(textWithoutAi)
 
     expect(latestPayload('present_overlay')).toMatchObject({
       state: 'toast',
