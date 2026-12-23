@@ -250,7 +250,7 @@ const askAiAnswerRecord: HistoryRecord = {
   intent: 'ask',
   asrText: 'What is the capital of France?',
   llmText: 'What is the capital of France?',
-  answerText: 'Paris is the capital of France.\nIt is also the most populous city in the country.',
+  answerText: 'Paris is the capital of France.\n\n1. It is the most populous city in the country.\n\n2. The national government and the parliament sit there.',
   charCount: 25,
   aiProvider: null,
   aiModel: null,

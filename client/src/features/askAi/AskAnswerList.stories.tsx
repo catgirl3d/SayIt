@@ -25,8 +25,10 @@ const longAnswerRecord: HistoryRecord = {
   llmText: 'How do I prepare a simple weekly review?',
   answerText: `Here is a short plan for a weekly review.
 
-1. Read through what you finished during the week.
-2. Check what is still open and move it forward.
+1. Read through what you finished during the week and note what took longer than you expected.
+
+2. Check what is still open: move it forward, hand it over or drop it, so that nothing stays on the list out of habit.
+
 3. Pick the three most important tasks for next week.
 
 Keep the list short and write it down before closing the week. A deliberately long word follows to check wrapping: ${'pneumonoultramicroscopicsilicovolcanoconiosis'.repeat(3)}.`,

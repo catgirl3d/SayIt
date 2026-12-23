@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Trash2, VolumeX, Star, RotateCcw, Loader2, Download, X, FolderOpen, Pencil, ChevronDown, ChevronUp, SpellCheck, Ellipsis } from 'lucide-react'
+import { AnswerText } from '@/components/AnswerText'
 import CopyButton from '@/components/CopyButton'
 import { MenuButton, type MenuItem } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -459,11 +460,11 @@ function HistoryItem({
                 )}
                 {answerText && (
                   <div
-                    className="col-start-1 cursor-pointer select-text break-words text-sm leading-relaxed text-foreground/75 transition-colors hover:text-foreground"
+                    className="col-start-1 cursor-pointer select-text text-sm leading-relaxed text-foreground/75 transition-colors hover:text-foreground"
                     onClick={() => copyOnClick(answerCopy, answerText)}
                   >
                     <span className="sr-only">{t('record.answerLabel')} </span>
-                    <span className="whitespace-pre-line">{highlightText(record.answerText, highlight)}</span>
+                    <AnswerText text={answerText} renderText={(part) => highlightText(part, highlight)} />
                   </div>
                 )}
                 {answerCopy.copied && (
