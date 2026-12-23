@@ -25,6 +25,7 @@ import { refreshModeStatus } from '@/stores/modeStatus'
 import { reconnectProvider } from '@/services/recorder'
 import { resolveBadgeLanguage } from '@/lib/asrModels'
 import { getLocale, t } from '@/i18n'
+import { useCopyText } from '@/hooks/useCopyText'
 import { useT } from '@/i18n/useT'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
@@ -51,7 +52,7 @@ function sourceLabel(source: string): string {
 }
 
 function CopyLink({ url, label }: { url: string; label: string }) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopyText()
   return (
     <div className="rounded-md bg-muted/30 px-3 py-2">
       <div className="flex items-center gap-2">
@@ -61,11 +62,7 @@ function CopyLink({ url, label }: { url: string; label: string }) {
           <button
             type="button"
             aria-label={copied ? t('common.copiedLink', { label }) : t('common.copyLinkAria', { label })}
-            onClick={() => {
-              void navigator.clipboard.writeText(url)
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
-            }}
+            onClick={() => { void copy(url) }}
             className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             {copied ? (

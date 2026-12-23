@@ -1,10 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Trash2, VolumeX, Star, RotateCcw, Loader2, Download, Copy, X, FolderOpen, Pencil, ChevronDown, ChevronUp, SpellCheck, Ellipsis } from 'lucide-react'
+import { Trash2, VolumeX, Star, RotateCcw, Loader2, Download, X, FolderOpen, Pencil, ChevronDown, ChevronUp, SpellCheck, Ellipsis } from 'lucide-react'
+import CopyButton from '@/components/CopyButton'
 import { MenuButton, type MenuItem } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SuccessCheck } from '@/components/ui/success-check'
 import { Card, CardContent } from '@/components/ui/card'
 import { type HistoryRecord } from '@/services/store'
+import { useCopyText, type CopyTextState } from '@/hooks/useCopyText'
 import * as bridge from '@/services/bridge'
 import { pickVoiceDurationSec } from '@/services/timeModel'
 import { invoke } from '@tauri-apps/api/core'
@@ -99,6 +101,15 @@ function highlightText(text: string, keyword: string) {
   return parts
 }
 
+/**
+ * Copies on a plain click. A click that ends a text selection copies nothing, so the user can copy
+ * just that part.
+ */
+function copyOnClick({ copy }: CopyTextState, text: string) {
+  if (window.getSelection()?.toString().trim()) return
+  void copy(text)
+}
+
 function HistoryItem({
   record,
   onDelete,
@@ -133,8 +144,8 @@ function HistoryItem({
   const [downloadPath, setDownloadPath] = useState('')
   const [downloadMessage, setDownloadMessage] = useState('')
   const downloadResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [copied, setCopied] = useState(false)
-  const [answerCopied, setAnswerCopied] = useState(false)
+  const textCopy = useCopyText()
+  const answerCopy = useCopyText()
   const [correcting, setCorrecting] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const playback = useRecordingPlayback(
@@ -153,6 +164,7 @@ function HistoryItem({
   }, [])
 
   const text = record.llmText || record.asrText
+  const { answerText } = record
   const isEmpty = record.isEmpty || (!text && record.charCount === 0)
   // New records carry an explicit execution status; legacy ones fall back to llmMs.
   const aiApplied = record.aiStatus ? record.aiStatus === 'applied' : record.llmMs > 0
@@ -177,14 +189,6 @@ function HistoryItem({
   const asrCorrectionSubmitted = Boolean(record.asrCorrectionId)
   // Often the final text is the transcript itself, and then a second copy says nothing new.
   const showRawTranscript = !isEmpty && Boolean(record.asrText) && record.asrText.trim() !== text.trim()
-
-  const copyAnswer = () => {
-    if (!record.answerText || window.getSelection()?.toString().trim()) return
-    void bridge.copyText(record.answerText).then(() => {
-      setAnswerCopied(true)
-      setTimeout(() => setAnswerCopied(false), 1500)
-    })
-  }
 
   const handleReprocess = useCallback(async () => {
     if (!onReprocess || reprocessing) return
@@ -375,14 +379,7 @@ function HistoryItem({
             ) : (
               <div
                 className={`cursor-pointer text-sm leading-relaxed select-text transition-colors hover:text-foreground ${open ? 'text-foreground' : 'text-foreground/75'}`}
-                onClick={() => {
-                  const selection = window.getSelection()
-                  if (selection && selection.toString().trim()) return
-                  void bridge.copyText(text).then(() => {
-                    setCopied(true)
-                    setTimeout(() => setCopied(false), 1500)
-                  })
-                }}
+                onClick={() => copyOnClick(textCopy, text)}
               >
                 {(() => {
                   // 编辑过的记录：在正文末尾内联一个小铅笔图标（hover 提示「已编辑」），不占额外行、不混入正文文本
@@ -408,26 +405,7 @@ function HistoryItem({
 
           {/* The open menu is a portal, so the pointer over it does not hover the row. */}
           <div className={`flex h-fit shrink-0 self-start gap-0.5 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 ${open || menuOpen || busy ? 'opacity-100' : 'opacity-0'}`}>
-            {!isEmpty && (
-              <Tooltip content={copied ? t('record.copied') : t('record.copyText')} forceVisible={copied}>
-                <button
-                  onClick={() => {
-                    void bridge.copyText(text).then(() => {
-                      setCopied(true)
-                      setTimeout(() => setCopied(false), 1500)
-                    })
-                  }}
-                  className="inline-flex items-center rounded p-1 transition-colors hover:bg-accent"
-                  aria-label={t('record.copy')}
-                >
-                  {copied ? (
-                    <SuccessCheck className="h-3.5 w-3.5 text-success" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                  )}
-                </button>
-              </Tooltip>
-            )}
+            {!isEmpty && <CopyButton text={text} state={textCopy} size="sm" />}
 
             {onToggleFavorite && (
               <Tooltip content={record.favorite ? t('record.unfavorite') : t('record.favorite')}>
@@ -482,15 +460,17 @@ function HistoryItem({
                     <span className="whitespace-pre-line break-words">{historyFailureReasonDisplay(record)}</span>
                   </div>
                 )}
-                {record.answerText && (
+                {answerText && (
                   <div
                     className="col-start-1 cursor-pointer select-text break-words text-sm leading-relaxed text-foreground/75 transition-colors hover:text-foreground"
-                    onClick={copyAnswer}
+                    onClick={() => copyOnClick(answerCopy, answerText)}
                   >
                     <span className="sr-only">{t('record.answerLabel')} </span>
                     <span className="whitespace-pre-line">{highlightText(record.answerText, highlight)}</span>
-                    {answerCopied && <SuccessCheck className="ml-1.5 inline-block h-3.5 w-3.5 text-success" />}
                   </div>
+                )}
+                {answerCopy.copied && (
+                  <SuccessCheck className="col-start-2 mt-1 h-3.5 w-3.5 justify-self-end text-success" />
                 )}
                 {showRawTranscript && (
                   <div className="col-start-1 break-words leading-relaxed text-muted-foreground">

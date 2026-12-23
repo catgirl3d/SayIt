@@ -2,6 +2,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { t } from '@/i18n'
 import type { DownloadProgress, ModelInfo } from '../localModeShared'
 
 const mocks = vi.hoisted(() => ({
@@ -88,6 +89,7 @@ beforeEach(() => {
       case 'preload_local_model':
       case 'open_models_folder':
       case 'open_model_folder':
+      case 'copy_text':
         return undefined
       default:
         throw new Error(`Unexpected Tauri command in test: ${command}`)
@@ -127,5 +129,18 @@ describe('local mode download source retry', () => {
         source: 'HuggingFace Mirror',
       })
     })
+  })
+})
+
+describe('offline download guide', () => {
+  it('copies the link of a model file and says so on its button', async () => {
+    const user = userEvent.setup()
+    render(<LocalModeSection speechLanguage="en" />)
+    await user.click(await screen.findByRole('button', { name: t('local.slowDownloadHint') }))
+
+    await user.click(screen.getByRole('button', { name: t('common.copyLinkAria', { label: 'model.gguf' }) }))
+
+    expect(await screen.findByRole('button', { name: t('common.copiedLink', { label: 'model.gguf' }) })).toBeTruthy()
+    expect(mocks.invoke).toHaveBeenCalledWith('copy_text', { text: 'https://example.com/model.gguf' })
   })
 })
