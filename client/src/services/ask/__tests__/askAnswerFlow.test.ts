@@ -26,6 +26,10 @@ function makeOverlay() {
   return overlay
 }
 
+function makeHistory() {
+  return { saveAnswer: vi.fn(async (_recordId: string, _answerText: string) => undefined) }
+}
+
 describe('AskAnswerFlow', () => {
   beforeEach(() => {
     setLocale('en')
@@ -40,9 +44,9 @@ describe('AskAnswerFlow', () => {
       sawPendingBeforeRequest = vi.mocked(overlay.showAnswerPending).mock.calls.length === 1
       return request.promise
     })
-    const flow = new AskAnswerFlow(overlay, requestSpy)
+    const flow = new AskAnswerFlow(overlay, makeHistory(), requestSpy)
 
-    flow.begin(7, 'What is the capital of France?')
+    flow.begin(7, 'What is the capital of France?', null)
 
     expect(overlay.showAnswerPending).toHaveBeenCalledWith(7, 'What is the capital of France?')
     expect(requestSpy).toHaveBeenCalledWith('What is the capital of France?')
@@ -54,11 +58,11 @@ describe('AskAnswerFlow', () => {
 
   it('shows the answer only while the card token is active', async () => {
     const overlay = makeOverlay()
-    const flow = new AskAnswerFlow(overlay, async () => ({
+    const flow = new AskAnswerFlow(overlay, makeHistory(), async () => ({
       kind: 'answer', text: 'Paris.',
     }))
 
-    flow.begin(7, 'Question')
+    flow.begin(7, 'Question', null)
     await flushMicrotasks()
 
     expect(overlay.showAnswer).toHaveBeenCalledWith(7, 'Paris.')
@@ -66,17 +70,17 @@ describe('AskAnswerFlow', () => {
     expect(mocks.addRuntimeEvent).not.toHaveBeenCalled()
   })
 
-  it('drops the answer and logs card_inactive after the card is gone', async () => {
+  it('does not show the answer and logs card_inactive after the card is gone', async () => {
     const overlay = makeOverlay()
     vi.mocked(overlay.showAnswer).mockReturnValue(false)
-    const flow = new AskAnswerFlow(overlay, async () => ({
+    const flow = new AskAnswerFlow(overlay, makeHistory(), async () => ({
       kind: 'answer', text: 'Paris.',
     }))
 
-    flow.begin(7, 'Question')
+    flow.begin(7, 'Question', null)
     await flushMicrotasks()
 
-    expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('info', 'ask', 'Ask answer dropped', {
+    expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('info', 'ask', 'Ask outcome not shown', {
       reason: 'card_inactive',
       outcome: 'answer',
     })
@@ -103,24 +107,24 @@ describe('AskAnswerFlow', () => {
     },
   ])('maps $name to the contract error card', async ({ outcome, title, detail }) => {
     const overlay = makeOverlay()
-    const flow = new AskAnswerFlow(overlay, async () => outcome)
+    const flow = new AskAnswerFlow(overlay, makeHistory(), async () => outcome)
 
-    flow.begin(11, 'Question')
+    flow.begin(11, 'Question', null)
     await flushMicrotasks()
 
     expect(overlay.showAnswerError).toHaveBeenCalledWith(11, title, detail)
     expect(overlay.showAnswer).not.toHaveBeenCalled()
   })
 
-  it('drops an error and logs card_inactive after the card is gone', async () => {
+  it('does not show an error and logs card_inactive after the card is gone', async () => {
     const overlay = makeOverlay()
     vi.mocked(overlay.showAnswerError).mockReturnValue(false)
-    const flow = new AskAnswerFlow(overlay, async () => ({ kind: 'empty' }))
+    const flow = new AskAnswerFlow(overlay, makeHistory(), async () => ({ kind: 'empty' }))
 
-    flow.begin(12, 'Question')
+    flow.begin(12, 'Question', null)
     await flushMicrotasks()
 
-    expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('info', 'ask', 'Ask answer dropped', {
+    expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('info', 'ask', 'Ask outcome not shown', {
       reason: 'card_inactive',
       outcome: 'empty',
     })
@@ -131,11 +135,11 @@ describe('AskAnswerFlow', () => {
     vi.mocked(overlay.showAnswer).mockImplementation(() => {
       throw new TypeError('secret overlay failure detail')
     })
-    const flow = new AskAnswerFlow(overlay, async () => ({
+    const flow = new AskAnswerFlow(overlay, makeHistory(), async () => ({
       kind: 'answer', text: 'Secret answer',
     }))
 
-    expect(() => flow.begin(14, 'Secret question')).not.toThrow()
+    expect(() => flow.begin(14, 'Secret question', null)).not.toThrow()
     await flushMicrotasks()
 
     expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('warn', 'ask', 'Ask card update failed', {
@@ -151,9 +155,9 @@ describe('AskAnswerFlow', () => {
   it('never rejects when an injected request throws', async () => {
     const overlay = makeOverlay()
     const error = new Error('unexpected failure')
-    const flow = new AskAnswerFlow(overlay, async () => { throw error })
+    const flow = new AskAnswerFlow(overlay, makeHistory(), async () => { throw error })
 
-    expect(() => flow.begin(13, 'Question')).not.toThrow()
+    expect(() => flow.begin(13, 'Question', null)).not.toThrow()
     await flushMicrotasks()
 
     expect(overlay.showAnswerError).toHaveBeenCalledWith(
@@ -161,5 +165,89 @@ describe('AskAnswerFlow', () => {
       t('ask.failedTitle'),
       describeProviderError(error).message,
     )
+  })
+
+  it('updates the card first and then saves the answer on the question record', async () => {
+    const overlay = makeOverlay()
+    const history = makeHistory()
+    const order: string[] = []
+    vi.mocked(overlay.showAnswer).mockImplementation(() => {
+      order.push('card')
+      return true
+    })
+    history.saveAnswer.mockImplementation(async () => {
+      order.push('save')
+    })
+    const flow = new AskAnswerFlow(overlay, history, async () => ({
+      kind: 'answer', text: 'Paris.',
+    }))
+
+    flow.begin(7, 'Question', 'rec-1')
+    await flushMicrotasks()
+
+    expect(order).toEqual(['card', 'save'])
+    expect(history.saveAnswer).toHaveBeenCalledWith('rec-1', 'Paris.')
+  })
+
+  it('saves the answer even when the card was closed before it arrived', async () => {
+    const overlay = makeOverlay()
+    vi.mocked(overlay.showAnswer).mockReturnValue(false)
+    const history = makeHistory()
+    const flow = new AskAnswerFlow(overlay, history, async () => ({
+      kind: 'answer', text: 'Paris.',
+    }))
+
+    flow.begin(7, 'Question', 'rec-1')
+    await flushMicrotasks()
+
+    expect(history.saveAnswer).toHaveBeenCalledWith('rec-1', 'Paris.')
+  })
+
+  it('saves the answer even when updating the card throws', async () => {
+    const overlay = makeOverlay()
+    vi.mocked(overlay.showAnswer).mockImplementation(() => {
+      throw new TypeError('overlay failure')
+    })
+    const history = makeHistory()
+    const flow = new AskAnswerFlow(overlay, history, async () => ({
+      kind: 'answer', text: 'Paris.',
+    }))
+
+    flow.begin(7, 'Question', 'rec-1')
+    await flushMicrotasks()
+
+    expect(history.saveAnswer).toHaveBeenCalledWith('rec-1', 'Paris.')
+    expect(mocks.addRuntimeEvent).toHaveBeenCalledWith('warn', 'ask', 'Ask card update failed', {
+      outcome: 'answer',
+      errorName: 'TypeError',
+    })
+  })
+
+  it('saves nothing when the question has no History record id', async () => {
+    const overlay = makeOverlay()
+    const history = makeHistory()
+    const flow = new AskAnswerFlow(overlay, history, async () => ({
+      kind: 'answer', text: 'Paris.',
+    }))
+
+    flow.begin(7, 'Question', null)
+    await flushMicrotasks()
+
+    expect(history.saveAnswer).not.toHaveBeenCalled()
+  })
+
+  it.each<{ name: string; outcome: AskRequestOutcome }>([
+    { name: 'empty', outcome: { kind: 'empty' } },
+    { name: 'failed', outcome: { kind: 'failed', error: new Error('provider failed') } },
+    { name: 'config_incomplete', outcome: { kind: 'config_incomplete' } },
+  ])('saves nothing for a $name outcome', async ({ outcome }) => {
+    const overlay = makeOverlay()
+    const history = makeHistory()
+    const flow = new AskAnswerFlow(overlay, history, async () => outcome)
+
+    flow.begin(11, 'Question', 'rec-1')
+    await flushMicrotasks()
+
+    expect(history.saveAnswer).not.toHaveBeenCalled()
   })
 })

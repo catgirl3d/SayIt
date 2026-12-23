@@ -7,6 +7,8 @@ const harness = vi.hoisted(() => ({
   invoke: vi.fn(),
   emitter: vi.fn(),
   addRuntimeEvent: vi.fn(),
+  addHistory: vi.fn(),
+  updateHistoryRecord: vi.fn(),
   provider: {
     mode: 'cloud_api' as const,
     isReady: vi.fn(() => true),
@@ -37,8 +39,9 @@ vi.mock('@/services/store', () => {
     harness.settings.has(key) ? harness.settings.get(key) : getDefault(key, fallback)
   ))
   return {
-    addHistory: vi.fn(async () => undefined),
+    addHistory: (...args: unknown[]) => harness.addHistory(...args),
     deleteHistory: vi.fn(async () => undefined),
+    updateHistoryRecord: (...args: unknown[]) => harness.updateHistoryRecord(...args),
     getActivePresetId: vi.fn(async () => 'intent'),
     getPromptPresets: vi.fn(async () => [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]),
     getSetting,
@@ -145,6 +148,8 @@ beforeEach(() => {
   harness.events.clear()
   harness.appPromptRules = []
   harness.addRuntimeEvent.mockReset()
+  harness.addHistory.mockReset().mockResolvedValue(undefined)
+  harness.updateHistoryRecord.mockReset().mockResolvedValue(undefined)
   harness.loadSelectionAiConfig.mockReset().mockResolvedValue(null)
   harness.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'get_recording_context') return harness.recordingContext
@@ -303,10 +308,66 @@ describe('Ask AI recording start', () => {
 
       await vi.waitFor(() => {
         expect(harness.addRuntimeEvent.mock.calls.some(([, , message, detail]) => (
-          message === 'Ask answer dropped'
+          message === 'Ask outcome not shown'
           && (detail as { reason?: string }).reason === 'card_inactive'
         ))).toBe(true)
       })
+      expect(overlayPayloads('update_overlay_state').some((payload) => (
+        payload?.state === 'answer' && payload.answerPhase === 'ready'
+      ))).toBe(false)
+    } finally {
+      answer.resolve({ text: 'Paris.', elapsed_ms: 10 })
+      recorder.cleanup()
+    }
+  })
+
+  it('saves the answer on the question record even when dictation starts while it is pending', async () => {
+    harness.settings.set('cloudAi.provider', 'ollama')
+    harness.settings.set('cloudAi.apiUrl', 'http://127.0.0.1:11434')
+    harness.settings.set('cloudAi.apiKey', '')
+    harness.settings.set('cloudAi.model', '')
+    const answer = deferred<{ text: string; elapsed_ms: number }>()
+    const originalInvoke = harness.invoke.getMockImplementation()!
+    harness.invoke.mockImplementation((command: string, args?: unknown) => (
+      command === 'cloud_polish' ? answer.promise : originalInvoke(command, args)
+    ))
+    const recorder = await createRecorder()
+    try {
+      await recorder.startRecording(ASK_TRIGGER)
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(1))
+      const seam = testSeam(recorder)
+      seam.audioSentSamples = 16000
+      seam.wallTimeAtStopSec = 1
+      await seam.stopRecording()
+      const callbacks = harness.provider.connect.mock.calls[0][0] as TranscriptionCallbacks
+      callbacks.onFinal?.({
+        asrText: 'What is the capital of France?',
+        llmText: 'What is the capital of France?',
+        asrMs: 5,
+        llmMs: 0,
+        durationSec: 1,
+        aiSource: 'none',
+        aiStatus: 'skipped',
+      })
+
+      await vi.waitFor(() => expect(recorder.getState()).toBe('idle'))
+      await vi.waitFor(() => {
+        expect(overlayPayloads('present_overlay').some((payload) => (
+          payload?.state === 'answer' && payload.answerPhase === 'pending'
+        ))).toBe(true)
+      })
+      const questionRecord = harness.addHistory.mock.calls[0]?.[0] as { id: string; intent?: string }
+      expect(questionRecord.intent).toBe('ask')
+
+      const secondStart = recorder.startRecording()
+      await vi.waitFor(() => expect(harness.provider.start).toHaveBeenCalledTimes(2))
+      await secondStart
+      answer.resolve({ text: 'Paris.', elapsed_ms: 10 })
+
+      await vi.waitFor(() => expect(harness.updateHistoryRecord).toHaveBeenCalledWith(
+        questionRecord.id,
+        { answerText: 'Paris.' },
+      ))
       expect(overlayPayloads('update_overlay_state').some((payload) => (
         payload?.state === 'answer' && payload.answerPhase === 'ready'
       ))).toBe(false)

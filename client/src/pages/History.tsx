@@ -40,7 +40,7 @@ import { exportHistory } from '@/services/exports'
 import {
   clearHistory,
   countHistory,
-  deleteHistory,
+  deleteHistoryWithRecording,
   listHistory,
   setHistoryFavorite,
   updateHistoryRecord,
@@ -486,12 +486,8 @@ export default function History() {
   }, [debouncedKeyword, visibleCount, favoriteOnly, loadRecords])
 
   const handleDelete = async (id: string) => {
-    // Clean up audio file if it exists
     const record = records.find((r) => r.id === id)
-    if (record?.audioFilePath) {
-      try { await bridge.deleteAudioFile(record.audioFilePath) } catch { /* ignore */ }
-    }
-    await deleteHistory(id)
+    await deleteHistoryWithRecording(record ?? { id })
     void loadRecords(debouncedKeyword, visibleCount, favoriteOnly)
   }
 

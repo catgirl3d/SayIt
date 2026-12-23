@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDefault } from '@/services/defaults'
 import type { RemoteNotice } from '@/services/notice'
@@ -74,7 +75,7 @@ describe('server notice visibility on Home', () => {
     'does not mount the server notice when the %s engine is active',
     async (mode) => {
       mocks.mode = mode
-      render(<Home />)
+      render(<MemoryRouter><Home /></MemoryRouter>)
 
       await waitFor(() => expect(mocks.getStats).toHaveBeenCalled())
       expect(mocks.fetchActiveNotice).not.toHaveBeenCalled()
@@ -84,7 +85,7 @@ describe('server notice visibility on Home', () => {
 
   it('shows the server notice when the server engine is active', async () => {
     mocks.mode = 'server'
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
 
     expect(await screen.findByText(serverNotice.title)).toBeTruthy()
     expect(mocks.fetchActiveNotice).toHaveBeenCalledTimes(1)

@@ -573,6 +573,7 @@ impl Storage {
         &self,
         keyword: Option<&str>,
         favorite_only: bool,
+        answered_only: bool,
         limit: Option<i64>,
         offset: Option<i64>,
     ) -> SqlResult<Vec<Value>> {
@@ -582,6 +583,9 @@ impl Storage {
 
         if favorite_only {
             where_clauses.push("favorite = 1".to_string());
+        }
+        if answered_only {
+            where_clauses.push("json_extract(raw_json, '$.answerText') IS NOT NULL".to_string());
         }
         if let Some(kw) = keyword {
             let trimmed = kw.trim().to_lowercase();
@@ -1772,7 +1776,9 @@ mod tests {
         assert!(storage.set("history", &invalid).is_err());
 
         assert_eq!(
-            storage.history_list(None, false, None, None).unwrap(),
+            storage
+                .history_list(None, false, false, None, None)
+                .unwrap(),
             original.as_array().unwrap().to_vec()
         );
     }
@@ -1905,7 +1911,9 @@ mod tests {
             )
             .unwrap();
 
-        let error = storage.history_list(None, false, None, None).unwrap_err();
+        let error = storage
+            .history_list(None, false, false, None, None)
+            .unwrap_err();
         assert!(error.to_string().contains("history row 0"));
     }
 
@@ -2035,7 +2043,7 @@ mod tests {
         );
         assert!(
             storage
-                .history_list(None, false, None, None)
+                .history_list(None, false, false, None, None)
                 .unwrap()
                 .is_empty()
         );
@@ -2085,7 +2093,7 @@ mod tests {
         );
         assert!(
             storage
-                .history_list(None, false, None, None)
+                .history_list(None, false, false, None, None)
                 .unwrap()
                 .is_empty()
         );
@@ -2128,7 +2136,7 @@ mod tests {
 
         let storage = Storage::new(path.clone()).unwrap();
         let record = storage
-            .history_list(None, false, None, None)
+            .history_list(None, false, false, None, None)
             .unwrap()
             .remove(0);
 
@@ -2691,7 +2699,9 @@ mod tests {
             serde_json::json!("committed-to-wal"),
             "the old settings must survive the renamed snapshot"
         );
-        let history = restored.history_list(None, false, None, None).unwrap();
+        let history = restored
+            .history_list(None, false, false, None, None)
+            .unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["id"], "legacy-record-1");
         let summary = restored.usage_summary(None).unwrap();
@@ -2869,7 +2879,11 @@ mod history_order_tests {
     }
 
     fn listed_ids(storage: &Storage) -> Vec<String> {
-        ids_of(&storage.history_list(None, false, None, None).unwrap())
+        ids_of(
+            &storage
+                .history_list(None, false, false, None, None)
+                .unwrap(),
+        )
     }
 
     /// Reads `(id, list_order)` pairs sorted by id. The connection guard is
@@ -3063,7 +3077,7 @@ mod history_order_tests {
         let page = |limit: i64, offset: i64| {
             ids_of(
                 &storage
-                    .history_list(None, false, Some(limit), Some(offset))
+                    .history_list(None, false, false, Some(limit), Some(offset))
                     .unwrap(),
             )
         };
@@ -3098,7 +3112,9 @@ mod history_order_tests {
 
         assert_eq!(stored_orders(&storage), orders_before);
         assert_eq!(listed_ids(&storage), listed_before);
-        let rows = storage.history_list(None, false, None, None).unwrap();
+        let rows = storage
+            .history_list(None, false, false, None, None)
+            .unwrap();
         let original = rows.iter().find(|row| row["id"] == "a").unwrap();
         assert_eq!(original["text"], "text of a");
 
@@ -3118,13 +3134,48 @@ mod history_order_tests {
         storage.history_add(&record("n2")).unwrap();
         storage.history_add(&favorite_record("n3")).unwrap();
 
-        let favorites = storage.history_list(None, true, None, None).unwrap();
+        let favorites = storage.history_list(None, true, false, None, None).unwrap();
 
         assert_eq!(ids_of(&favorites), strs(&["n3", "n1", "old1"]));
         assert_eq!(storage.history_count(None, true).unwrap(), 3);
         assert_eq!(
-            ids_of(&storage.history_list(None, true, Some(2), Some(1)).unwrap()),
+            ids_of(
+                &storage
+                    .history_list(None, true, false, Some(2), Some(1))
+                    .unwrap()
+            ),
             strs(&["n1", "old1"])
         );
+    }
+
+    #[test]
+    fn answered_filter_returns_only_records_with_answers_newest_first() {
+        let storage = memory_storage();
+        let mut dictation = record("dictation");
+        dictation["llmText"] = json!("A note quoting \"answerText\":\"x\" inside the text");
+        storage.history_add(&dictation).unwrap();
+        let mut older_answer = record("olderAnswer");
+        older_answer["answerText"] = json!("Older answer");
+        storage.history_add(&older_answer).unwrap();
+        storage.history_add(&record("unanswered")).unwrap();
+        let mut null_answer = record("nullAnswer");
+        null_answer["answerText"] = Value::Null;
+        storage.history_add(&null_answer).unwrap();
+        let mut answered = record("answered");
+        answered["intent"] = json!("ask");
+        answered["answerText"] = json!("Newest answer");
+        storage.history_add(&answered).unwrap();
+
+        let answered_rows = storage.history_list(None, false, true, None, None).unwrap();
+        assert_eq!(ids_of(&answered_rows), strs(&["answered", "olderAnswer"]));
+        assert_eq!(
+            ids_of(
+                &storage
+                    .history_list(None, false, true, Some(1), Some(1))
+                    .unwrap()
+            ),
+            strs(&["olderAnswer"])
+        );
+        assert_eq!(storage.history_count(None, false).unwrap(), 5);
     }
 }

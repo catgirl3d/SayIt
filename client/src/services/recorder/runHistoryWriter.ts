@@ -1,5 +1,5 @@
 import * as bridge from '../bridge'
-import { getSetting, addHistory, deleteHistory, type HistoryRecord } from '../store'
+import { getSetting, addHistory, deleteHistory, updateHistoryRecord, type HistoryRecord } from '../store'
 import { saveRecordingAudio } from '../audioFileService'
 import { addRuntimeEvent } from '../debugLog'
 import { createHistoryRecordId } from './helpers'
@@ -33,9 +33,10 @@ export type WriteRunHistoryResult =
   | { status: 'failed' }
 
 /**
- * Executes the History writes of the recorder's runs: the audio file, the record and the
- * `history-updated` notification. The caller decides when a write is allowed and what the
- * record contains. Holds at most one pending artifact, that of the latest revocable write.
+ * Executes the History writes of the recorder's runs and the Ask AI answer updates: the audio
+ * file, the record, the answer on its existing record and the `history-updated` notification.
+ * The caller decides when a write is allowed and what the record contains. Holds at most one
+ * pending artifact, that of the latest revocable write.
  */
 export class RunHistoryWriter {
   private pendingHistoryArtifact: PendingHistoryArtifact | null = null
@@ -115,6 +116,20 @@ export class RunHistoryWriter {
       addRuntimeEvent('warn', 'recorder', options.writeFailureLog, { error: String(error) })
       return { status: 'failed' }
     }
+  }
+
+  /**
+   * Stores the answer to an Ask AI question on its existing History record and emits
+   * `history-updated`. Never rejects: a failed update is logged and sends no notification.
+   */
+  async saveAnswer(recordId: string, answerText: string): Promise<void> {
+    try {
+      await updateHistoryRecord(recordId, { answerText })
+    } catch (error) {
+      addRuntimeEvent('warn', 'recorder', 'Failed to save the Ask AI answer to history', { error: String(error) })
+      return
+    }
+    void bridge.emit('history-updated')
   }
 
   /** Save one recording's audio chunks for a history entry; returns the stored path.

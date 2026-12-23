@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
@@ -9,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
   setSetting: vi.fn(),
   getPresetShortcuts: vi.fn(),
-  notifyShortcutsChanged: vi.fn(),
 }))
 
 vi.mock('@/services/store', () => ({
@@ -27,12 +27,20 @@ vi.mock('@/services/recorder', () => ({
 vi.mock('@/services/bridge', () => ({
   beginShortcutCapture: vi.fn().mockResolvedValue(undefined),
   endShortcutCapture: vi.fn().mockResolvedValue(undefined),
-  notifyShortcutsChanged: mocks.notifyShortcutsChanged,
+  notifyShortcutsChanged: vi.fn(),
   onMouseShortcutCaptured: vi.fn(() => () => undefined),
   testShortcut: vi.fn().mockResolvedValue(true),
 }))
 
 import ShortcutsSettingsPage from '../ShortcutsSettingsPage'
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <ShortcutsSettingsPage />
+    </MemoryRouter>,
+  )
+}
 
 function rootForLabel(label: string): HTMLElement {
   return shortcutInputRoot(screen.getByText(label))
@@ -52,7 +60,7 @@ function recordPttCombo(label: string) {
 describe('ShortcutsSettingsPage Ask AI shortcut', () => {
   beforeEach(() => {
     mocks.getSetting.mockReset().mockImplementation(async (key: string, fallback?: unknown) => {
-      if (key === 'shortcutAsk') return ''
+      if (key === 'shortcutAsk') return 'CommandOrControl+K'
       if (key === 'shortcutPTT') return 'ControlRight'
       if (key === 'shortcutHandsFree') return 'AltRight'
       if (key === 'shortcutToggleAi') return ''
@@ -60,16 +68,11 @@ describe('ShortcutsSettingsPage Ask AI shortcut', () => {
     })
     mocks.setSetting.mockReset().mockResolvedValue(undefined)
     mocks.getPresetShortcuts.mockReset().mockResolvedValue({})
-    mocks.notifyShortcutsChanged.mockReset()
   })
 
-  it('catches a newly saved Ask AI combination in both PTT and hands-free validators without remounting', async () => {
-    render(<ShortcutsSettingsPage />)
-    await waitFor(() => expect(mocks.getSetting).toHaveBeenCalledWith('shortcutAsk'))
-
-    recordAccelerator(t('settings.shortcuts.askShortcutLabel'), 'k', 'KeyK', { ctrlKey: true })
-    await waitFor(() => expect(mocks.setSetting).toHaveBeenCalledWith('shortcutAsk', 'CommandOrControl+K'))
-    expect(mocks.notifyShortcutsChanged).toHaveBeenCalledTimes(1)
+  it('refuses the saved Ask AI combination in both PTT and hands-free validators', async () => {
+    renderPage()
+    await act(async () => undefined)
 
     recordPttCombo(t('settings.shortcuts.ptt'))
     await waitFor(() => expect(within(rootForLabel(t('settings.shortcuts.ptt'))).getByText(t('settings.shortcuts.conflictAsk'))).toBeTruthy())
@@ -80,21 +83,12 @@ describe('ShortcutsSettingsPage Ask AI shortcut', () => {
     expect(mocks.setSetting).not.toHaveBeenCalledWith('shortcutHandsFree', expect.anything())
   })
 
-  it('clears the Ask AI shortcut and notifies Rust immediately', async () => {
-    mocks.getSetting.mockImplementation(async (key: string, fallback?: unknown) => {
-      if (key === 'shortcutAsk') return 'CommandOrControl+K'
-      if (key === 'shortcutPTT') return 'ControlRight'
-      if (key === 'shortcutHandsFree') return 'AltRight'
-      if (key === 'shortcutToggleAi') return ''
-      return getDefault(key, fallback)
-    })
-    render(<ShortcutsSettingsPage />)
-    await waitFor(() => expect(mocks.getSetting).toHaveBeenCalledWith('shortcutAsk'))
+  it('points to the Ask AI page and no longer hosts the Ask AI input', () => {
+    renderPage()
 
-    const clearButton = within(rootForLabel(t('settings.shortcuts.askShortcutLabel'))).getAllByRole('button')[1]
-    fireEvent.click(clearButton)
-
-    await waitFor(() => expect(mocks.setSetting).toHaveBeenCalledWith('shortcutAsk', ''))
-    expect(mocks.notifyShortcutsChanged).toHaveBeenCalledTimes(1)
+    const link = screen.getByRole('link', { name: t('nav.askAi') })
+    expect(link.getAttribute('href')).toBe('/ask-ai')
+    expect(screen.getByText(t('settings.shortcuts.askMoved'))).toBeTruthy()
+    expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
   })
 })

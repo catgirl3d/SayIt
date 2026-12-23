@@ -66,7 +66,7 @@ describe('sidebar settings group', () => {
     expect(markup).toMatch(/aria-expanded="false"[^>]*aria-controls="sidebar-settings-items"|aria-controls="sidebar-settings-items"[^>]*aria-expanded="false"/)
     for (const href of settingsRoutes) expect(markup, href).not.toContain(`href="${href}"`)
     // The other groups are not affected.
-    for (const href of ['/', '/files', '/voice-engine', '/ai-service']) expect(markup, href).toContain(`href="${href}"`)
+    for (const href of ['/', '/files', '/ask-ai', '/voice-engine', '/ai-service']) expect(markup, href).toContain(`href="${href}"`)
   })
 
   it('opens on a settings page and marks the current entry', () => {
@@ -86,11 +86,11 @@ describe('sidebar settings group', () => {
 })
 
 describe('sidebar alpha marker', () => {
-  it('marks the file transcription and computer subtitles entries with the alpha badge', () => {
+  it('marks the file transcription, computer subtitles and Ask AI entries with the alpha badge', () => {
     const markup = renderSidebar()
 
-    expect((markup.match(/sr-only">Alpha</g) ?? []).length).toBe(2)
-    for (const href of ['/files', '/system-audio']) {
+    expect((markup.match(/sr-only">Alpha</g) ?? []).length).toBe(3)
+    for (const href of ['/files', '/system-audio', '/ask-ai']) {
       const entryStart = markup.indexOf(`href="${href}"`)
       expect(entryStart, href).toBeGreaterThan(-1)
       const entry = markup.slice(entryStart, markup.indexOf('</a>', entryStart))
@@ -105,8 +105,9 @@ describe('sidebar alpha marker', () => {
     expect(entry).toContain('bg-success')
     expect(entry).toContain('sr-only">Listening to computer audio<')
     expect(entry).not.toContain('sr-only">Alpha<')
-    expect((markup.match(/sr-only">Alpha</g) ?? []).length).toBe(1)
+    expect((markup.match(/sr-only">Alpha</g) ?? []).length).toBe(2)
     expect(navEntry(markup, '/files')).toContain('sr-only">Alpha<')
+    expect(navEntry(markup, '/ask-ai')).toContain('sr-only">Alpha<')
   })
 
   it('shows the paused state in the computer subtitles entry', () => {

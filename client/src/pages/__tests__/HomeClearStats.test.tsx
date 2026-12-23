@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
@@ -74,7 +75,7 @@ describe('clearing usage statistics', () => {
     mocks.getStats.mockReset().mockRejectedValueOnce(new Error('statistics unavailable'))
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
 
     await waitFor(() => expect(screen.getByText(t('home.statsUnavailable'))).toBeTruthy())
     expect(screen.getAllByText('—')).toHaveLength(4)
@@ -83,7 +84,7 @@ describe('clearing usage statistics', () => {
   })
 
   it('lists everything that will be deleted, what is kept, and that it cannot be undone', async () => {
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     await waitFor(() => expect(mocks.getStats).toHaveBeenCalled())
 
     const dialog = openClearDialog()
@@ -101,7 +102,7 @@ describe('clearing usage statistics', () => {
   })
 
   it('deletes only through the explicit delete button', async () => {
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     await waitFor(() => expect(mocks.getStats).toHaveBeenCalled())
 
     fireEvent.click(within(openClearDialog()).getByRole('button', { name: t('common.cancel') }))
@@ -116,7 +117,7 @@ describe('clearing usage statistics', () => {
   it('updates the recorder cache only after the clear has committed', async () => {
     let resolveClear!: () => void
     mocks.clearStats.mockImplementation(() => new Promise<void>((resolve) => { resolveClear = resolve }))
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     await waitFor(() => expect(mocks.getStats).toHaveBeenCalled())
 
     fireEvent.click(within(openClearDialog()).getByRole('button', { name: t('home.clearStatsConfirmButton') }))
@@ -139,7 +140,7 @@ describe('clearing usage statistics', () => {
     mocks.emit.mockRejectedValue(new Error('event bridge unavailable'))
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     const timeStats = screen.getByText(t('home.statTotalTime')).parentElement!
     const charStats = screen.getByText(t('home.statChars')).parentElement!
 
@@ -162,7 +163,7 @@ describe('clearing usage statistics', () => {
     let currentStats = { totalDurationSec: 120, totalChars: 12 }
     mocks.getStats.mockImplementation(async () => currentStats)
 
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     const charStats = screen.getByText(t('home.statChars')).parentElement!
     await waitFor(() => expect(within(charStats).getByText('12')).toBeTruthy())
     await waitFor(() => expect(mocks.statsListeners).toHaveLength(1))
@@ -181,7 +182,7 @@ describe('clearing usage statistics', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve }))
       .mockImplementationOnce(() => new Promise((resolve) => { resolveNewer = resolve }))
 
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     const charStats = screen.getByText(t('home.statChars')).parentElement!
     await waitFor(() => expect(mocks.getStats).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(mocks.statsListeners).toHaveLength(1))
@@ -201,7 +202,7 @@ describe('clearing usage statistics', () => {
   })
 
   it('removes the stats-updated listener when Home unmounts', async () => {
-    const { unmount } = render(<Home />)
+    const { unmount } = render(<MemoryRouter><Home /></MemoryRouter>)
     await waitFor(() => expect(mocks.statsListeners).toHaveLength(1))
 
     unmount()
@@ -212,7 +213,7 @@ describe('clearing usage statistics', () => {
   it('reports a failed clear and leaves the recorder cache alone', async () => {
     mocks.clearStats.mockRejectedValue(new Error('database is locked'))
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     await waitFor(() => expect(mocks.getStats).toHaveBeenCalled())
 
     const dialog = openClearDialog()
@@ -229,7 +230,7 @@ describe('clearing usage statistics', () => {
   it('keeps the clear successful when the recorder cache refresh fails', async () => {
     mocks.refreshRecorderSettings.mockRejectedValue(new Error('recorder unavailable'))
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    render(<Home />)
+    render(<MemoryRouter><Home /></MemoryRouter>)
     await waitFor(() => expect(mocks.getStats).toHaveBeenCalled())
 
     fireEvent.click(within(openClearDialog()).getByRole('button', { name: t('home.clearStatsConfirmButton') }))

@@ -823,8 +823,9 @@ export class OverlayService {
   }
 
   /**
-   * Confirm a setting that a shortcut has changed. An Ask AI card stays instead: the answer is
-   * stored nowhere else, so a toast in its place would lose it.
+   * Confirm a setting that a shortcut has changed. An Ask AI card stays instead: the user may
+   * still be waiting for the answer or reading it, and with History off the answer is stored
+   * nowhere else.
    */
   private showSettingToast(text: string, durationMs: number) {
     if (this.currentState === 'answer') return

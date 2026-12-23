@@ -1,6 +1,7 @@
 import * as bridge from '@/services/bridge'
 import { refreshPTTSetting } from '@/services/webviewKeyboardFallback'
 import { useState, useEffect, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { Info } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -8,7 +9,6 @@ import {
   PTTShortcutInput,
   ComboShortcutInput,
 } from './ShortcutInputs'
-import AskShortcutCard from './AskShortcutCard'
 import { pttShortcutConflictsWithAccelerator, sameAccelerator } from '@/lib/shortcutKeys'
 import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
 import { getDefault } from '@/services/defaults'
@@ -57,12 +57,6 @@ export default function ShortcutsSettingsPage() {
     await setSetting('shortcutHandsFree', key)
     await refreshPTTSetting()
     await refreshRecorderSettings()
-    bridge.notifyShortcutsChanged()
-  }
-
-  const handleAskChange = async (key: string) => {
-    setAskKey(key)
-    await setSetting('shortcutAsk', key)
     bridge.notifyShortcutsChanged()
   }
 
@@ -124,12 +118,10 @@ export default function ShortcutsSettingsPage() {
             </div>
           </CardContent>
         </Card>
-        <AskShortcutCard
-          value={askKey}
-          onChange={handleAskChange}
-          ptt={pttKey}
-          handsFree={handsFreeKey}
-        />
+        <p className="text-xs text-muted-foreground">
+          {t('settings.shortcuts.askMoved')}{' '}
+          <Link to="/ask-ai" className="underline underline-offset-2 hover:text-foreground">{t('nav.askAi')}</Link>
+        </p>
       </div>
     </div>
   )

@@ -130,6 +130,7 @@ export interface AppAPI {
   historyList: (query?: {
     keyword?: string
     favoriteOnly?: boolean
+    answeredOnly?: boolean
     limit?: number
     offset?: number
   }) => Promise<unknown[]>

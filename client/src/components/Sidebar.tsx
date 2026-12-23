@@ -21,6 +21,7 @@ import {
   Cpu,
   Cloud,
   Captions,
+  MessageCircleQuestion,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -49,6 +50,7 @@ interface NavItemDef {
  */
 const workspaceNavItems: readonly NavItemDef[] = [
   { to: '/', icon: Home, labelKey: 'nav.home' },
+  { to: '/ask-ai', icon: MessageCircleQuestion, labelKey: 'nav.askAi', alpha: true },
   { to: '/files', icon: FileText, labelKey: 'nav.files', alpha: true },
   { to: '/system-audio', icon: Captions, labelKey: 'nav.systemAudio', alpha: true },
   { to: '/history', icon: Clock, labelKey: 'nav.history' },

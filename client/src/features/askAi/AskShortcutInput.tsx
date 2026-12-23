@@ -1,25 +1,22 @@
 import { useCallback } from 'react'
-import { Card, CardContent } from '@/components/ui/card'
 import { useT } from '@/i18n/useT'
 import { getPresetShortcuts, getSetting } from '@/services/store'
-import { ComboShortcutInput } from './ShortcutInputs'
+import { ComboShortcutInput } from '@/features/settings/ShortcutInputs'
 import { findAskShortcutConflict } from './askShortcutConflicts'
 
-export default function AskShortcutCard({
+export default function AskShortcutInput({
   value,
   onChange,
-  ptt,
-  handsFree,
 }: {
   value: string
   onChange: (value: string) => void
-  ptt: string
-  handsFree: string
 }) {
   const t = useT()
 
   const validateShortcut = useCallback(async (candidate: string) => {
-    const [aiToggle, presetShortcuts] = await Promise.all([
+    const [ptt, handsFree, aiToggle, presetShortcuts] = await Promise.all([
+      getSetting<string>('shortcutPTT'),
+      getSetting<string>('shortcutHandsFree'),
       getSetting<string>('shortcutToggleAi'),
       getPresetShortcuts(),
     ])
@@ -34,24 +31,17 @@ export default function AskShortcutCard({
     if (conflict === 'aiToggle') return t('settings.shortcuts.conflictAiToggle')
     if (conflict === 'preset') return t('settings.shortcuts.conflictPreset')
     return null
-  }, [ptt, handsFree, t])
+  }, [t])
 
   return (
-    <Card>
-      <CardContent className="p-6">
-        <h2 className="text-lg font-semibold">{t('settings.shortcuts.askTitle')}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">{t('settings.shortcuts.askDesc')}</p>
-        <div className="mt-5">
-          <ComboShortcutInput
-            value={value}
-            onChange={onChange}
-            validate={validateShortcut}
-            comboOnly
-            label={t('settings.shortcuts.askShortcutLabel')}
-            description={t('settings.shortcuts.askShortcutDesc')}
-          />
-        </div>
-      </CardContent>
-    </Card>
+    <ComboShortcutInput
+      value={value}
+      onChange={onChange}
+      validate={validateShortcut}
+      comboOnly
+      emptyLabel={t('askAi.shortcutSet')}
+      label={t('askAi.shortcutLabel')}
+      description={t('askAi.shortcutDesc')}
+    />
   )
 }

@@ -2,16 +2,14 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, waitFor, within } from 'storybook/test'
 import { t } from '@/i18n'
 import { recordShortcut, shortcutInputRoot } from '@/storybook/shortcutInputDom'
-import AskShortcutCard from './AskShortcutCard'
+import AskShortcutInput from './AskShortcutInput'
 
 const meta = {
-  title: 'settings/AskShortcutCard',
-  component: AskShortcutCard,
+  title: 'askAi/AskShortcutInput',
+  component: AskShortcutInput,
   args: {
     value: '',
     onChange: fn(),
-    ptt: 'ControlLeft+KeyP',
-    handsFree: 'CommandOrControl+Shift+H',
   },
   parameters: {
     tauri: {
@@ -21,6 +19,8 @@ const meta = {
         test_shortcut: () => true,
       },
       settings: {
+        shortcutPTT: 'ControlLeft+KeyP',
+        shortcutHandsFree: 'CommandOrControl+Shift+H',
         shortcutToggleAi: 'Control+Shift+A',
         presetShortcuts: {
           intent: 'Alt+1',
@@ -29,7 +29,7 @@ const meta = {
       },
     },
   },
-} satisfies Meta<typeof AskShortcutCard>
+} satisfies Meta<typeof AskShortcutInput>
 
 export default meta
 type Story = StoryObj<typeof meta>
@@ -45,7 +45,7 @@ export const Configured: Story = {
 export const Conflict: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
-    const root = shortcutInputRoot(await canvas.findByText(t('settings.shortcuts.askShortcutLabel')))
+    const root = shortcutInputRoot(await canvas.findByText(t('askAi.shortcutLabel')))
     recordShortcut(root, 'a', 'KeyA', { ctrlKey: true, shiftKey: true })
 
     await waitFor(() => {

@@ -3,6 +3,7 @@ import { api } from './client'
 export interface HistoryListQuery {
   keyword?: string
   favoriteOnly?: boolean
+  answeredOnly?: boolean
   limit?: number
   offset?: number
 }
@@ -14,6 +15,8 @@ export interface HistoryRecord {
   timestamp: number
   asrText: string
   llmText: string
+  /** The answer to an Ask AI question; absent when there was none. */
+  answerText?: string
   asrMs: number
   llmMs: number
   durationSec: number
@@ -101,7 +104,7 @@ export async function listHistory(query: HistoryListQuery = {}): Promise<History
   return (records as HistoryRecord[]) || []
 }
 
-export async function countHistory(query: Omit<HistoryListQuery, 'limit' | 'offset'> = {}): Promise<number> {
+export async function countHistory(query: Omit<HistoryListQuery, 'limit' | 'offset' | 'answeredOnly'> = {}): Promise<number> {
   return api().historyCount(query)
 }
 
@@ -111,6 +114,15 @@ export async function addHistory(record: HistoryRecord): Promise<void> {
 
 export async function deleteHistory(id: string): Promise<void> {
   await api().historyDelete(id)
+}
+
+export async function deleteHistoryWithRecording(record: Pick<HistoryRecord, 'id' | 'audioFilePath'>): Promise<void> {
+  if (record.audioFilePath) {
+    try {
+      await api().deleteAudioFile(record.audioFilePath)
+    } catch { /* A failed audio cleanup must not block deleting the record */ }
+  }
+  await deleteHistory(record.id)
 }
 
 export async function updateHistoryRecord(id: string, patch: Partial<HistoryRecord>): Promise<void> {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Modal } from '@/components/ui/modal'
@@ -11,7 +12,7 @@ import { getWorkMode } from '@/services/transcription'
 import ReportIssueSection from '@/components/ReportIssueSection'
 import NoticeBanner from '@/components/NoticeBanner'
 import ServerAiBanner from '@/components/ServerAiBanner'
-import { resolveDictationTrigger } from '@/lib/shortcutKeys'
+import { displayShortcut, resolveDictationTrigger } from '@/lib/shortcutKeys'
 import { getLocale } from '@/i18n'
 import { useT } from '@/i18n/useT'
 
@@ -56,6 +57,8 @@ export default function Home() {
   const [clearStatsError, setClearStatsError] = useState(false)
   const [handsFreeKey, setHandsFreeKey] = useState('AltRight')
   const [pttKey, setPttKey] = useState('ControlRight')
+  // null means shortcutAsk has not loaded yet, so the hint line stays empty instead of flashing "Turn on Ask AI".
+  const [askKey, setAskKey] = useState<string | null>(null)
 
   const refreshStats = useCallback(() => {
     const refreshVersion = ++statsRefreshVersion.current
@@ -79,9 +82,11 @@ export default function Home() {
       Promise.all([
         getSetting<string>('shortcutHandsFree'),
         getSetting<string>('shortcutPTT'),
-      ]).then(([handsFree, ptt]) => {
+        getSetting<string>('shortcutAsk'),
+      ]).then(([handsFree, ptt, ask]) => {
         setHandsFreeKey(handsFree)
         setPttKey(ptt)
+        setAskKey(ask)
       })
     void loadShortcutKeys()
     // Refresh the hint live when shortcuts change (wizard / settings page), without a route switch.
@@ -167,6 +172,8 @@ export default function Home() {
 
   const dictation = resolveDictationTrigger(handsFreeKey, pttKey)
   const dictationKeyLabel = dictation.keyLabels.join(' + ')
+  const askKeyLabel = askKey ? displayShortcut(askKey).join(' + ') : ''
+  const hintChipClassName = 'px-1.5 py-0.5 text-muted-foreground bg-secondary border border-border rounded'
   const subtitleTemplate = dictation.mode === 'handsFree'
     ? t('home.subtitle')
     : dictation.mode === 'ptt'
@@ -200,12 +207,30 @@ export default function Home() {
   return (
     <div className="max-w-4xl mx-auto">
       <h1 className="mb-4 text-2xl font-bold">{t('home.title')}</h1>
-      <p className="mb-8 text-sm text-muted-foreground">
+      <p className="mb-2 text-sm text-muted-foreground">
         <WithKeyChip
           template={subtitleTemplate}
           keyLabel={dictationKeyLabel}
-          chipClassName="px-1.5 py-0.5 text-muted-foreground bg-secondary border border-border rounded"
+          chipClassName={hintChipClassName}
         />
+      </p>
+      <p className="mb-8 min-h-5 text-sm text-muted-foreground">
+        {askKey !== null && (
+          askKey
+            ? (
+              <WithKeyChip
+                template={t('home.askHint')}
+                keyLabel={askKeyLabel}
+                chipClassName={hintChipClassName}
+              />
+            )
+            : (
+              <>
+                {t('home.askUnset')}{' '}
+                <Link to="/ask-ai" className="underline underline-offset-2 hover:text-foreground">{t('home.askEnable')}</Link>
+              </>
+            )
+        )}
       </p>
 
       {getWorkMode() === 'server' && (
