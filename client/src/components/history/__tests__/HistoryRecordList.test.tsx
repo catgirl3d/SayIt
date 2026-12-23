@@ -468,3 +468,59 @@ describe('history ASR provider labels', () => {
     expect(screen.getByText(`ASR: ${t('asrProvider.openaiCompat')} · vendor/model:latest`)).toBeTruthy()
   })
 })
+
+describe('history copying', () => {
+  const copies = () => invokeMock.mock.calls.filter(([command]) => command === 'copy_text').map(([, args]) => args)
+  const copyButton = () => screen.getByRole('button', { name: t('record.copy') })
+  const showsCheck = () => copyButton().querySelector('.success-check') !== null
+
+  beforeEach(() => {
+    setLocale('en')
+    invokeMock.mockReset().mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('copies the text from the button and shows a check for a moment', async () => {
+    vi.useFakeTimers()
+    render(<HistoryRecordList records={[record({ llmText: 'Final text.' })]} onDelete={() => undefined} />)
+
+    fireEvent.click(copyButton())
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(copies()).toEqual([{ text: 'Final text.' }])
+    expect(showsCheck()).toBe(true)
+    expect(screen.getByText(t('record.copied'))).toBeTruthy()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    expect(showsCheck()).toBe(false)
+    expect(screen.queryByText(t('record.copied'))).toBeNull()
+  })
+
+  it('copies the text when it is clicked and shows the check on the button', async () => {
+    render(<HistoryRecordList records={[record({ llmText: 'Final text.' })]} onDelete={() => undefined} />)
+
+    fireEvent.click(screen.getByText('Final text.'))
+
+    await waitFor(() => expect(showsCheck()).toBe(true))
+    expect(copies()).toEqual([{ text: 'Final text.' }])
+  })
+
+  it('does not copy when the click ends a text selection', async () => {
+    render(
+      <HistoryRecordList
+        records={[record({ llmText: 'Question?', asrText: 'Question?', answerText: 'Answer.' })]}
+        onDelete={() => undefined}
+      />,
+    )
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'part of it' } as Selection)
+
+    fireEvent.click(screen.getByText('Question?'))
+    fireEvent.click(screen.getByText('Answer.'))
+    await act(async () => { await Promise.resolve() })
+
+    expect(copies()).toEqual([])
+  })
+})

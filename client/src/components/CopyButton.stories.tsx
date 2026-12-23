@@ -44,6 +44,13 @@ export const Transcript: Story = {
   },
 }
 
+export const Small: Story = {
+  args: {
+    text: 'Please review the release notes before tomorrow afternoon.',
+    size: 'sm',
+  },
+}
+
 export const MultilineTranscript: Story = {
   args: {
     text: 'First, check the recording settings.\n\nThen, run one short dictation and verify the result.',

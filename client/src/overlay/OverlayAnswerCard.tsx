@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { AnswerText } from '@/components/AnswerText'
 import { useT } from '@/i18n/useT'
 import * as bridge from '@/services/bridge'
 import { addRuntimeEvent } from '@/services/debugLog'
@@ -79,12 +80,10 @@ export default function OverlayAnswerCard({
 
       {phase === 'ready' && (
         <div
-          className="mt-2 min-h-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 select-text"
+          className="mt-2 min-h-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm leading-5 select-text"
           style={{ background: 'var(--overlay-surface)' }}
         >
-          <p className="whitespace-pre-wrap break-words text-sm leading-5" style={{ overflowWrap: 'anywhere' }}>
-            {answer}
-          </p>
+          <AnswerText text={answer} />
         </div>
       )}
 

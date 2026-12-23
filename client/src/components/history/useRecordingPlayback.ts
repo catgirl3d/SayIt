@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadAudioAsDataUrl } from '@/services/audioFileService'
+import type { HistoryRecord } from '@/services/store'
 
 /**
  * 历史录音的播放状态。
@@ -38,12 +39,19 @@ export interface RecordingPlayback {
 }
 
 /**
- * @param initialDurationSec 先用历史记录里存的时长把总长显示出来。
- *   真实时长要等 `onloadedmetadata`，而那要先把整份 WAV 读出来（五分钟录音约 13MB 的
- *   base64），只为显示"总共多长"不值得。没有它的话，用户点播放之前看到的是
- *   `00:00 / 00:00`，像坏了。元数据到了会覆盖成精确值。
+ * The total length is first taken from the durations stored on the record. The exact length comes
+ * with `onloadedmetadata`, and that needs the whole WAV read first (about 13 MB of base64 for a
+ * five-minute recording), which is not worth it just to show how long the recording is. Without the
+ * stored length the user would see `00:00 / 00:00` before pressing play, as if it were broken. The
+ * metadata then replaces it with the exact value.
+ *
+ * audioDurationSec is the real audio length; durationSec is how long the hotkey was held, used only
+ * as a fallback for old records that lack the former.
  */
-export function useRecordingPlayback(audioFilePath?: string, initialDurationSec = 0): RecordingPlayback {
+export function useRecordingPlayback(
+  { audioFilePath, audioDurationSec, durationSec }: Pick<HistoryRecord, 'audioFilePath' | 'audioDurationSec' | 'durationSec'>,
+): RecordingPlayback {
+  const initialDurationSec = audioDurationSec || durationSec || 0
   const [playing, setPlaying] = useState(false)
   const [loading, setLoading] = useState(false)
   const [ready, setReady] = useState(false)
