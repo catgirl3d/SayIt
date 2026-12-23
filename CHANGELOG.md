@@ -31,6 +31,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### AI Processing
 - When your AI service fails to edit selected text, the notice now says that the selected text was left unchanged. Before, it claimed that unprocessed text had been inserted.
 - Commands for selected text, such as "translate", now also work on text you can't edit, for example on web pages and in chats. The result appears in a card that stays until you close it. Before, SayIt often missed such a selection, and nothing visible happened.
+- Commands for selected text are now always processed by AI, even when "Skip AI processing for short speech" is on.
 
 #### Computer subtitles
 - Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.
