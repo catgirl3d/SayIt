@@ -109,7 +109,10 @@ function makeOptions(overrides: Partial<ResultDeliveryOptions> = {}): ResultDeli
   }
 }
 
-function makeAppContext(selectedText: string): NonNullable<RunSnapshot['appContext']> {
+function makeAppContext(
+  selectedText: string,
+  selectionReadOnly?: boolean,
+): NonNullable<RunSnapshot['appContext']> {
   return {
     textContext: {
       source: 'uia',
@@ -117,6 +120,7 @@ function makeAppContext(selectedText: string): NonNullable<RunSnapshot['appConte
       selectedText,
       textAfter: '',
       selectionTruncated: false,
+      ...(selectionReadOnly === undefined ? {} : { selectionReadOnly }),
     },
   }
 }
@@ -610,6 +614,68 @@ describe('ResultDelivery selection runs that cannot insert', () => {
     expect(fixture.showServerAiUnavailable).toHaveBeenCalledTimes(1)
     expect(fixture.showSelectionUnchanged).toHaveBeenCalledWith(undefined)
     expect(fixture.settleRun).toHaveBeenLastCalledWith(52, { keepOverlay: true })
+  })
+
+  it('shows the answer card without pasting for a read-only selection', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'translate', llmText: 'Переклад', contextApplied: true }),
+      makeRun({
+        probeResult: EDITABLE,
+        appContext: makeAppContext('original selection', true),
+      }),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.showSelectionResult).toHaveBeenCalledWith(51, 'translate', 'Переклад')
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+    expect(harness.addRuntimeEvent).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Showing selection result card',
+      expect.objectContaining({ runId: 51, reason: 'selection_read_only', late: false }),
+    )
+  })
+
+  it('shows a notice without pasting when a read-only selection command was not applied', async () => {
+    harness.noticeState = { serverLlm: false, dismissed: true }
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ aiSource: 'server', aiStatus: 'unavailable', contextApplied: false }),
+      makeRun({
+        providerAiExpected: false,
+        probeResult: EDITABLE,
+        appContext: makeAppContext('original selection', true),
+      }),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).not.toHaveBeenCalled()
+    expect(fixture.showFallback).not.toHaveBeenCalled()
+    expect(fixture.showSelectionResult).not.toHaveBeenCalled()
+    expect(fixture.showSelectionUnchanged).toHaveBeenCalledWith(undefined)
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: true })
+  })
+
+  it('pastes a writable selection as before', async () => {
+    const fixture = createDeliveryFixture()
+
+    await fixture.delivery.deliver(
+      makeResult({ asrText: 'translate', llmText: 'Переклад', contextApplied: true }),
+      makeRun({
+        probeResult: EDITABLE,
+        appContext: makeAppContext('original selection'),
+      }),
+      makeOptions(),
+    )
+
+    expect(fixture.pasteText).toHaveBeenCalledWith('Переклад', EDITABLE, expect.any(Boolean))
+    expect(fixture.showSelectionResult).not.toHaveBeenCalled()
+    expect(fixture.settleRun).toHaveBeenCalledWith(51, { keepOverlay: false })
   })
 })
 

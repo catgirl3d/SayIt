@@ -33,6 +33,10 @@ pub struct TextContext {
     /// A large selection is deliberately not sent to AI, because replacing a partial selection
     /// would risk data loss.
     pub selection_truncated: bool,
+    /// The selected range cannot be replaced in place: UI Automation reports its IsReadOnly
+    /// attribute as true, or as mixed when the selection comes from an ancestor. Only set for a
+    /// non-empty selection.
+    pub selection_read_only: bool,
 }
 
 /// Why text capture succeeded or stopped. Only codes and timings: this reaches sayit.log.
@@ -44,7 +48,8 @@ pub struct TextContext {
 /// - `no_focused_element`: the focused element could not be obtained
 /// - `password`: a password control, never read by design
 /// - `element_disabled`: the focused element is disabled or its enabled state is unreadable
-/// - `no_text_pattern`: no readable text interface on the element or four ancestors
+/// - `no_text_pattern`: no readable text interface on the element or four ancestors, and no
+///   selection on a higher ancestor with a text pattern
 /// - `text_pattern2_cast_failed`: TextPattern2 existed but could not be cast to TextPattern,
 ///   and no other layer produced text
 /// - `no_caret`: an interface exists but neither a caret nor a selection was available
@@ -54,6 +59,7 @@ pub struct TextContext {
 pub struct TextContextDiag {
     pub result: String,
     /// Layer where text was found, relative to the focused element (0 = the element itself).
+    /// Absent when the selection was found on an ancestor above the four layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u8>,
     /// Time spent in the text-capture step. UIA can be slow in some applications.
@@ -493,6 +499,46 @@ enum TextPatternOutcome {
     Unavailable,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionReadOnlyAttribute {
+    ReadOnly,
+    Mixed,
+    NotReadOnly,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionLayer {
+    Focused,
+    Ancestor,
+}
+
+#[cfg(windows)]
+fn should_search_ancestor_selection(
+    pattern_failure: Option<&'static str>,
+    value_pattern_present: bool,
+) -> bool {
+    pattern_failure.is_none() && !value_pattern_present
+}
+
+#[cfg(windows)]
+fn accept_ancestor_selection(context: &TextContext) -> bool {
+    !context.selected_text.is_empty() || context.selection_truncated
+}
+
+#[cfg(windows)]
+fn selection_read_only_flag(
+    attribute: Option<SelectionReadOnlyAttribute>,
+    layer: SelectionLayer,
+) -> bool {
+    match attribute {
+        Some(SelectionReadOnlyAttribute::ReadOnly) => true,
+        Some(SelectionReadOnlyAttribute::Mixed) => layer == SelectionLayer::Ancestor,
+        Some(SelectionReadOnlyAttribute::NotReadOnly) | None => false,
+    }
+}
+
 /// Decide what one element contributes. TextPattern2 is tried before TextPattern, and a failure
 /// in either pattern must not hide a capture from the other or from an ancestor.
 #[cfg(windows)]
@@ -515,7 +561,9 @@ fn choose_text_pattern_outcome(
 
 #[cfg(windows)]
 unsafe fn text_pattern2_outcome(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    layer: SelectionLayer,
 ) -> TextPatternOutcome {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationTextPattern, IUIAutomationTextPattern2, UIA_TextPattern2Id,
@@ -532,7 +580,7 @@ unsafe fn text_pattern2_outcome(
         .ok()
         .filter(|_| active.as_bool());
     match pattern2.cast::<IUIAutomationTextPattern>() {
-        Ok(base) => match text_context_from_pattern(&base, caret, "text_pattern2") {
+        Ok(base) => match text_context_from_pattern(uia, &base, caret, "text_pattern2", layer) {
             Ok(context) => TextPatternOutcome::Captured(context),
             Err(reason) => TextPatternOutcome::Failed(reason),
         },
@@ -542,7 +590,10 @@ unsafe fn text_pattern2_outcome(
 
 #[cfg(windows)]
 unsafe fn text_pattern_outcome(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    source: &str,
+    layer: SelectionLayer,
 ) -> TextPatternOutcome {
     use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
 
@@ -550,7 +601,7 @@ unsafe fn text_pattern_outcome(
     else {
         return TextPatternOutcome::Unavailable;
     };
-    match text_context_from_pattern(&pattern, None, "text_pattern") {
+    match text_context_from_pattern(uia, &pattern, None, source, layer) {
         Ok(context) => TextPatternOutcome::Captured(context),
         Err(reason) => TextPatternOutcome::Failed(reason),
     }
@@ -560,6 +611,13 @@ unsafe fn text_pattern_outcome(
 /// the focused element and a few ancestors because Chromium/Office often put it on the enclosing
 /// Document element. ValuePattern is a conservative fallback for simple inputs and is treated as
 /// text-before-caret only (most such controls expose no selection/caret API through UIA).
+///
+/// When the five layers yield no text pattern and the focused element has no ValuePattern, the
+/// nearest ancestor with a TextPattern is looked up in one TreeWalker call, to pick up a selection
+/// made on a page while the focus sits on a group or button. Only an actual selection (or one
+/// reported as too long) is accepted; caret surroundings alone are ignored. A non-empty selection
+/// is marked read-only from its range's IsReadOnly attribute; on an ancestor a mixed attribute
+/// also counts as read-only, because the page text still cannot be replaced.
 ///
 /// Returns the text, the diagnostic reason code, and the depth where text was found.
 #[cfg(windows)]
@@ -587,9 +645,14 @@ unsafe fn capture_uia_text_context(
     let mut pattern_failure: Option<&'static str> = None;
 
     for depth in 0..=4u8 {
+        let layer = if depth == 0 {
+            SelectionLayer::Focused
+        } else {
+            SelectionLayer::Ancestor
+        };
         let (text, failure) = choose_text_pattern_outcome(
-            text_pattern2_outcome(&element),
-            text_pattern_outcome(&element),
+            text_pattern2_outcome(uia, &element, layer),
+            text_pattern_outcome(uia, &element, "text_pattern", layer),
         );
         if let Some(context) = text {
             return (Some(context), "captured", Some(depth));
@@ -614,15 +677,70 @@ unsafe fn capture_uia_text_context(
         return (Some(context), "captured", Some(0));
     }
 
+    if should_search_ancestor_selection(pattern_failure, value_pattern_present) {
+        if let Some(context) = ancestor_selection_context(uia, focused) {
+            return (Some(context), "captured", None);
+        }
+    }
+
     let reason = text_context_failure_reason(pattern_failure, value_pattern_present);
     (None, reason, None)
 }
 
 #[cfg(windows)]
+unsafe fn ancestor_selection_context(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    focused: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+) -> Option<TextContext> {
+    use windows::Win32::UI::Accessibility::UIA_IsTextPatternAvailablePropertyId;
+
+    let condition = uia
+        .CreatePropertyCondition(
+            UIA_IsTextPatternAvailablePropertyId,
+            &windows::core::VARIANT::from(true),
+        )
+        .ok()?;
+    let walker = uia.CreateTreeWalker(&condition).ok()?;
+    let ancestor = walker.GetParentElement(focused).ok()?;
+    match text_pattern_outcome(
+        uia,
+        &ancestor,
+        "ancestor_selection",
+        SelectionLayer::Ancestor,
+    ) {
+        TextPatternOutcome::Captured(context) if accept_ancestor_selection(&context) => {
+            Some(context)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+unsafe fn selection_read_only_attribute(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    range: &windows::Win32::UI::Accessibility::IUIAutomationTextRange,
+) -> Option<SelectionReadOnlyAttribute> {
+    use windows::Win32::UI::Accessibility::UIA_IsReadOnlyAttributeId;
+
+    let variant = range.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?;
+    if let Ok(unknown) = windows::core::IUnknown::try_from(&variant) {
+        let mixed = uia.ReservedMixedAttributeValue().ok()?;
+        return (unknown == mixed).then_some(SelectionReadOnlyAttribute::Mixed);
+    }
+    match bool::try_from(&variant) {
+        Ok(true) => Some(SelectionReadOnlyAttribute::ReadOnly),
+        Ok(false) => Some(SelectionReadOnlyAttribute::NotReadOnly),
+        Err(_) => None,
+    }
+}
+
+#[cfg(windows)]
 unsafe fn text_context_from_pattern(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     pattern: &windows::Win32::UI::Accessibility::IUIAutomationTextPattern,
     caret: Option<windows::Win32::UI::Accessibility::IUIAutomationTextRange>,
     source: &str,
+    layer: SelectionLayer,
 ) -> Result<TextContext, &'static str> {
     use windows::Win32::UI::Accessibility::IUIAutomationTextRange;
 
@@ -647,6 +765,14 @@ unsafe fn text_context_from_pattern(
         }
     }
 
+    let selection_read_only = !selected_text.is_empty()
+        && selection_read_only_flag(
+            selection_range
+                .as_ref()
+                .and_then(|range| selection_read_only_attribute(uia, range)),
+            layer,
+        );
+
     let anchor: IUIAutomationTextRange = if !selected_text.is_empty() {
         selection_range.clone().ok_or("no_caret")?
     } else {
@@ -669,6 +795,7 @@ unsafe fn text_context_from_pattern(
         selected_text,
         text_after,
         selection_truncated,
+        selection_read_only,
     })
 }
 
@@ -1031,5 +1158,89 @@ mod tests {
         );
         assert!(captured.is_none());
         assert_eq!(failure, Some("empty"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ancestor_search_runs_only_without_pattern_failure_or_value_pattern() {
+        let cases = [
+            (None, false, true),
+            (None, true, false),
+            (Some("empty"), false, false),
+            (Some("no_caret"), false, false),
+            (Some("text_pattern2_cast_failed"), false, false),
+            (Some("empty"), true, false),
+        ];
+        for (failure, value_pattern_present, expected) in cases {
+            assert_eq!(
+                should_search_ancestor_selection(failure, value_pattern_present),
+                expected,
+                "failure={failure:?} value_pattern_present={value_pattern_present}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ancestor_selection_accepts_selections_and_truncation_but_not_caret_text() {
+        let cases = [
+            ("selected text", false, true),
+            ("", true, true),
+            ("", false, false),
+        ];
+        for (selected_text, selection_truncated, expected) in cases {
+            let context = TextContext {
+                text_before: "before".to_string(),
+                selected_text: selected_text.to_string(),
+                text_after: "after".to_string(),
+                selection_truncated,
+                ..Default::default()
+            };
+            assert_eq!(
+                accept_ancestor_selection(&context),
+                expected,
+                "selected_text={selected_text:?} selection_truncated={selection_truncated}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selection_read_only_flags_every_attribute_and_layer() {
+        use SelectionLayer::{Ancestor, Focused};
+        use SelectionReadOnlyAttribute::{Mixed, NotReadOnly, ReadOnly};
+
+        let cases = [
+            (Some(ReadOnly), Focused, true),
+            (Some(ReadOnly), Ancestor, true),
+            (Some(Mixed), Focused, false),
+            (Some(Mixed), Ancestor, true),
+            (Some(NotReadOnly), Focused, false),
+            (Some(NotReadOnly), Ancestor, false),
+            (None, Focused, false),
+            (None, Ancestor, false),
+        ];
+        for (attribute, layer, expected) in cases {
+            assert_eq!(
+                selection_read_only_flag(attribute, layer),
+                expected,
+                "attribute={attribute:?} layer={layer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_context_serializes_selection_read_only_in_camel_case() {
+        let context = TextContext {
+            selection_read_only: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&context).unwrap();
+        assert_eq!(
+            json.get("selectionReadOnly")
+                .and_then(|value| value.as_bool()),
+            Some(true)
+        );
+        assert!(json.get("selection_read_only").is_none());
     }
 }

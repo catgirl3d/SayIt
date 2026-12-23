@@ -269,9 +269,10 @@ export class ResultDelivery {
   }
 
   /**
-   * Records usage for a final with text and inserts it. Text that did not get into the
-   * document is shown on the transcript card, or for a selection run on the result card when AI
-   * applied the command. When AI did not apply it, there is only a notice.
+   * Records usage for a final with text and inserts it, unless its selection has
+   * `selectionReadOnly` and must not be pasted over. Text that did not get into the document is
+   * shown on the transcript card, or for a selection run on the result card when AI applied the
+   * command. When AI did not apply it, there is only a notice.
    */
   private async insertText(
     delivery: Delivery,
@@ -290,7 +291,9 @@ export class ResultDelivery {
       }),
     }, this.services.settings)
 
-    const outcome = await this.tryInsert(delivery, text)
+    const outcome = this.isSelectionRun(run) && run.appContext?.textContext?.selectionReadOnly === true
+      ? { status: 'skipped' as const, reason: 'selection_read_only' }
+      : await this.tryInsert(delivery, text)
     if (outcome.status === 'stale') return
     if (outcome.status === 'inserted') {
       this.settleWithNotice(delivery, { selectedEditWasApplied, selectionLeftUnchanged: false })

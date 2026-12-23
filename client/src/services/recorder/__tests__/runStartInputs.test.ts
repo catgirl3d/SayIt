@@ -89,7 +89,7 @@ describe('normalizeRecordingContext', () => {
     expect(result.appContext).toBe(appContext)
     expect(result.textContext).not.toBeNull()
     expect(result.textContext?.selectedText).toBe('selected')
-    expect(appContext.textContext).toBe(result.textContext)
+    expect(appContext.textContext).toEqual(result.textContext)
     expect(result.textContextLog).toEqual({
       result: 'captured',
       kind: 'selection',
@@ -100,6 +100,17 @@ describe('normalizeRecordingContext', () => {
       depth: 2,
       elapsedMs: 7,
     })
+  })
+
+  it('keeps the read-only selection flag for the delivery and out of the AI request', () => {
+    const appContext: ActiveAppContext = {
+      textContext: { ...SELECTION, selectionReadOnly: true },
+    }
+
+    const result = normalizeRecordingContext(appContext, { featureOn: true, aiOn: true, captureFailed: false })
+
+    expect(result.appContext?.textContext).toEqual({ ...SELECTION, selectionReadOnly: true })
+    expect(result.textContext).toEqual(SELECTION)
   })
 
   it('removes a truncated selection from the app context but logs why', () => {
