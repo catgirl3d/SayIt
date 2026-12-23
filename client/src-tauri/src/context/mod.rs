@@ -19,10 +19,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId,
 };
 
+#[cfg(windows)]
+mod scintilla;
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TextContext {
-    /// UI Automation pattern used to obtain the text. Useful for diagnostics only.
+    /// Where the text came from, such as `text_pattern2` or `scintilla`. It goes to the log and,
+    /// as an attribute of the context, into the AI prompt.
     pub source: String,
     /// Text immediately before the caret/selection. Capped locally before serialization.
     pub text_before: String,
@@ -33,9 +37,10 @@ pub struct TextContext {
     /// A large selection is deliberately not sent to AI, because replacing a partial selection
     /// would risk data loss.
     pub selection_truncated: bool,
-    /// The selected range cannot be replaced in place: UI Automation reports its IsReadOnly
-    /// attribute as true, or as mixed when the selection comes from an ancestor. Only set for a
-    /// non-empty selection.
+    /// The result must not be pasted over the selection. True when UI Automation reports the
+    /// selection's IsReadOnly attribute as true, or as mixed when the selection comes from an
+    /// ancestor; or when Scintilla reports a single-byte code page, several ranges, or a read-only
+    /// file, where a paste would damage the text or do nothing. Only set for a non-empty selection.
     pub selection_read_only: bool,
 }
 
@@ -53,6 +58,12 @@ pub struct TextContext {
 /// - `text_pattern2_cast_failed`: TextPattern2 existed but could not be cast to TextPattern,
 ///   and no other layer produced text
 /// - `no_caret`: an interface exists but neither a caret nor a selection was available
+/// - `scintilla_no_reply`: a Scintilla message failed or timed out, or the editor reported fewer
+///   than one selection range
+/// - `scintilla_code_page`: the Scintilla document uses a code page other than UTF-8 and
+///   single-byte
+/// - `scintilla_too_large`: the Scintilla document is over the size limit for reading
+/// - `scintilla_text_mismatch`: the Scintilla text length or a position did not match the document
 /// - `empty`: text was readable but the caret surroundings and selection were empty
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +73,7 @@ pub struct TextContextDiag {
     /// Absent when the selection was found on an ancestor above the four layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u8>,
-    /// Time spent in the text-capture step. UIA can be slow in some applications.
+    /// Time spent in the text-capture step: UI Automation, plus the Scintilla read when it runs.
     pub elapsed_ms: u64,
 }
 
@@ -239,8 +250,8 @@ pub fn capture_context(reason: &str) -> AppContext {
 /// This part never waits on the target application, so a busy or hung app cannot delay it.
 /// `GetWindowText` on another process's window reads the caption the system stores for it
 /// without sending `WM_GETTEXT`, and `GetClassName`, `GetGUIThreadInfo` and the process queries
-/// send no messages to the target. UI Automation is the part that waits on the target, and it
-/// stays in `capture_context_with_text`.
+/// send no messages to the target. UI Automation and the Scintilla reader are the parts that wait
+/// on the target, and they stay in `capture_context_with_text`.
 #[cfg(windows)]
 pub(crate) fn capture_window_context(reason: &str) -> AppContext {
     let mut ctx = AppContext {
@@ -304,7 +315,32 @@ pub(crate) fn capture_context_with_text(reason: &str, include_text_context: bool
     unsafe {
         populate_uia_fields(&mut ctx, include_text_context);
     }
+
+    if let Some(diag) = ctx
+        .text_context_diag
+        .as_mut()
+        .filter(|diag| should_read_scintilla(diag, &ctx.focus_class))
+    {
+        let started = std::time::Instant::now();
+        let focus_hwnd = ctx.focus_hwnd.parse::<isize>().unwrap_or(0);
+        match scintilla::read_scintilla_context(focus_hwnd) {
+            Ok(text) => {
+                ctx.text_context = Some(text);
+                diag.result = "captured".to_string();
+                diag.depth = Some(0);
+            }
+            Err(reason) => diag.result = reason.to_string(),
+        }
+        diag.elapsed_ms += started.elapsed().as_millis() as u64;
+    }
     ctx
+}
+
+/// Read Scintilla only after UI Automation ruled out a password or disabled element and reported
+/// no text pattern on the focused Scintilla editor control.
+#[cfg(windows)]
+fn should_read_scintilla(diag: &TextContextDiag, focus_class: &str) -> bool {
+    diag.result == "no_text_pattern" && focus_class.to_lowercase().contains("scintilla")
 }
 
 /// 捕获当前前台窗口所在显示器的物理工作区。
@@ -539,6 +575,31 @@ fn selection_read_only_flag(
     }
 }
 
+#[cfg(windows)]
+struct SelectionTextOutcome {
+    selected_text: String,
+    selection_truncated: bool,
+}
+
+/// Apply the shared rules to raw selected text: sanitize first, then drop a selection over the
+/// character limit as truncated, and treat whitespace-only text as no selection.
+#[cfg(windows)]
+fn selection_text_outcome(raw: &str) -> SelectionTextOutcome {
+    let text = sanitize_text(raw);
+    // Do not send a partial selection to AI: its output would replace the complete selection and
+    // could silently discard content it never saw.
+    let selection_truncated = text.chars().count() > SELECTED_TEXT_LIMIT as usize;
+    let selected_text = if selection_truncated || text.trim().is_empty() {
+        String::new()
+    } else {
+        text
+    };
+    SelectionTextOutcome {
+        selected_text,
+        selection_truncated,
+    }
+}
+
 /// Decide what one element contributes. TextPattern2 is tried before TextPattern, and a failure
 /// in either pattern must not hide a capture from the other or from an ancestor.
 #[cfg(windows)]
@@ -637,7 +698,7 @@ unsafe fn capture_uia_text_context(
     let value_pattern_present = value_pattern.is_some();
     let value_fallback = value_pattern
         .and_then(|pattern| pattern.CurrentValue().ok())
-        .map(|value| sanitize_uia_text(&value.to_string()))
+        .map(|value| sanitize_text(&value.to_string()))
         .filter(|value| !value.is_empty());
 
     // The final reason when no layer produced text: an empty document is more useful than a
@@ -754,14 +815,9 @@ unsafe fn text_context_from_pattern(
     let mut selection_truncated = false;
     if let Some(ref range) = selection_range {
         if let Ok(text) = range.GetText(SELECTED_TEXT_LIMIT + 1) {
-            let raw = sanitize_uia_text(&text.to_string());
-            if raw.chars().count() > SELECTED_TEXT_LIMIT as usize {
-                // Do not send a partial selection to AI: its output would replace the complete
-                // selection and could silently discard content it never saw.
-                selection_truncated = true;
-            } else if !raw.trim().is_empty() {
-                selected_text = raw;
-            }
+            let outcome = selection_text_outcome(&text.to_string());
+            selected_text = outcome.selected_text;
+            selection_truncated = outcome.selection_truncated;
         }
     }
 
@@ -829,7 +885,7 @@ unsafe fn text_before_range(
     range
         .GetText(TEXT_BEFORE_LIMIT)
         .ok()
-        .map(|v| sanitize_uia_text(&v.to_string()))
+        .map(|v| sanitize_text(&v.to_string()))
 }
 
 #[cfg(windows)]
@@ -862,10 +918,10 @@ unsafe fn text_after_range(
     range
         .GetText(TEXT_AFTER_LIMIT)
         .ok()
-        .map(|v| sanitize_uia_text(&v.to_string()))
+        .map(|v| sanitize_text(&v.to_string()))
 }
 
-fn sanitize_uia_text(value: &str) -> String {
+fn sanitize_text(value: &str) -> String {
     value
         .replace('\0', "")
         .replace("\r\n", "\n")
@@ -1242,5 +1298,61 @@ mod tests {
             Some(true)
         );
         assert!(json.get("selection_read_only").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scintilla_is_asked_only_after_uia_found_no_text_pattern() {
+        let diag = |result: &str| TextContextDiag {
+            result: result.to_string(),
+            depth: None,
+            elapsed_ms: 1,
+        };
+        let cases = [
+            ("no_text_pattern", "Scintilla", true),
+            ("password", "Scintilla", false),
+            ("element_disabled", "Scintilla", false),
+            ("no_focused_element", "Scintilla", false),
+            ("captured", "Scintilla", false),
+            ("no_text_pattern", "Edit", false),
+        ];
+        for (result, focus_class, expected) in cases {
+            assert_eq!(
+                should_read_scintilla(&diag(result), focus_class),
+                expected,
+                "result={result} focus_class={focus_class}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selection_text_outcome_applies_the_shared_selection_rules() {
+        let six_thousand = "a".repeat(6000);
+        let six_thousand_one = "a".repeat(6001);
+        let six_thousand_one_spaces = " ".repeat(6001);
+        let cases = [
+            (
+                "6000 characters",
+                six_thousand.clone(),
+                six_thousand.as_str(),
+                false,
+            ),
+            ("6001 characters", six_thousand_one, "", true),
+            ("6001 spaces", six_thousand_one_spaces, "", true),
+            (
+                "CRLF and CR normalize",
+                "a\r\nb\rc".to_string(),
+                "a\nb\nc",
+                false,
+            ),
+            ("whitespace only", " \r\n\t ".to_string(), "", false),
+            ("empty", String::new(), "", false),
+        ];
+        for (name, raw, expected_text, expected_truncated) in cases {
+            let outcome = selection_text_outcome(&raw);
+            assert_eq!(outcome.selected_text, expected_text, "{name}");
+            assert_eq!(outcome.selection_truncated, expected_truncated, "{name}");
+        }
     }
 }

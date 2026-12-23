@@ -101,11 +101,11 @@ pub async fn get_probe_result() -> Result<Value, String> {
 /// twice: more hotkey latency, plus a window for focus changes between the two captures.
 ///
 /// Recording start runs this full capture in parallel with `get_recording_window` and waits for
-/// it only when it needs the UI Automation fields: the text context or an automationId rule.
+/// it only when it needs what that one lacks: the text context or the automationId for a rule.
 ///
-/// The capture runs off the main thread because UI Automation waits on the target application.
-/// Inline in the WebView2 IPC callback that wait would freeze the overlay and the microphone
-/// permission callback.
+/// The capture runs off the main thread because UI Automation and the Scintilla read wait on the
+/// target application. Inline in the WebView2 IPC callback that wait would freeze the overlay and
+/// the microphone permission callback.
 #[tauri::command]
 pub async fn get_recording_context(include_text_context: Option<bool>) -> Result<Value, String> {
     let started_at = chrono::Utc::now().timestamp_millis();
@@ -125,7 +125,7 @@ pub async fn get_recording_context(include_text_context: Option<bool>) -> Result
 
 /// What recording start waits for: the Win32 part of the recording target capture, without UI
 /// Automation. Prompt routing matches process name, window title and window class, which all
-/// come from this capture, and the paste needs only the editability verdict. The UI Automation
+/// come from this capture, and the paste needs only the editability verdict. The full
 /// capture of `get_recording_context` runs in parallel and is awaited only where its fields are
 /// needed: the text context, the selection-AI lookup and automationId prompt rules.
 ///
@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn recording_window_capture_never_reaches_ui_automation() {
+    fn recording_window_capture_never_waits_on_the_target_application() {
         const SOURCE: &str = include_str!("../context/mod.rs");
         let function = "capture_window_context";
         let marker = format!("pub(crate) fn {function}(");
@@ -362,6 +362,10 @@ mod tests {
         assert!(
             !body.contains("populate_uia_fields"),
             "{function} must not call UI Automation: it exists so that recording start never waits on the target application"
+        );
+        assert!(
+            !body.to_lowercase().contains("scintilla"),
+            "{function} must not read Scintilla: it exists so that recording start never waits on the target application"
         );
     }
 

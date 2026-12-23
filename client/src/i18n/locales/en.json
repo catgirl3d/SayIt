@@ -467,7 +467,7 @@
   "settings.contextAware.modelIncomplete": "This AI service is incomplete. Finish configuring it in AI services before editing selected text.",
   "settings.contextAware.modelLoadError": "Could not load AI services. Reopen settings to try again.",
   "settings.contextAware.modelSaveError": "Could not save the model. Your previous choice is still active. Try again.",
-  "settings.contextAware.infoFunction": "How it works: SayIt reads text from the current text box, or the text you selected on a page, through Windows UI Automation, without screenshots or OCR. When recording starts, it reads up to 500 characters before the cursor or selection and 300 after it.",
+  "settings.contextAware.infoFunction": "How it works: SayIt reads text from the current text box, or the text you selected on a page, through Windows UI Automation (in Notepad++, directly from the editor), without screenshots or OCR. When recording starts, it uses up to 500 characters before the cursor or selection and 300 after it.",
   "settings.contextAware.infoUsage": "When no text is selected with the mouse: the captured text is sent to AI with this transcription as context. SayIt still uses the current AI processing prompt so the new tone, terminology, and formatting fit naturally.",
   "settings.contextAware.infoPrinciple": "When text is selected with the mouse: SayIt uses the separate prompt below and follows your request to translate, shorten, rewrite, or ask about the selected content, then replaces the original with the result. If the selected text can't be edited, as on a web page, the result appears in a card instead.",
   "settings.contextAware.infoAria": "Learn what context awareness does, how to use it, and how it works",
