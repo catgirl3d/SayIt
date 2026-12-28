@@ -7,7 +7,6 @@
 use crate::storage::{BUILTIN_PROMPT_IDS, Storage};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::sync::Mutex;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -15,17 +14,10 @@ use tauri::{
 
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
 const TRAY_MENU_WIDTH: f64 = 200.0;
-/// Keep in sync with tray-menu.css: 2px window margin, 4px padding, 1px border on each side, 1px slack.
-const TRAY_MENU_FRAME_HEIGHT: f64 = 15.0;
-/// Keep in sync with the fixed 30px item height in tray-menu.css.
-const TRAY_MENU_ITEM_HEIGHT: f64 = 30.0;
-/// One 1px divider plus its 3px margins above and below.
-const TRAY_MENU_DIVIDER_HEIGHT: f64 = 7.0;
-/// More presets than this scroll inside the preset list instead of growing the window.
-const TRAY_MENU_MAX_VISIBLE_PRESETS: usize = 8;
-
-/// Tray-click position that opened the menu, reused to keep it anchored when switching views.
-static TRAY_MENU_ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+/// Fixed height shared by both views; keep in sync with tray-menu.css. Chrome is 14px
+/// (margin, border, padding), leaving 135px: root needs 4*30 + 2*7 + 1px slack, the compact
+/// preset picker fits Back 26 + divider 5 + 4*26.
+const TRAY_MENU_HEIGHT: f64 = 149.0;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,19 +71,6 @@ fn tray_presets(value: &Value) -> Vec<TrayMenuPreset> {
     presets
 }
 
-fn tray_root_menu_height() -> f64 {
-    // Open SayIt, AI processing, preset picker, Quit; separated by two dividers.
-    TRAY_MENU_FRAME_HEIGHT + TRAY_MENU_ITEM_HEIGHT * 4.0 + TRAY_MENU_DIVIDER_HEIGHT * 2.0
-}
-
-fn tray_presets_menu_height(preset_count: usize) -> f64 {
-    // Back item, divider, scrollable preset list.
-    TRAY_MENU_FRAME_HEIGHT
-        + TRAY_MENU_ITEM_HEIGHT
-        + TRAY_MENU_DIVIDER_HEIGHT
-        + TRAY_MENU_ITEM_HEIGHT * preset_count.min(TRAY_MENU_MAX_VISIBLE_PRESETS) as f64
-}
-
 fn build_snapshot(storage: &Storage) -> TrayMenuSnapshot {
     let presets = tray_presets(&storage.get("promptPresets", None));
     let active_preset_id = storage
@@ -118,7 +97,7 @@ pub fn create_tray_menu_window(app: &AppHandle) -> tauri::Result<()> {
         WebviewUrl::App("tray-menu.html".into()),
     )
     .title("SayIt")
-    .inner_size(TRAY_MENU_WIDTH, tray_root_menu_height())
+    .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_HEIGHT)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -133,20 +112,15 @@ pub fn create_tray_menu_window(app: &AppHandle) -> tauri::Result<()> {
     let window_to_hide = window.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Focused(false)) {
-            let _ = window_to_hide.hide();
+            hide_menu_window(&window_to_hide);
         }
     });
 
     Ok(())
 }
 
-/// Places the menu adjacent to the tray icon and resizes it for the current view.
-fn apply_tray_menu_geometry(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    anchor: (f64, f64),
-    menu_height: f64,
-) {
+/// Places the menu adjacent to the tray icon using its fixed size.
+fn apply_tray_menu_geometry(app: &AppHandle, window: &WebviewWindow, anchor: (f64, f64)) {
     let (anchor_x, anchor_y) = anchor;
     let monitor = app
         .available_monitors()
@@ -178,7 +152,7 @@ fn apply_tray_menu_geometry(
         .unwrap_or((0.0, 0.0, 1920.0, 1080.0, 1.0));
 
     let width = TRAY_MENU_WIDTH * scale;
-    let height = menu_height * scale;
+    let height = TRAY_MENU_HEIGHT * scale;
     let gap = 8.0 * scale;
     let edge = 8.0 * scale;
     let monitor_width = right - left;
@@ -201,7 +175,7 @@ fn apply_tray_menu_geometry(
 
     let _ = window.set_size(Size::Logical(LogicalSize::new(
         TRAY_MENU_WIDTH,
-        menu_height,
+        TRAY_MENU_HEIGHT,
     )));
     let _ = window.set_position(Position::Physical(PhysicalPosition::new(
         x.round() as i32,
@@ -216,13 +190,8 @@ pub fn show_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>) {
         return;
     };
 
-    let anchor = (position.x, position.y);
-    if let Ok(mut last_anchor) = TRAY_MENU_ANCHOR.lock() {
-        *last_anchor = Some(anchor);
-    }
-
     let snapshot = build_snapshot(app.state::<Storage>().inner());
-    apply_tray_menu_geometry(app, &window, anchor, tray_root_menu_height());
+    apply_tray_menu_geometry(app, &window, (position.x, position.y));
     let _ = window.show();
     let _ = window.set_always_on_top(true);
     let _ = window.set_focus();
@@ -234,9 +203,14 @@ fn current_ai_enabled(storage: &Storage) -> bool {
     storage.get("aiEnabled", None).as_bool().unwrap_or(true)
 }
 
+fn hide_menu_window(window: &WebviewWindow) {
+    let _ = window.hide();
+    let _ = window.emit("tray-menu-hidden", json!({}));
+}
+
 fn hide_menu(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
-        let _ = window.hide();
+        hide_menu_window(&window);
     }
 }
 
@@ -263,32 +237,6 @@ pub fn set_tray_ai_enabled(app: AppHandle, enabled: bool) -> Result<(), String> 
 #[tauri::command]
 pub fn get_tray_menu_snapshot(storage: State<'_, Storage>) -> TrayMenuSnapshot {
     build_snapshot(storage.inner())
-}
-
-#[tauri::command]
-pub fn tray_set_menu_view(
-    app: AppHandle,
-    view: String,
-    storage: State<'_, Storage>,
-) -> Result<(), String> {
-    let menu_height = match view.as_str() {
-        "root" => tray_root_menu_height(),
-        "presets" => {
-            let preset_count = tray_presets(&storage.get("promptPresets", None)).len();
-            tray_presets_menu_height(preset_count)
-        }
-        other => return Err(format!("unknown tray menu view: {other}")),
-    };
-    let anchor = TRAY_MENU_ANCHOR
-        .lock()
-        .ok()
-        .and_then(|anchor| *anchor)
-        .ok_or_else(|| "tray menu is not open".to_string())?;
-    let window = app
-        .get_webview_window(TRAY_MENU_LABEL)
-        .ok_or_else(|| "tray menu window is missing".to_string())?;
-    apply_tray_menu_geometry(&app, &window, anchor, menu_height);
-    Ok(())
 }
 
 #[tauri::command]
@@ -372,15 +320,5 @@ mod tests {
             assert_eq!(list.len(), BUILTIN_PROMPT_IDS.len());
             assert!(list.iter().all(|preset| preset.builtin));
         }
-    }
-
-    #[test]
-    fn tray_menu_heights_keep_the_root_compact_and_cap_the_preset_list() {
-        assert_eq!(tray_root_menu_height(), 149.0);
-        assert_eq!(tray_presets_menu_height(0), 52.0);
-        assert_eq!(tray_presets_menu_height(6), 232.0);
-        assert_eq!(tray_presets_menu_height(7), 262.0);
-        assert_eq!(tray_presets_menu_height(8), 292.0);
-        assert_eq!(tray_presets_menu_height(30), 292.0);
     }
 }

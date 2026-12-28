@@ -39,6 +39,7 @@ const baseSnapshot: TrayMenuSnapshot = {
 async function waitForListeners() {
   await waitFor(() => {
     expect(tauri.listeners.has('tray-menu-open')).toBe(true)
+    expect(tauri.listeners.has('tray-menu-hidden')).toBe(true)
     expect(tauri.listeners.has('tray-ai-state')).toBe(true)
   })
 }
@@ -46,6 +47,12 @@ async function waitForListeners() {
 async function emitOpen(snapshot: TrayMenuSnapshot) {
   await act(async () => {
     tauri.listeners.get('tray-menu-open')?.({ payload: snapshot })
+  })
+}
+
+async function emitHidden() {
+  await act(async () => {
+    tauri.listeners.get('tray-menu-hidden')?.({ payload: {} })
   })
 }
 
@@ -60,9 +67,6 @@ function mockSnapshotResponse(snapshot: TrayMenuSnapshot | Promise<TrayMenuSnaps
 async function openPresetsView() {
   const row = await screen.findByRole('menuitem', { name: 'Presets: Translate to Russian' })
   fireEvent.click(row)
-  await waitFor(() => {
-    expect(tauri.invoke).toHaveBeenCalledWith('tray_set_menu_view', { view: 'presets' })
-  })
   await screen.findByRole('group', { name: 'Presets' })
 }
 
@@ -85,12 +89,10 @@ describe('TrayMenu presets', () => {
     expect(row.getAttribute('aria-haspopup')).toBe('menu')
     expect(screen.queryByRole('menuitemradio')).toBeNull()
 
+    tauri.invoke.mockClear()
     fireEvent.click(row)
-    await waitFor(() => {
-      expect(tauri.invoke).toHaveBeenCalledWith('tray_set_menu_view', { view: 'presets' })
-    })
-
     const group = await screen.findByRole('group', { name: 'Presets' })
+    expect(tauri.invoke).not.toHaveBeenCalled()
     expect(group).toBeTruthy()
     expect(screen.getByRole('menuitemradio', { name: 'Translate to Russian' }).getAttribute('aria-checked')).toBe('true')
     expect(screen.getByRole('menuitemradio', { name: 'Intent processing' }).getAttribute('aria-checked')).toBe('false')
@@ -113,7 +115,7 @@ describe('TrayMenu presets', () => {
     expect(screen.getByRole('menuitemradio', { name: 'Translate to Russian' }).getAttribute('aria-checked')).toBe('true')
   })
 
-  it('returns from the preset list with Back and Escape', async () => {
+  it('returns from the preset list with Back and Escape without invoking Rust', async () => {
     mockSnapshotResponse(baseSnapshot)
     render(<TrayMenu />)
     await waitForListeners()
@@ -121,20 +123,16 @@ describe('TrayMenu presets', () => {
     tauri.invoke.mockClear()
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Back' }))
-    await waitFor(() => {
-      expect(tauri.invoke).toHaveBeenCalledWith('tray_set_menu_view', { view: 'root' })
-    })
     expect(await screen.findByRole('menuitem', { name: 'Presets: Translate to Russian' })).toBeTruthy()
     expect(screen.queryByRole('menuitemradio')).toBeNull()
+    expect(tauri.invoke).not.toHaveBeenCalled()
 
     await openPresetsView()
     tauri.invoke.mockClear()
     fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => {
-      expect(tauri.invoke).toHaveBeenCalledWith('tray_set_menu_view', { view: 'root' })
-    })
-    expect(tauri.invoke).not.toHaveBeenCalledWith('hide_tray_menu')
     expect(await screen.findByRole('menuitem', { name: 'Presets: Translate to Russian' })).toBeTruthy()
+    expect(tauri.invoke).not.toHaveBeenCalledWith('hide_tray_menu')
+    expect(tauri.invoke).not.toHaveBeenCalled()
 
     tauri.invoke.mockClear()
     fireEvent.keyDown(window, { key: 'Escape' })
@@ -242,5 +240,25 @@ describe('TrayMenu presets', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(tauri.invoke).toHaveBeenCalledWith('hide_tray_menu')
+  })
+
+  it('resets to the root without animation when the menu closes so the next open does not flash the list', async () => {
+    mockSnapshotResponse(baseSnapshot)
+    render(<TrayMenu />)
+    await waitForListeners()
+    expect(document.querySelector('.tray-menu-shell')?.classList.contains('tray-menu-shell--animated')).toBe(false)
+
+    await openPresetsView()
+    expect(document.querySelector('.tray-menu-shell')?.classList.contains('tray-menu-shell--animated')).toBe(true)
+
+    await emitHidden()
+    expect(await screen.findByRole('menuitem', { name: 'Presets: Translate to Russian' })).toBeTruthy()
+    expect(screen.queryByRole('menuitemradio')).toBeNull()
+    expect(document.querySelector('.tray-menu-shell')?.classList.contains('tray-menu-shell--animated')).toBe(false)
+
+    await emitOpen(baseSnapshot)
+    expect(screen.getByRole('menuitem', { name: 'Presets: Translate to Russian' })).toBeTruthy()
+    expect(screen.queryByRole('menuitemradio')).toBeNull()
+    expect(document.querySelector('.tray-menu-shell')?.classList.contains('tray-menu-shell--animated')).toBe(false)
   })
 })

@@ -27,6 +27,7 @@ export default function TrayMenu() {
   useT()
   const [snapshot, setSnapshot] = useState<TrayMenuSnapshot>(EMPTY_SNAPSHOT)
   const [menuView, setMenuView] = useState<TrayMenuView>('root')
+  const [animateView, setAnimateView] = useState(false)
   const [openCount, setOpenCount] = useState(0)
   const [switching, setSwitching] = useState(false)
   const firstItemRef = useRef<HTMLButtonElement>(null)
@@ -34,22 +35,19 @@ export default function TrayMenu() {
   const activePresetRef = useRef<HTMLButtonElement>(null)
   const snapshotVersion = useRef(0)
   const menuViewRef = useRef<TrayMenuView>('root')
-  const viewBusyRef = useRef(false)
 
-  const changeView = useCallback(async (next: TrayMenuView) => {
-    if (viewBusyRef.current) return
-    viewBusyRef.current = true
-    try {
-      await invoke('tray_set_menu_view', { view: next })
-      menuViewRef.current = next
-      setMenuView(next)
-      if (next === 'root') {
-        requestAnimationFrame(() => presetsItemRef.current?.focus())
-      }
-    } catch (error) {
-      console.error('[tray-menu] switching menu view failed:', error)
-    } finally {
-      viewBusyRef.current = false
+  const resetViewSilently = useCallback(() => {
+    menuViewRef.current = 'root'
+    setAnimateView(false)
+    setMenuView('root')
+  }, [])
+
+  const changeView = useCallback((next: TrayMenuView) => {
+    menuViewRef.current = next
+    setAnimateView(true)
+    setMenuView(next)
+    if (next === 'root') {
+      requestAnimationFrame(() => presetsItemRef.current?.focus())
     }
   }, [])
 
@@ -83,16 +81,18 @@ export default function TrayMenu() {
           enabled: Boolean(payload?.enabled ?? previous.enabled),
         }))
       }
-      menuViewRef.current = 'root'
-      setMenuView('root')
+      resetViewSilently()
       setOpenCount((count) => count + 1)
       requestAnimationFrame(() => firstItemRef.current?.focus())
+    })
+    const unlistenHidden = listen('tray-menu-hidden', () => {
+      resetViewSilently()
     })
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       if (menuViewRef.current === 'presets') {
-        void changeView('root')
+        changeView('root')
       } else {
         void invoke('hide_tray_menu')
       }
@@ -103,8 +103,9 @@ export default function TrayMenu() {
       window.removeEventListener('keydown', onKeyDown)
       void unlistenState.then((fn) => fn())
       void unlistenOpen.then((fn) => fn())
+      void unlistenHidden.then((fn) => fn())
     }
-  }, [changeView])
+  }, [changeView, resetViewSilently])
 
   useLayoutEffect(() => {
     if (menuView !== 'presets') return
@@ -148,17 +149,25 @@ export default function TrayMenu() {
     : t('tray.presets')
 
   return (
-    <div className="tray-menu-shell" role="menu" aria-label="SayIt">
+    <div
+      className={`tray-menu-shell${animateView ? ' tray-menu-shell--animated' : ''}`}
+      role="menu"
+      aria-label="SayIt"
+    >
       {menuView === 'presets' ? (
-        <>
-          <button className="tray-menu-item" role="menuitem" onClick={() => void changeView('root')}>
+        <div key="presets" className="tray-menu-view tray-menu-view-presets">
+          <button
+            className="tray-menu-item tray-menu-item--compact"
+            role="menuitem"
+            onClick={() => changeView('root')}
+          >
             <span className="tray-menu-leading" aria-hidden>
               <ChevronLeft size={14} strokeWidth={1.8} />
             </span>
             <span>{t('tray.back')}</span>
           </button>
 
-          <div className="tray-menu-divider" role="separator" />
+          <div className="tray-menu-divider tray-menu-divider--compact" role="separator" />
 
           <div className="tray-menu-presets" role="group" aria-label={t('tray.presets')}>
             {snapshot.presets.map((preset) => {
@@ -168,7 +177,7 @@ export default function TrayMenu() {
                 <button
                   key={preset.id}
                   ref={checked ? activePresetRef : undefined}
-                  className="tray-menu-item"
+                  className="tray-menu-item tray-menu-item--compact"
                   role="menuitemradio"
                   aria-checked={checked}
                   title={label}
@@ -183,9 +192,9 @@ export default function TrayMenu() {
               )
             })}
           </div>
-        </>
+        </div>
       ) : (
-        <>
+        <div key="root" className="tray-menu-view tray-menu-view-root">
           <button ref={firstItemRef} className="tray-menu-item" role="menuitem" onClick={openMain}>
             <span className="tray-menu-leading" aria-hidden>
               <AppWindow size={14} strokeWidth={1.8} />
@@ -222,7 +231,7 @@ export default function TrayMenu() {
             aria-haspopup="menu"
             title={presetsLabel}
             disabled={switching}
-            onClick={() => void changeView('presets')}
+            onClick={() => changeView('presets')}
           >
             <span className={`tray-menu-leading ${activePreset ? 'tray-menu-preset-check' : ''}`} aria-hidden>
               <Check size={14} strokeWidth={1.8} />
@@ -241,7 +250,7 @@ export default function TrayMenu() {
             </span>
             <span>{t('tray.quit')}</span>
           </button>
-        </>
+        </div>
       )}
     </div>
   )

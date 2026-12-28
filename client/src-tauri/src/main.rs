@@ -942,7 +942,6 @@ fn main() {
             // Tray
             commands::tray::set_tray_ai_enabled,
             commands::tray::get_tray_menu_snapshot,
-            commands::tray::tray_set_menu_view,
             commands::tray::toggle_tray_ai_enabled,
             commands::tray::tray_switch_preset,
             commands::tray::show_main_from_tray,

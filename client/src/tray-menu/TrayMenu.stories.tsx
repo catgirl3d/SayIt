@@ -40,7 +40,6 @@ function trayTauri(snapshot: TrayMenuSnapshot): TauriParameters {
   return {
     commands: {
       get_tray_menu_snapshot: () => snapshot,
-      tray_set_menu_view: () => null,
       toggle_tray_ai_enabled: () => !snapshot.enabled,
       tray_switch_preset: () => null,
       hide_tray_menu: () => null,
@@ -50,20 +49,18 @@ function trayTauri(snapshot: TrayMenuSnapshot): TauriParameters {
   }
 }
 
+const TRAY_MENU_WIDTH = 200
+const TRAY_MENU_HEIGHT = 149
+
 const meta = {
   title: 'tray/TrayMenu',
   component: TrayMenu,
   decorators: [
-    (Story, context) => {
-      const height = typeof context.parameters.trayHeight === 'number'
-        ? context.parameters.trayHeight
-        : 149
-      return (
-        <div style={{ width: 200, height }}>
-          <Story />
-        </div>
-      )
-    },
+    (Story) => (
+      <div style={{ width: TRAY_MENU_WIDTH, height: TRAY_MENU_HEIGHT }}>
+        <Story />
+      </div>
+    ),
   ],
 } satisfies Meta<typeof TrayMenu>
 
@@ -72,7 +69,6 @@ type Story = StoryObj<typeof meta>
 
 export const Root: Story = {
   parameters: {
-    trayHeight: 149,
     tauri: trayTauri(defaultSnapshot),
   },
   play: async ({ canvasElement }) => {
@@ -84,7 +80,6 @@ export const Root: Story = {
 
 export const PresetPicker: Story = {
   parameters: {
-    trayHeight: 262,
     tauri: trayTauri(defaultSnapshot),
   },
   play: async ({ canvasElement }) => {
@@ -101,14 +96,12 @@ export const PresetPicker: Story = {
       expect(call).toBeTruthy()
       expect(call?.args).toEqual({ presetId: 'intent' })
     })
-    expect(getTauriJournal().calls.some((entry) => entry.command === 'tray_set_menu_view')).toBe(true)
     expect(getTauriJournal().calls.some((entry) => entry.command === 'toggle_tray_ai_enabled')).toBe(false)
   },
 }
 
 export const ManyPresets: Story = {
   parameters: {
-    trayHeight: 292,
     tauri: trayTauri(manySnapshot),
   },
   play: async ({ canvasElement }) => {
@@ -122,17 +115,11 @@ export const ManyPresets: Story = {
 
     fireEvent.click(canvas.getByRole('menuitem', { name: 'Back' }))
     expect(await canvas.findByRole('menuitem', { name: 'Quit' })).toBeTruthy()
-    await waitFor(() => {
-      expect(getTauriJournal().calls.some((entry) => (
-        entry.command === 'tray_set_menu_view' && (entry.args as { view?: string } | undefined)?.view === 'root'
-      ))).toBe(true)
-    })
   },
 }
 
 export const AiProcessingOff: Story = {
   parameters: {
-    trayHeight: 149,
     tauri: trayTauri({ ...defaultSnapshot, enabled: false }),
   },
   play: async ({ canvasElement }) => {
