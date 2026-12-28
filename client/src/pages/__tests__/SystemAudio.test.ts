@@ -32,13 +32,6 @@ const pageMocks = vi.hoisted(() => ({
     options?: SelectOption[]
     onChange: (value: string) => void
   }>,
-  segmentedProps: [] as Array<{
-    labelledBy?: string
-    value: string
-    disabled?: boolean
-    options?: ReadonlyArray<{ value: string; label: string }>
-    onChange: (value: string) => void
-  }>,
 }))
 
 function deferred<T>() {
@@ -137,18 +130,6 @@ vi.mock('@/components/ui/select', async (importOriginal) => {
   }
 })
 
-vi.mock('@/components/ui/segmented', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/components/ui/segmented')>()
-  const React = await import('react')
-  return {
-    ...actual,
-    Segmented: (props: Parameters<typeof actual.Segmented<string>>[0]) => {
-      pageMocks.segmentedProps.push(props)
-      return React.createElement(actual.Segmented<string>, props)
-    },
-  }
-})
-
 vi.mock('@/components/ui/button', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/ui/button')>()
   const React = await import('react')
@@ -188,7 +169,6 @@ beforeEach(() => {
   pageMocks.sourceLanguage = 'auto'
   pageMocks.buttonProps.length = 0
   pageMocks.selectProps.length = 0
-  pageMocks.segmentedProps.length = 0
 })
 
 const CONFIGURE_CAPTIONS = 'Configure captions'
@@ -680,6 +660,12 @@ describe('live system-audio recognition setting', () => {
   })
 })
 
+/** The footer dropdowns of the last render, told apart by their default option. */
+const selectByDefaultOption = (label: RegExp) => pageMocks.selectProps
+  .find(({ options }) => options?.[0]?.value === '' && label.test(options[0].label))
+const asrSelect = () => selectByDefaultOption(/^Auto/)
+const aiSelect = () => selectByDefaultOption(/^Active/)
+
 describe('settings rows and dialogs', () => {
   const page = () => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SystemAudio)))
 
@@ -703,7 +689,6 @@ describe('settings rows and dialogs', () => {
     pageMocks.setSetting.mockReset().mockResolvedValue(undefined)
     vi.mocked(listSystemAudioDevices).mockResolvedValue([])
     pageMocks.selectProps.length = 0
-    pageMocks.segmentedProps.length = 0
     const beforeLoad = page()
     pageMocks.effects[0]?.()
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -712,7 +697,6 @@ describe('settings rows and dialogs', () => {
     // switch lookup must not match its stale props.
     pageMocks.switchProps.length = 0
     pageMocks.selectProps.length = 0
-    pageMocks.segmentedProps.length = 0
     return { beforeLoad, loaded: page() }
   }
 
@@ -762,26 +746,18 @@ describe('settings rows and dialogs', () => {
     pageMocks.loadAiProfiles.mockResolvedValue({ profiles: [firstAi, secondAi], activeId: firstAi.id })
 
     const { loaded } = await renderRows()
-    expect(loaded).toContain('Recognition engine')
-    expect(loaded).toContain('AI provider')
+    expect(loaded).toContain('>Recognition</span>:')
+    expect(loaded).toContain('>Translation</span>:')
 
-    const mode = pageMocks.segmentedProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
-    expect(mode?.options?.map((option) => option.value)).toEqual(['', 'local', 'cloud'])
-    expect(mode?.value).toBe('')
-    const ai = pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label')
+    const asr = asrSelect()
+    expect(asr?.value).toBe('')
+    expect(asr?.options?.map((option) => option.value)).toEqual(['', 'cloud:deepgram-account', 'cloud:doubao-account'])
+    expect(asr?.options?.[0]?.label).toBe('Auto (Deepgram)')
+    const ai = aiSelect()
     expect(ai?.options?.map((option) => option.value)).toEqual(['', 'ai-openai', 'ai-openrouter'])
     expect(ai?.options?.[0]?.label).toContain('gpt-4o-mini')
 
-    mode?.onChange('cloud')
-    pageMocks.stateCursor = 0
-    pageMocks.selectProps.length = 0
-    pageMocks.segmentedProps.length = 0
-    page()
-    const asr = pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
-    expect(asr?.options?.map((option) => option.value)).toEqual(['deepgram-account', 'doubao-account'])
-    expect(asr?.options?.[0]?.label).toContain('Deepgram')
-
-    asr?.onChange(otherAsr.id)
+    asr?.onChange(`cloud:${otherAsr.id}`)
     ai?.onChange(secondAi.id)
 
     expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', otherAsr.id)
@@ -872,8 +848,8 @@ describe('settings rows and dialogs', () => {
     pageMocks.stateCursor = 0
     page()
 
-    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label'))
-      .toMatchObject({ disabled: true })
+    expect(asrSelect()).toMatchObject({ disabled: true })
+    expect(aiSelect()).toMatchObject({ disabled: true })
 
     resolveAsr({ profiles: [], activeId: '' })
   })
@@ -897,8 +873,8 @@ describe('settings rows and dialogs', () => {
       'systemAudio.aiProfileId': 'deleted-ai',
     })
 
-    expect(pageMocks.segmentedProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')?.value).toBe('')
-    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label')?.value).toBe('')
+    expect(asrSelect()?.value).toBe('')
+    expect(aiSelect()?.value).toBe('')
     expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', '')
     expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.aiProfileId', '')
   })
@@ -925,8 +901,7 @@ describe('settings rows and dialogs', () => {
     pageMocks.stateCursor = 0
     const markup = page()
 
-    expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')?.value)
-      .toBe(doubao.id)
+    expect(asrSelect()?.value).toBe(`cloud:${doubao.id}`)
     expect(markup).not.toContain('Live computer-audio recognition')
     expect(pageMocks.switchProps.some(({ label }) => label === 'Live computer-audio recognition')).toBe(false)
   })
@@ -984,13 +959,10 @@ describe('settings rows and dialogs', () => {
     try {
       pageMocks.stateCursor = 0
       pageMocks.selectProps.length = 0
-      pageMocks.segmentedProps.length = 0
       page()
 
-      expect(pageMocks.segmentedProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label'))
-        .toMatchObject({ disabled: true })
-      expect(pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-ai-provider-label'))
-        .toMatchObject({ disabled: true })
+      expect(asrSelect()).toMatchObject({ disabled: true })
+      expect(aiSelect()).toMatchObject({ disabled: true })
     } finally {
       getSnapshot.mockRestore()
     }
@@ -1096,18 +1068,16 @@ describe('settings rows and dialogs', () => {
     expect(settingCalls.some(([key]) => key === 'systemAudio.transcriptDir')).toBe(false)
   })
 
-  it('renders the idle session bar with the mode badge inside the header', async () => {
+  it('says in the header that dictation is unavailable while subtitles run', async () => {
     const { loaded } = await renderRows()
 
     const header = loaded.slice(loaded.indexOf('<header'), loaded.indexOf('</header>'))
-    expect(header).toContain('Cloud API mode')
+    expect(header).toContain('Microphone dictation is unavailable while subtitles run.')
     for (const text of [
       'Output device',
       'Audio language',
       'Translation language',
       'Start subtitles',
-      'Dictation available',
-      'Microphone dictation is unavailable while subtitles run.',
     ]) {
       expect(loaded).toContain(text)
     }
@@ -1308,11 +1278,6 @@ describe('settings rows and dialogs', () => {
       { id: 'sensevoice-small-gguf', name: 'SenseVoice Small' },
       { id: 'nemotron-asr-streaming-0.6b-gguf', name: 'Nemotron 3.5 ASR' },
     ]
-    const asrSelect = () => pageMocks.selectProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
-    const asrMode = () => pageMocks.segmentedProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
-    // The read-only line under the Auto tab names the engine that subtitles will follow.
-    const engineFollowLine = (markup: string) =>
-      markup.match(/bg-muted\/40 px-3 py-2 text-sm text-muted-foreground"><span class="truncate">([^<]*)<\/span>/)?.[1] ?? ''
     const startButton = () => {
       const buttons = pageMocks.buttonProps
         .filter(({ children }) => JSON.stringify(children).includes('Start subtitles'))
@@ -1321,52 +1286,39 @@ describe('settings rows and dialogs', () => {
     const rerender = () => {
       pageMocks.stateCursor = 0
       pageMocks.selectProps.length = 0
-      pageMocks.segmentedProps.length = 0
       pageMocks.buttonProps.length = 0
       return page()
     }
 
-    it.each(['cloud_api', 'local', 'server'] as const)(
-      'offers the Local and Cloud tabs under the $mode engine',
-      async (mode) => {
-        vi.mocked(getWorkMode).mockReturnValue(mode)
-        pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
-        pageMocks.loadSubtitleLocalModels.mockResolvedValue(localModels)
+    it.each([
+      { mode: 'cloud_api', auto: 'Auto (Deepgram)' },
+      { mode: 'local', auto: 'Auto (SenseVoice Small)' },
+      { mode: 'server', auto: 'Auto (Server mode)' },
+    ] as const)('names what Auto follows and offers local models and cloud services under the $mode engine', async ({ mode, auto }) => {
+      vi.mocked(getWorkMode).mockReturnValue(mode)
+      pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
+      pageMocks.loadSubtitleLocalModels.mockResolvedValue(localModels)
 
-        const { loaded } = await renderRows()
-        expect(loaded).toContain('Recognition engine')
-        expect(startButton()?.disabled).toBe(false)
-        expect(asrMode()?.value).toBe('')
-        expect(asrMode()?.options?.map((option) => option.value)).toEqual(['', 'local', 'cloud'])
-        expect(asrMode()?.options?.map((option) => option.label)).toEqual(['Auto', 'Local', 'Cloud'])
-
-        asrMode()?.onChange('local')
-        rerender()
-        expect(asrSelect()?.value).toBe('nemotron-asr-streaming-0.6b-gguf')
-        expect(asrSelect()?.options?.map((option) => option.value)).toEqual([
-          'sensevoice-small-gguf',
-          'nemotron-asr-streaming-0.6b-gguf',
-        ])
-
-        asrMode()?.onChange('cloud')
-        rerender()
-        expect(asrSelect()?.value).toBe(deepgram.id)
-        expect(asrSelect()?.options?.map((option) => option.value)).toEqual([deepgram.id])
-      },
-    )
-
-    it('shows the dictation model as the follow line under the Local engine', async () => {
-      vi.mocked(getWorkMode).mockReturnValue('local')
       const { loaded } = await renderRows({ 'localAsr.modelId': 'sensevoice-small-gguf' })
-      expect(asrMode()?.value).toBe('')
-      expect(engineFollowLine(loaded)).toBe('SenseVoice Small')
+
+      expect(startButton()?.disabled).toBe(false)
+      expect(asrSelect()?.value).toBe('')
+      expect(asrSelect()?.options?.map(({ value, label, group }) => ({ value, label, group }))).toEqual([
+        { value: '', label: auto, group: undefined },
+        { value: 'local:sensevoice-small-gguf', label: 'SenseVoice Small', group: 'Local models' },
+        { value: 'local:nemotron-asr-streaming-0.6b-gguf', label: 'Nemotron 3.5 ASR', group: 'Local models' },
+        { value: `cloud:${deepgram.id}`, label: 'Deepgram', group: 'Cloud services' },
+      ])
+      expect(loaded).not.toContain('To choose another engine')
     })
 
-    it('shows the server mode as the follow line under the Server engine', async () => {
+    it('says where other engines come from when Auto is the only choice', async () => {
       vi.mocked(getWorkMode).mockReturnValue('server')
+      pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [], activeId: '' })
       const { loaded } = await renderRows()
-      expect(asrMode()?.value).toBe('')
-      expect(engineFollowLine(loaded)).toBe('Server mode')
+
+      expect(asrSelect()?.options).toHaveLength(1)
+      expect(loaded).toMatch(/To choose another engine[^<]*<a [^>]*href="\/voice-engine"/)
     })
 
     it('disables Start for a saved local model that is not downloaded and writes nothing', async () => {
@@ -1378,9 +1330,8 @@ describe('settings rows and dialogs', () => {
 
       expect(loaded).toContain('This model is not downloaded')
       expect(startButton()?.disabled).toBe(true)
-      expect(asrMode()?.value).toBe('local')
-      expect(asrSelect()?.value).toBe('sensevoice-small-gguf')
-      expect(asrSelect()?.options?.some((option) => option.value === 'sensevoice-small-gguf')).toBe(true)
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+      expect(asrSelect()?.options?.some((option) => option.value === 'local:sensevoice-small-gguf')).toBe(true)
       expect(pageMocks.setSetting).not.toHaveBeenCalled()
     })
 
@@ -1394,8 +1345,7 @@ describe('settings rows and dialogs', () => {
       expect(loaded).toContain('Could not check the downloaded models')
       expect(startButton()?.disabled).toBe(true)
       expect(pageMocks.buttonProps.some(({ children }) => JSON.stringify(children).includes('Retry'))).toBe(true)
-      expect(asrMode()?.value).toBe('local')
-      expect(asrSelect()?.value).toBe('sensevoice-small-gguf')
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
     })
 
     it('shows a failed cloud profile list and keeps Start enabled for a Local follow', async () => {
@@ -1424,12 +1374,11 @@ describe('settings rows and dialogs', () => {
 
       expect(loaded).toContain('Could not load the subtitle service choices')
       expect(startButton()?.disabled).toBe(true)
-      expect(asrMode()?.disabled).toBe(false)
+      expect(asrSelect()?.disabled).toBe(false)
 
-      asrMode()?.onChange('local')
+      asrSelect()?.onChange('local:sensevoice-small-gguf')
       rerender()
-      expect(asrMode()?.value).toBe('local')
-      expect(asrSelect()?.value).toBe('sensevoice-small-gguf')
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
       expect(startButton()?.disabled).toBe(false)
     })
 
@@ -1462,8 +1411,7 @@ describe('settings rows and dialogs', () => {
         'systemAudio.localModelId': 'sensevoice-small-gguf',
       })
 
-      expect(asrMode()?.value).toBe('local')
-      expect(asrSelect()?.value).toBe('sensevoice-small-gguf')
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
       expect(startButton()?.disabled).toBe(true)
       models.resolve([])
     })
@@ -1516,18 +1464,13 @@ describe('settings rows and dialogs', () => {
         vi.mocked(getWorkMode).mockReturnValue(engine)
         pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
         pageMocks.loadSubtitleLocalModels.mockResolvedValue(localModels)
-        const { loaded } = await renderRows({
+        await renderRows({
           'systemAudio.asrEngine': 'cloud',
           'systemAudio.asrProfileId': '',
           'localAsr.modelId': 'sensevoice-small-gguf',
         })
 
-        // A stored cloud choice without a profile stays on the Cloud tab, but the resolution
-        // follows the Voice engine, which the mode badge still reports.
-        expect(asrMode()?.value).toBe('cloud')
         expect(asrSelect()?.value).toBe('')
-        const header = loaded.slice(loaded.indexOf('<header'), loaded.indexOf('</header>'))
-        expect(header).toContain(engine === 'local' ? 'Local mode' : engine === 'server' ? 'Server mode' : 'Cloud API mode')
         if (engine === 'server') expect(startButton()?.disabled).toBe(false)
       },
     )
@@ -1535,28 +1478,25 @@ describe('settings rows and dialogs', () => {
     it('treats a legacy saved profile under Local as following the dictation model', async () => {
       vi.mocked(getWorkMode).mockReturnValue('local')
       pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram], activeId: deepgram.id })
-      const { loaded } = await renderRows({
+      await renderRows({
         'systemAudio.asrProfileId': deepgram.id,
         'localAsr.modelId': 'sensevoice-small-gguf',
       })
 
-      expect(asrMode()?.value).toBe('')
-      expect(engineFollowLine(loaded)).toBe('SenseVoice Small')
+      expect(asrSelect()?.value).toBe('')
+      expect(asrSelect()?.options?.[0]?.label).toBe('Auto (SenseVoice Small)')
     })
 
     it('hides the live and overlap switches for a local choice under Cloud API', async () => {
       pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
-      const { loaded } = await renderRows({
+      await renderRows({
         'systemAudio.asrEngine': 'local',
         'systemAudio.localModelId': 'sensevoice-small-gguf',
         'systemAudio.liveRecognitionEnabled': true,
         'systemAudio.deepgramLeadingContext': true,
       })
 
-      const header = loaded.slice(loaded.indexOf('<header'), loaded.indexOf('</header>'))
-      expect(header).toContain('Local mode')
-      expect(asrMode()?.value).toBe('local')
-      expect(asrSelect()?.value).toBe('sensevoice-small-gguf')
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
 
       openSettingsDialog(CONFIGURE_CAPTIONS)
       pageMocks.switchProps.length = 0
@@ -1605,32 +1545,31 @@ describe('settings rows and dialogs', () => {
       pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [deepgram, doubao], activeId: deepgram.id })
       await renderRows()
 
-      asrMode()?.onChange('local')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', 'local')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.localModelId', 'nemotron-asr-streaming-0.6b-gguf')
+      asrSelect()?.onChange('local:sensevoice-small-gguf')
+      expect(pageMocks.setSetting.mock.calls).toEqual([
+        ['systemAudio.localModelId', 'sensevoice-small-gguf'],
+        ['systemAudio.asrEngine', 'local'],
+      ])
 
       pageMocks.setSetting.mockClear()
       rerender()
-      expect(asrSelect()?.value).toBe('nemotron-asr-streaming-0.6b-gguf')
-      asrSelect()?.onChange('sensevoice-small-gguf')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.localModelId', 'sensevoice-small-gguf')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', 'local')
-
-      pageMocks.setSetting.mockClear()
-      asrMode()?.onChange('cloud')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', deepgram.id)
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', 'cloud')
+      expect(asrSelect()?.value).toBe('local:sensevoice-small-gguf')
+      asrSelect()?.onChange(`cloud:${doubao.id}`)
+      expect(pageMocks.setSetting.mock.calls).toEqual([
+        ['systemAudio.asrEngine', 'cloud'],
+        ['systemAudio.asrProfileId', doubao.id],
+      ])
 
       pageMocks.setSetting.mockClear()
       rerender()
-      asrSelect()?.onChange(doubao.id)
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', doubao.id)
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', 'cloud')
-
-      pageMocks.setSetting.mockClear()
-      asrMode()?.onChange('')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrEngine', '')
-      expect(pageMocks.setSetting).toHaveBeenCalledWith('systemAudio.asrProfileId', '')
+      expect(asrSelect()?.value).toBe(`cloud:${doubao.id}`)
+      asrSelect()?.onChange('')
+      expect(pageMocks.setSetting.mock.calls).toEqual([
+        ['systemAudio.asrEngine', ''],
+        ['systemAudio.asrProfileId', ''],
+      ])
+      rerender()
+      expect(asrSelect()?.value).toBe('')
     })
 
     it('passes the saved engine and model to the session', async () => {

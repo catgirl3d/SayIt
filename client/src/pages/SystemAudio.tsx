@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { Link } from 'react-router-dom'
 import { ArrowRight, Captions, Lock, Pause, Play, Square, RefreshCw, Stethoscope, Volume2 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Modal } from '@/components/ui/modal'
 import SpeechLanguageSelect, { LANGUAGE_LABELS } from '@/components/SpeechLanguageSelect'
 import { Select, type SelectOption } from '@/components/ui/select'
-import { Segmented } from '@/components/ui/segmented'
+import { ChoiceFooter, InlineChoice } from '@/components/ChoiceFooter'
 import { getLocale } from '@/i18n'
 import { builtinLocalModelName, promptPresetDisplayName } from '@/i18n/displayNames'
 import { useLocale, useT } from '@/i18n/useT'
@@ -84,111 +85,6 @@ export function SystemAudioControls({ state, busy, onAction }: { state: SystemAu
               returns the app to dictation, stays in the accessible name and the hover hint. */}
           <Button variant="outline" disabled={state === 'stopping'} onClick={() => onAction('stop')} aria-label={t('systemAudio.stop')} title={t('systemAudio.stop')}><Square className="mr-2 h-4 w-4" />{t('systemAudio.stopShort')}</Button>
         </>
-      )}
-    </div>
-  )
-}
-
-/**
- * Per-page recognition and translation service pickers. Both stay visible while a
- * session runs, disabled, so the locked choice remains readable rather than vanishing
- * into a status line.
- */
-function ProviderPickers({
-  aiVisible,
-  asrMode,
-  asrAnimated,
-  asrOptionValue,
-  followEngineLabel,
-  asrOptions,
-  asrEmptyText,
-  aiValue,
-  aiOptions,
-  asrProblem,
-  aiProblem,
-  disabled,
-  onAsrModeChange,
-  onAsrOptionChange,
-  onAiChange,
-}: {
-  aiVisible: boolean
-  asrMode: SubtitleAsrEngineChoice
-  asrAnimated: boolean
-  asrOptionValue: string
-  followEngineLabel: string
-  asrOptions: SelectOption[]
-  asrEmptyText: string
-  aiValue: string
-  aiOptions: SelectOption[]
-  asrProblem: string
-  aiProblem: string
-  disabled: boolean
-  onAsrModeChange: (value: SubtitleAsrEngineChoice) => void
-  onAsrOptionChange: (value: string) => void
-  onAiChange: (value: string) => void
-}) {
-  const t = useT()
-  return (
-    <div className="mt-4 space-y-4 border-t border-border pt-4">
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:items-center md:gap-6">
-        <div className="min-w-0 space-y-1">
-          <label id="subtitle-asr-provider-label" className="text-sm font-medium">{t('systemAudio.asrProvider')}</label>
-          <p className="text-xs leading-5 text-muted-foreground">{t('systemAudio.asrProviderHint')}</p>
-        </div>
-        <div className="min-w-0 space-y-2">
-          <Segmented<SubtitleAsrEngineChoice>
-            labelledBy="subtitle-asr-provider-label"
-            value={asrMode}
-            onChange={onAsrModeChange}
-            size="sm"
-            disabled={disabled}
-            animated={asrAnimated}
-            className="w-full rounded-lg bg-muted/40 p-1 [&>button]:flex-auto"
-            options={[
-              { value: '', label: t('common.auto') },
-              { value: 'local', label: t('systemAudio.asrGroupLocal') },
-              { value: 'cloud', label: t('systemAudio.asrGroupCloud') },
-            ]}
-          />
-          {asrMode === '' ? (
-            <div className="flex min-h-9 items-center rounded-md bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-              <span className="truncate">{followEngineLabel}</span>
-            </div>
-          ) : asrOptions.length > 0 ? (
-            <Select
-              value={asrOptionValue}
-              onChange={onAsrOptionChange}
-              options={asrOptions}
-              labelledBy="subtitle-asr-provider-label"
-              disabled={disabled}
-              className="w-full"
-            />
-          ) : asrEmptyText ? (
-            <div className="flex min-h-9 items-center rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              <span>{asrEmptyText}</span>
-            </div>
-          ) : null}
-          {asrProblem && <p role="alert" className="text-xs leading-5 text-destructive">{asrProblem}</p>}
-        </div>
-      </div>
-      {aiVisible && (
-        <div className="grid gap-3 border-t border-border/60 pt-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:items-center md:gap-6">
-          <div className="min-w-0 space-y-1">
-            <label id="subtitle-ai-provider-label" className="text-sm font-medium">{t('aiChoice.label')}</label>
-            <p className="text-xs leading-5 text-muted-foreground">{t('systemAudio.aiProviderHint')}</p>
-          </div>
-          <div className="min-w-0 space-y-1.5">
-            <Select
-              value={aiValue}
-              onChange={onAiChange}
-              options={aiOptions}
-              labelledBy="subtitle-ai-provider-label"
-              disabled={disabled}
-              className="w-full"
-            />
-            {aiProblem && <p role="alert" className="text-xs leading-5 text-destructive">{aiProblem}</p>}
-          </div>
-        </div>
       )}
     </div>
   )
@@ -373,86 +269,54 @@ export default function SystemAudio() {
     : mode === 'local'
       ? dictationModelName
       : t('mode.server')
-  const localModelOptions: SelectOption[] = localModels.map((model) => ({
-    value: model.id,
-    label: model.name,
-  }))
-  // A saved local model that is not downloaded still appears as the selected option;
-  // otherwise the trigger would fall back to the placeholder while the choice stays saved.
-  if (localModelChoice && localModelId !== '' && !localModels.some((model) => model.id === localModelId)) {
-    localModelOptions.push({
-      value: localModelId,
-      label: builtinLocalModelName(localModelId) ?? localModelId,
-    })
-  }
-  const cloudProfileOptions: SelectOption[] = asrProfiles.map(asrProfileOption)
-  const followEngineLabel = followEngineName || t('systemAudio.asrProviderFollow')
-  // Reflect the resolved engine for legacy saved cloud profiles in Cloud API mode,
-  // while keeping an explicit empty-profile cloud choice on the Cloud tab instead of
-  // snapping back to Follow.
-  const asrModeValue: SubtitleAsrEngineChoice = asrEngine === 'local'
-    ? 'local'
-    : asrEngine === 'cloud' || (resolvedAsr.kind === 'cloud' && resolvedAsr.profileId !== '')
-      ? 'cloud'
+  // One list for every engine. A value carries its kind, because a local model and a cloud
+  // profile are saved under different settings.
+  const asrOptions: SelectOption[] = [
+    { value: '', label: followEngineName ? t('systemAudio.asrAutoNamed', { name: followEngineName }) : t('common.auto') },
+    ...localModels.map((model) => ({
+      value: `local:${model.id}`,
+      label: model.name,
+      group: t('systemAudio.asrGroupLocal'),
+    })),
+    // A saved local model that is not downloaded still appears as the selected option;
+    // otherwise the trigger would fall back to the placeholder while the choice stays saved.
+    ...(localModelChoice && !localModels.some((model) => model.id === localModelId)
+      ? [{
+          value: `local:${localModelId}`,
+          label: builtinLocalModelName(localModelId) ?? (localModelId || t('aiChoice.removedOption')),
+          group: t('systemAudio.asrGroupLocal'),
+        }]
+      : []),
+    ...asrProfiles.map((profile) => ({
+      ...asrProfileOption(profile),
+      value: `cloud:${profile.id}`,
+      group: t('systemAudio.asrGroupCloud'),
+    })),
+  ]
+  // Shows the resolved engine, so a legacy saved cloud profile is named in Cloud API mode, and a
+  // cloud choice without a profile reads as Auto, which is what it does.
+  const asrValue = localModelChoice
+    ? `local:${localModelId}`
+    : resolvedAsr.kind === 'cloud' && resolvedAsr.profileId !== ''
+      ? `cloud:${resolvedAsr.profileId}`
       : ''
-  const asrOptions = asrModeValue === 'local'
-    ? localModelOptions
-    : asrModeValue === 'cloud'
-      ? cloudProfileOptions
-      : []
-  const asrOptionValue = asrModeValue === 'local'
-    ? localModelId
-    : asrModeValue === 'cloud'
-      ? (resolvedAsr.kind === 'cloud' ? resolvedAsr.profileId : asrProfileId)
-      : ''
-  const asrEmptyText = asrModeValue === 'cloud' && asrProfilesReady && asrProfilesError === '' && cloudProfileOptions.length === 0
-    ? t('files.cloudNoProfiles')
-    : ''
   const aiProviderOptions = [followAiServiceOption(activeAiProfile), ...aiProfiles.map(aiServiceOption)]
-  const chooseAsrMode = (nextMode: SubtitleAsrEngineChoice) => {
-    if (nextMode === 'local') {
-      setAsrEngine('local')
-      void setSetting('systemAudio.asrEngine', 'local')
-      if (localModelId === '' && localModels.length > 0) {
-        const preferred = localModels.find((model) => model.id === dictationModelId)?.id ?? localModels[0].id
-        setLocalModelId(preferred)
-        void setSetting('systemAudio.localModelId', preferred)
-      }
-      return
-    }
-    if (nextMode === 'cloud') {
-      setAsrEngine('cloud')
-      void setSetting('systemAudio.asrEngine', 'cloud')
-      // resolveSubtitleAsrEngine treats 'cloud' without a profile id as Follow, so select
-      // an available profile immediately when switching to Cloud.
-      if (!asrProfiles.some((profile) => profile.id === asrProfileId) && asrProfiles.length > 0) {
-        const preferred = activeAsrProfile?.id ?? asrProfiles[0].id
-        setAsrProfileId(preferred)
-        void setSetting('systemAudio.asrProfileId', preferred)
-      }
-      return
-    }
-    // Follow: clearing the engine is what makes a stale saved profile stop applying
-    // outside Cloud API mode.
-    setAsrEngine('')
-    setAsrProfileId('')
-    void setSetting('systemAudio.asrEngine', '')
-    void setSetting('systemAudio.asrProfileId', '')
-  }
-  const chooseAsrOption = (id: string) => {
-    if (asrModeValue === 'local') {
+  const chooseAsr = (value: string) => {
+    const id = value.slice(value.indexOf(':') + 1)
+    if (value.startsWith('local:')) {
       setAsrEngine('local')
       setLocalModelId(id)
       void setSetting('systemAudio.localModelId', id)
       void setSetting('systemAudio.asrEngine', 'local')
       return
     }
-    if (asrModeValue === 'cloud') {
-      setAsrEngine('cloud')
-      setAsrProfileId(id)
-      void setSetting('systemAudio.asrProfileId', id)
-      void setSetting('systemAudio.asrEngine', 'cloud')
-    }
+    // Auto clears both: clearing the engine is what makes a stale saved profile stop applying
+    // outside Cloud API mode.
+    const engine = value === '' ? '' : 'cloud'
+    setAsrEngine(engine)
+    setAsrProfileId(id)
+    void setSetting('systemAudio.asrEngine', engine)
+    void setSetting('systemAudio.asrProfileId', id)
   }
   /**
    * Load the saved per-page choices and the lists they refer to. All four reads start
@@ -562,29 +426,6 @@ export default function SystemAudio() {
     )
   }
 
-  const providerPickers = (
-    <ProviderPickers
-      aiVisible={showAiPicker}
-      asrMode={asrModeValue}
-      asrAnimated={asrChoicesReady}
-      asrOptionValue={asrOptionValue}
-      followEngineLabel={followEngineLabel}
-      asrOptions={asrOptions}
-      asrEmptyText={asrEmptyText}
-      aiValue={aiProfileId}
-      aiOptions={aiProviderOptions}
-      asrProblem={asrProfileProblem || localModelProblem || liveOnlySourceLanguageProblem || serverAsrNeedsAiProblem}
-      aiProblem={aiProfileProblem}
-      disabled={active || pending || providerChoicesLoading}
-      onAsrModeChange={chooseAsrMode}
-      onAsrOptionChange={chooseAsrOption}
-      onAiChange={(value) => {
-        setAiProfileId(value)
-        void setSetting('systemAudio.aiProfileId', value)
-      }}
-    />
-  )
-
   useEffect(() => {
     let disposed = false
     void Promise.all([
@@ -659,6 +500,11 @@ export default function SystemAudio() {
     } finally { setPending(false) }
   }
 
+  const choicesLocked = active || pending || providerChoicesLoading
+  // Auto alone in the list says nothing about where other engines come from.
+  const onlyAutoOffered = asrProfilesReady && localModelsReady && !providerListsRetryable && asrOptions.length === 1
+  const asrProblem = asrProfileProblem || localModelProblem || liveOnlySourceLanguageProblem || serverAsrNeedsAiProblem
+
   // Read-only summary of what the running session was started with; the page selects are locked meanwhile.
   const deviceLabel = deviceOptions.find((option) => option.value === deviceId)?.label ?? ''
   const sourceLanguageLabel = t(LANGUAGE_LABELS[sourceLanguage])
@@ -678,10 +524,11 @@ export default function SystemAudio() {
             {t('systemAudio.title')}
             <AlphaBadge className="text-xs" />
           </h1>
-          <p className="text-sm text-muted-foreground">{t('systemAudio.description')}</p>
+          <p className="text-sm text-muted-foreground">
+            {t('systemAudio.description')} {t('systemAudio.dictationBlockedHint')}
+          </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="rounded-md bg-secondary px-2 py-1 text-xs text-muted-foreground">{t(effectiveAsrMode === 'local' ? 'mode.local' : effectiveAsrMode === 'cloud_api' ? 'mode.cloudApi' : 'mode.server')}</span>
           <PageHelp title={t('help.systemAudio.title')}>
             <SystemAudioHelpContent />
           </PageHelp>
@@ -690,7 +537,7 @@ export default function SystemAudio() {
       <Card>
         <CardContent className="p-0">
           {active ? (
-            <div className="space-y-3 p-5">
+            <div className="space-y-3 px-6 py-5">
               <div className="flex flex-wrap items-center gap-3">
                 <SessionStatusDot state={snapshot.state} className="h-2.5 w-2.5" />
                 <p role="status" className="text-sm font-semibold">{t(`systemAudio.status.${snapshot.state}`)}</p>
@@ -716,10 +563,9 @@ export default function SystemAudio() {
                   <span className="sr-only">{t('systemAudio.lockedDuringSession')}</span>
                 </span>
               </p>
-              {providerPickers}
             </div>
           ) : (
-            <div className="p-5">
+            <div className="px-6 py-5">
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-0 flex-[1_1_180px] space-y-2">
                   <label id="subtitle-source-language-label" className="text-sm font-medium">{t('systemAudio.sourceLanguage')}</label>
@@ -758,11 +604,10 @@ export default function SystemAudio() {
               {providerChoicesLoading && !error && (
                 <p className="mt-3 text-xs text-muted-foreground">{t('systemAudio.providersLoading')}</p>
               )}
-              {providerPickers}
             </div>
           )}
           {(error || providerListErrors.length > 0 || snapshot.warning) && (
-            <div className="space-y-2 border-t border-border px-5 py-3">
+            <div className="space-y-2 border-t border-border px-6 py-3">
               {error && <p role="alert" className="text-sm leading-6 text-destructive">{error}</p>}
               {providerListErrors.map((message, index) => (
                 <p key={`${index}:${message}`} role="alert" className="text-sm leading-6 text-destructive">{message}</p>
@@ -774,7 +619,7 @@ export default function SystemAudio() {
             </div>
           )}
           {((snapshot.liveRecognition && snapshot.liveOriginal) || snapshot.caption || snapshot.source) && (
-            <div className="space-y-3 border-t border-border p-5">
+            <div className="space-y-3 border-t border-border px-6 py-5">
               {snapshot.liveRecognition && snapshot.liveOriginal && (
                 <div aria-live="polite" className="min-w-0 space-y-1 rounded-lg border-l-2 border-primary/40 bg-secondary/50 p-4">
                   <p className="text-xs font-medium text-muted-foreground">{t('systemAudio.liveOriginalLabel')}</p>
@@ -789,14 +634,44 @@ export default function SystemAudio() {
               )}
             </div>
           )}
-          {!active && (
-            <div className="flex flex-wrap items-center gap-2.5 border-t border-border px-5 py-3 text-xs text-muted-foreground">
-              <SessionStatusDot state={snapshot.state} />
-              <p role="status" className="font-medium text-foreground">{t(`systemAudio.status.${snapshot.state}`)}</p>
-              <span aria-hidden>·</span>
-              <span>{t('systemAudio.dictationBlockedHint')}</span>
-            </div>
-          )}
+          <div className="border-t border-border">
+            {/* Both choices stay visible while a session runs, disabled, so the locked choice remains
+                readable rather than vanishing into a status line. */}
+            <ChoiceFooter
+              notices={(
+                <>
+                  {asrProblem && <p role="alert" className="text-destructive">{asrProblem}</p>}
+                  {aiProfileProblem && <p role="alert" className="text-destructive">{aiProfileProblem}</p>}
+                  {onlyAutoOffered && !active && (
+                    <p>
+                      {t('systemAudio.asrAddEngine')}{' '}
+                      <Link to="/voice-engine" className="underline underline-offset-2 hover:text-foreground">{t('nav.voiceEngine')}</Link>
+                    </p>
+                  )}
+                </>
+              )}
+            >
+              <InlineChoice
+                label={t('systemAudio.asrProvider')}
+                value={asrValue}
+                options={asrOptions}
+                onChange={chooseAsr}
+                disabled={choicesLocked}
+              />
+              {showAiPicker && (
+                <InlineChoice
+                  label={t('systemAudio.translationProvider')}
+                  value={aiProfileId}
+                  options={aiProviderOptions}
+                  onChange={(value) => {
+                    setAiProfileId(value)
+                    void setSetting('systemAudio.aiProfileId', value)
+                  }}
+                  disabled={choicesLocked}
+                />
+              )}
+            </ChoiceFooter>
+          </div>
         </CardContent>
       </Card>
       <Card>

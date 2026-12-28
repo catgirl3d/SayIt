@@ -17,6 +17,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Ask AI
 - The Ask AI page now explains in plain words what the model may not know, since it answers without searching the web.
 
+#### Computer subtitles
+- The Computer subtitles page is simpler. The recognition engine and the translation provider are now two dropdowns in one line under the languages. The engine list shows your downloaded models and cloud services together, and "Auto" names the engine it follows.
+
 #### AI Providers
 - The app now says "AI provider" everywhere. Before, some pages and messages called the same thing an "AI service".
 

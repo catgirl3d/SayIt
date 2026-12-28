@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import SystemAudio from './SystemAudio'
+import { systemAudioSession } from '@/services/systemAudio'
 import { switchProvider, getWorkMode, type WorkMode } from '@/services/transcription'
 import {
   beginRun,
@@ -250,21 +251,15 @@ export const ProviderPickers: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
-    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
-    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^auto$/i })).toBeChecked())
-    // Following the Voice engine names it in place of the picker.
-    await expect(await canvas.findByText('Deepgram')).toBeVisible()
-
-    const cloud = within(engine).getByRole('radio', { name: /^cloud$/i })
-    await waitFor(() => expect(cloud).toBeEnabled())
-    await userEvent.click(cloud)
-    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
-    await waitFor(() => expect(asr).toHaveTextContent(/Deepgram/))
+    const asr = await canvas.findByRole('button', { name: /^recognition$/i })
+    // Following the Voice engine names it.
+    await waitFor(() => expect(asr).toHaveTextContent('Auto (Deepgram)'))
+    await waitFor(() => expect(asr).toBeEnabled())
     await userEvent.click(asr)
     await userEvent.click(await body.findByRole('button', { name: /Doubao ASR/ }))
     await waitFor(() => expect(asr).toHaveTextContent(/Doubao ASR/))
 
-    const ai = await canvas.findByRole('button', { name: /^ai provider$/i })
+    const ai = await canvas.findByRole('button', { name: /^translation$/i })
     await userEvent.click(ai)
     await userEvent.click(await body.findByRole('button', { name: /claude-3\.5-sonnet/i }))
     await waitFor(() => expect(ai).toHaveTextContent(/claude-3\.5-sonnet/i))
@@ -286,8 +281,6 @@ export const IncompleteSavedRecognitionProfile: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
-    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^cloud$/i })).toBeChecked())
     await expect(await canvas.findByText('This recognition service is incomplete: no API key yet.')).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
   },
@@ -435,22 +428,15 @@ export const LocalModelChoice: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const body = bodyOf(canvasElement)
-    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
-    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^auto$/i })).toBeChecked())
-    await expect(await canvas.findByText('Deepgram')).toBeVisible()
-
-    // The Local tab swaps the read-only follow line for the downloaded model list.
-    const local = within(engine).getByRole('radio', { name: /^local$/i })
-    await waitFor(() => expect(local).toBeEnabled())
-    await userEvent.click(local)
-    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
+    const asr = await canvas.findByRole('button', { name: /^recognition$/i })
+    await waitFor(() => expect(asr).toBeEnabled())
     await userEvent.click(asr)
-    await userEvent.click(await body.findByRole('button', { name: /^SenseVoice Small$/ }))
+    await expect(await body.findByText('Local models')).toBeVisible()
+    await expect(body.getByText('Cloud services')).toBeVisible()
+    await userEvent.click(body.getByRole('button', { name: /^SenseVoice Small$/ }))
     await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
 
     // Picking a local model moves the session's effective engine off the cloud.
-    await expect(canvas.getByText('Local mode')).toBeVisible()
-
     const captions = await canvas.findByRole('button', { name: /^configure captions$/i })
     await userEvent.click(captions)
     const dialog = within(await body.findByRole('dialog', { name: /^captions$/i }))
@@ -478,9 +464,7 @@ export const SavedLocalModelMissing: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
-    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^local$/i })).toBeChecked())
-    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
+    const asr = await canvas.findByRole('button', { name: /^recognition$/i })
     await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
     await expect(await canvas.findByText(/This model is not downloaded/)).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
@@ -504,9 +488,7 @@ export const LocalModelsListFailed: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const engine = await canvas.findByRole('radiogroup', { name: /^recognition engine$/i })
-    await waitFor(() => expect(within(engine).getByRole('radio', { name: /^local$/i })).toBeChecked())
-    const asr = await canvas.findByRole('button', { name: /^recognition engine$/i })
+    const asr = await canvas.findByRole('button', { name: /^recognition$/i })
     await waitFor(() => expect(asr).toHaveTextContent(/SenseVoice Small/))
     await expect(await canvas.findByText(/Could not check the downloaded models/)).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
@@ -532,5 +514,53 @@ export const ServerLocalChoiceNeedsAi: Story = {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText(/translation runs through your own AI provider/)).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
+  },
+}
+
+export const OnlyAutoOffered: Story = {
+  parameters: {
+    systemAudioMode: 'server',
+    tauri: {
+      commands: { ...commands(), list_downloaded_models: () => [] },
+      settings: {
+        ...settings,
+        'cloudAsr.profiles': [],
+        'cloudAsr.activeProfileId': '',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(/to choose another engine/i)).toBeVisible()
+    await expect(canvas.getByRole('link', { name: /^voice engine$/i })).toHaveAttribute('href', '/voice-engine')
+  },
+}
+
+export const SessionRunning: Story = {
+  // The session outlives the page, so it is stopped here and not at the end of the play function.
+  beforeEach: () => () => systemAudioSession.stop(),
+  parameters: {
+    systemAudioMode: 'cloud_api',
+    tauri: {
+      commands: {
+        ...commands(),
+        // The session waits for the id of the overlay it has shown.
+        present_overlay: () => 1,
+        update_overlay_state: () => undefined,
+        // Stopping the session gets the microphone ready for dictation again.
+        list_capture_endpoints: () => [],
+      },
+      settings,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const start = await canvas.findByRole('button', { name: /^start subtitles$/i })
+    await waitFor(() => expect(start).toBeEnabled())
+    await userEvent.click(start)
+
+    await expect(await canvas.findByRole('button', { name: /^pause$/i })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: /^recognition$/i })).toBeDisabled()
+    await expect(canvas.getByRole('button', { name: /^translation$/i })).toBeDisabled()
   },
 }
