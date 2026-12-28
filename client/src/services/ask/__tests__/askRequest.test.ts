@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { describeProviderError } from '@/lib/errorMessages'
 import type { RuntimeAiConfig } from '@/services/aiRuntimeConfig'
+import { getDefault } from '@/services/defaults'
 import { buildAiProviderConfig } from '@/services/settings/aiProviderCatalog'
 import { CLOUD_POLISH_MAX_WAIT_MS } from '@/services/transcription/cloudPolishCommand'
 import { requestAskAnswer, type AskRequestDeps } from '../askRequest'
 import { buildAskSystemPrompt, localDateString } from '../askPrompt'
+
+const stored = vi.hoisted(() => new Map<string, unknown>())
+
+vi.mock('@/services/store', () => ({
+  getSetting: async (key: string, fallback?: unknown) => stored.get(key) ?? getDefault(key, fallback),
+}))
 
 const QUESTION = 'What is the capital of France?'
 
@@ -179,6 +186,24 @@ describe('ask request', () => {
     await Promise.resolve()
     expect(events.mock.calls).toHaveLength(eventCount)
     expect(JSON.stringify(events.mock.calls)).not.toContain('Late answer')
+  })
+
+  it('asks the service chosen for Ask AI, not the active one or the one chosen for translation', async () => {
+    stored.clear()
+    stored.set('cloudAi.profilesMigrated', true)
+    stored.set('cloudAi.activeProfileId', 'p-active')
+    stored.set('cloudAi.profiles', ['active', 'ask', 'translate'].map((name) => ({
+      id: `p-${name}`, provider: 'openai', apiUrl: 'https://example.test/v1', apiKey: 'sk-test', model: `gpt-${name}`,
+    })))
+    stored.set('translate.aiProfileId', 'p-translate')
+    stored.set('ask.aiProfileId', 'p-ask')
+    const { invokeCloudPolish, addRuntimeEvent } = makeDeps().deps
+
+    await requestAskAnswer(QUESTION, { invokeCloudPolish, addRuntimeEvent })
+
+    expect(invokeCloudPolish).toHaveBeenCalledWith(expect.objectContaining({
+      ai_config: expect.objectContaining({ model: 'gpt-ask' }),
+    }))
   })
 
   it('never logs the question, answer, prompt or raw error message', async () => {

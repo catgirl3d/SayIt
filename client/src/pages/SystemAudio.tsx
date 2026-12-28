@@ -19,8 +19,6 @@ import {
 } from '@/services/settings/asrProviderCatalog'
 import {
   isProfileComplete,
-  profileSubtitle,
-  profileTitle,
   resolveActiveProfile,
   type AiProfile,
 } from '@/services/settings/aiProviderCatalog'
@@ -35,6 +33,7 @@ import { DEFAULT_SEGMENT_SECONDS, MAX_SEGMENT_SECONDS, MIN_SEGMENT_SECONDS, SEGM
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { setPipelineDebugEnabled } from '@/services/pipelineTrace'
+import { aiServiceOption, followAiServiceOption } from '@/features/aiService/aiServiceOptions'
 import PipelineDebugPanel from '@/features/systemAudio/PipelineDebugPanel'
 import SessionStatusDot from '@/features/systemAudio/SessionStatusDot'
 import SettingsRow from '@/features/systemAudio/SettingsRow'
@@ -68,14 +67,6 @@ function asrProfileOption(profile: AsrProfile): SelectOption {
     value: profile.id,
     label: asrProfileLabel(profile),
     ...(profile.model ? { secondary: profile.model } : {}),
-  }
-}
-
-function aiProfileOption(profile: AiProfile): SelectOption {
-  return {
-    value: profile.id,
-    label: profileTitle(profile),
-    secondary: profileSubtitle(profile),
   }
 }
 
@@ -417,16 +408,7 @@ export default function SystemAudio() {
   const asrEmptyText = asrModeValue === 'cloud' && asrProfilesReady && asrProfilesError === '' && cloudProfileOptions.length === 0
     ? t('files.cloudNoProfiles')
     : ''
-  const aiProviderOptions: SelectOption[] = [
-    {
-      value: '',
-      label: activeAiProfile
-        ? t('systemAudio.aiProviderFollowNamed', { name: profileTitle(activeAiProfile) })
-        : t('systemAudio.aiProviderFollow'),
-      ...(activeAiProfile ? { secondary: profileSubtitle(activeAiProfile) } : {}),
-    },
-    ...aiProfiles.map(aiProfileOption),
-  ]
+  const aiProviderOptions = [followAiServiceOption(activeAiProfile), ...aiProfiles.map(aiServiceOption)]
   const chooseAsrMode = (nextMode: SubtitleAsrEngineChoice) => {
     if (nextMode === 'local') {
       setAsrEngine('local')

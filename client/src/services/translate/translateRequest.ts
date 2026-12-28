@@ -1,7 +1,9 @@
 import { describeProviderError, hasErrorCode } from '@/lib/errorMessages'
 import { assessAiConfig, buildAiProviderConfig, modelToSend } from '@/services/settings/aiProviderCatalog'
 import type { TextContext } from '@/types/appContext'
+import type { RuntimeAiConfig } from '../aiRuntimeConfig'
 import { addRuntimeEvent } from '../debugLog'
+import { loadFeatureAiConfig, TRANSLATE_AI_PROFILE_KEY } from '../featureAiConfig'
 import {
   CLOUD_POLISH_MAX_WAIT_MS,
   CloudPolishTimeoutError,
@@ -11,7 +13,6 @@ import {
   type CloudPolishResult,
 } from '../transcription/cloudPolishCommand'
 import type { AiFailureReason } from '../transcription/types'
-import { loadTranslateAiConfig } from './translateAiConfig'
 import type { TranslateLanguages } from './translateLanguages'
 import { buildTranslatePrompt } from './translatePrompt'
 
@@ -21,14 +22,14 @@ export type TranslateOutcome =
 
 export interface TranslateRequestDeps {
   invokeCloudPolish: (request: CloudPolishRequest) => Promise<CloudPolishResult>
-  loadConfig: typeof loadTranslateAiConfig
+  loadConfig: () => Promise<RuntimeAiConfig>
   addRuntimeEvent: (level: 'info' | 'warn' | 'error', source: string, message: string, detail?: unknown) => void
   now: () => number
 }
 
 const defaultDeps: TranslateRequestDeps = {
   invokeCloudPolish,
-  loadConfig: loadTranslateAiConfig,
+  loadConfig: () => loadFeatureAiConfig(TRANSLATE_AI_PROFILE_KEY),
   addRuntimeEvent,
   now: () => Date.now(),
 }
@@ -51,7 +52,7 @@ export async function requestTranslation(
   }
 
   try {
-    const { config } = await loadConfig()
+    const config = await loadConfig()
     if (!assessAiConfig(config).complete) return failed('incomplete_profile', null)
 
     const model = modelToSend(config)

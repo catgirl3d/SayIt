@@ -84,11 +84,15 @@ export const DEFAULTS: Record<string, unknown> = {
   shortcutToggleAi: '',
   // Ask AI shortcut. Empty = feature off; only key combinations are accepted.
   shortcutAsk: '',
+  // Empty = Ask AI uses the active AI service; otherwise an AiProfile id.
+  'ask.aiProfileId': '',
   // Shortcut that translates the selected text. Empty = feature off; only key combinations are accepted.
   shortcutTranslate: '',
   // Translate into the main language; text already written in it goes into the other one.
   'translate.mainLanguage': 'uk',
   'translate.altLanguage': 'en',
+  // Empty = the translate shortcut uses the active AI service; otherwise an AiProfile id.
+  'translate.aiProfileId': '',
 
   // ── Microphone ──
   selectedMic: '', // Device ID; empty string = system default
@@ -131,7 +135,7 @@ export const DEFAULTS: Record<string, unknown> = {
   // Read text around the cursor / the selection and hand it to the AI for context-aware
   // continuation and voice editing. Reads document content, so it is off by default.
   contextAwareWritingEnabled: false,
-  // Empty = selection edits reuse the active dictation AI service; otherwise an AiProfile id.
+  // Empty = selection edits run on the same AI as dictation; otherwise an AiProfile id.
   contextSelectionAiProfileId: '',
   aiPromptAppend: '', // Global appended prompt
   'ai.builtinPromptLanguage': DEFAULT_BUILTIN_PROMPT_LANGUAGE, // First-run default follows the UI locale; saved choices remain independent.

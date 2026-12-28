@@ -7,6 +7,7 @@ import './index.css'
 import './app-scrollbar.css'
 import { addRuntimeEvent } from './services/debugLog'
 import { needsWorkModeChoiceAtStartup } from './services/defaultServerMigration'
+import { initTranslateAiProfileMigration } from './services/featureAiConfig'
 import { initRuntimeConfig } from './services/runtimeConfig'
 import { initProviderFromStore } from './services/transcription'
 import { initLanguage, initLocaleDefaults } from './stores/language'
@@ -47,6 +48,11 @@ async function bootstrap() {
     await initSpeechInputLanguageMigration()
   } catch (e) {
     console.error('[bootstrap] initSpeechInputLanguageMigration error:', e)
+  }
+  try {
+    await initTranslateAiProfileMigration()
+  } catch (e) {
+    console.error('[bootstrap] initTranslateAiProfileMigration error:', e)
   }
   if (runtimeConfigReady) {
     needsWorkModeChoice = await needsWorkModeChoiceAtStartup()

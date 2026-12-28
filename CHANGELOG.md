@@ -10,6 +10,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Interface
 - French interface language: choose Français in Settings → General, or let SayIt follow a French system language.
 
+#### Ask AI and Translation
+- Ask AI and Translate can each use their own AI service: pick one on the feature's page. By default, both follow your active AI service, and the page shows which model that is. Translate no longer changes together with the custom model for selected text. If you had set that model, Translate keeps using it until you choose another.
+
 ## v0.4.3 — 2026-12-28
 
 ### Added

@@ -13,9 +13,6 @@ vi.mock('@/services/store', () => ({
 vi.mock('@/services/settings/aiProfileStore', () => ({
   loadAiProfiles: profileStoreMocks.loadAiProfiles,
 }))
-vi.mock('@/services/transcription/selectionAi', () => ({
-  CONTEXT_SELECTION_AI_PROFILE_KEY: 'contextSelectionAiProfileId',
-}))
 
 import ContextSelectionModelSetting from '../ContextSelectionModelSetting'
 
@@ -57,7 +54,7 @@ describe('selection-edit model setting', () => {
 
     expect(await screen.findByText(t('settings.contextAware.modelMissing'))).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: t('settings.contextAware.model') }))
-    expect(await screen.findByRole('button', { name: t('settings.contextAware.modelMissingOption') })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: t('aiChoice.removedOption') })).toBeTruthy()
   })
 
   it('warns when the saved service is incomplete and marks it as such', async () => {
@@ -90,7 +87,7 @@ describe('selection-edit model setting', () => {
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('button', { name: /gpt-edit/ }))
 
-    expect(await screen.findByText(t('settings.contextAware.modelSaveError'))).toBeTruthy()
+    expect(await screen.findByText(t('aiChoice.saveError'))).toBeTruthy()
   })
 
   it('does not offer an incomplete service that is not the saved one', async () => {

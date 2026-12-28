@@ -7,10 +7,15 @@ import { getTauriJournal } from '@/storybook/tauriMock'
 import AskAi from './AskAi'
 
 const configuredService = {
-  'cloudAi.provider': 'openai',
-  'cloudAi.apiUrl': 'https://api.openai.com',
-  'cloudAi.apiKey': '[redacted]',
-  'cloudAi.model': 'gpt-4o-mini',
+  'cloudAi.profiles': [{
+    id: 'ai-storybook-active',
+    provider: 'openai',
+    apiUrl: 'https://api.openai.com',
+    apiKey: '[redacted]',
+    model: 'gpt-4o-mini',
+  }],
+  'cloudAi.activeProfileId': 'ai-storybook-active',
+  'cloudAi.profilesMigrated': true,
 }
 
 const answerRecords: HistoryRecord[] = [
@@ -89,7 +94,8 @@ export const Configured: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByRole('button', { name: /Ctrl.*Alt.*K/ })).toBeVisible()
-    await expect(canvas.getByText('OpenAI · gpt-4o-mini')).toBeVisible()
+    await expect(canvas.getByRole('button', { name: t('aiChoice.label') }))
+      .toHaveTextContent(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
   },
 }
 

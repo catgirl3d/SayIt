@@ -5,6 +5,7 @@
 // page — reads them here. buildAiProviderConfig maps these settings to the native request
 // shape so tuning and core fields stay aligned across callers.
 
+import type { AiProfile } from './settings/aiProviderCatalog'
 import { getSetting } from './store'
 
 export interface RuntimeAiConfig {
@@ -18,6 +19,12 @@ export interface RuntimeAiConfig {
    */
   reasoningEffort: string
   serviceTier: string
+}
+
+/** The runtime settings of one saved service, for a request that does not use the active one. */
+export function profileToRuntimeAiConfig(profile: AiProfile): RuntimeAiConfig {
+  const { provider, apiUrl, apiKey, model, reasoningEffort = '', serviceTier = '' } = profile
+  return { provider, apiUrl, apiKey, model, reasoningEffort, serviceTier }
 }
 
 export async function loadRuntimeAiConfig(): Promise<RuntimeAiConfig> {

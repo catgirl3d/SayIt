@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   setSetting: vi.fn(),
   setSettings: vi.fn(),
   getPresetShortcuts: vi.fn(),
-  loadDedicated: vi.fn(),
   notifyShortcutsChanged: vi.fn(),
   listHistory: vi.fn(),
   deleteHistoryWithRecording: vi.fn(),
@@ -30,9 +29,6 @@ vi.mock('@/services/store', () => ({
   getPresetShortcuts: mocks.getPresetShortcuts,
   listHistory: mocks.listHistory,
   deleteHistoryWithRecording: mocks.deleteHistoryWithRecording,
-}))
-vi.mock('@/services/transcription/selectionAi', () => ({
-  loadDedicatedSelectionAiConfig: () => mocks.loadDedicated(),
 }))
 vi.mock('@/services/bridge', () => ({
   beginShortcutCapture: vi.fn().mockResolvedValue(undefined),
@@ -90,17 +86,18 @@ const changeName = () => t('translate.shortcutChange', { shortcut: 'Ctrl + Shift
 describe('Translate page', () => {
   beforeEach(() => {
     mocks.settings.clear()
-    mocks.settings.set('cloudAi.provider', 'openai')
-    mocks.settings.set('cloudAi.apiUrl', 'https://api.openai.com')
-    mocks.settings.set('cloudAi.apiKey', 'key')
-    mocks.settings.set('cloudAi.model', 'gpt-4o-mini')
+    mocks.settings.set('cloudAi.profilesMigrated', true)
+    mocks.settings.set('cloudAi.activeProfileId', 'p-active')
+    mocks.settings.set('cloudAi.profiles', [
+      { id: 'p-active', provider: 'openai', apiUrl: 'https://api.openai.com', apiKey: 'key', model: 'gpt-4o-mini' },
+      { id: 'p-other', provider: 'openai', apiUrl: 'https://api.openai.com', apiKey: 'key', model: 'gpt-other' },
+    ])
     mocks.getSetting.mockReset().mockImplementation(readSetting)
     mocks.setSetting.mockReset().mockImplementation(async (key: string, value: unknown) => {
       mocks.settings.set(key, value)
     })
     mocks.setSettings.mockReset().mockResolvedValue(undefined)
     mocks.getPresetShortcuts.mockReset().mockResolvedValue({})
-    mocks.loadDedicated.mockReset().mockResolvedValue(null)
     mocks.notifyShortcutsChanged.mockReset()
     mocks.records = []
     mocks.listHistory.mockReset().mockImplementation(async () => mocks.records)
@@ -127,7 +124,8 @@ describe('Translate page', () => {
     expect(await shortcutGroup()).toBeTruthy()
     expect(screen.getByRole('button', { name: t('translate.shortcutSet') })).toBeTruthy()
     expect(screen.getByText(t('translate.shortcutOffHint'))).toBeTruthy()
-    expect(screen.getByText(t('translate.service', { service: 'OpenAI · gpt-4o-mini' }))).toBeTruthy()
+    expect(screen.getByRole('button', { name: t('aiChoice.label') }).textContent)
+      .toContain(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
   })
 
   it('shows an alert when loading fails and Retry recovers', async () => {
@@ -210,27 +208,45 @@ describe('Translate page', () => {
     expect(languageSelect(t('local.lang.en')).textContent).toContain(t('local.lang.uk'))
   })
 
-  it.each([
-    { name: 'the active service', dedicated: null, href: '/ai-service' },
-    {
-      name: 'the selection-edit service',
-      dedicated: { provider: 'openai', apiUrl: 'https://example.test', apiKey: 'k', model: 'small' },
-      href: '/ai-instructions',
-    },
-  ])('links to the page that chooses $name', async ({ dedicated, href }) => {
-    mocks.loadDedicated.mockResolvedValue(dedicated)
+  it('saves the service chosen for translation', async () => {
     renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: t('aiChoice.label') }))
+    fireEvent.click(screen.getByRole('button', { name: /^gpt-other/ }))
 
-    const link = await screen.findByRole('link', { name: t('translate.serviceChange') })
-    expect(link.getAttribute('href')).toBe(href)
+    await waitFor(() => expect(mocks.setSetting.mock.calls).toEqual([['translate.aiProfileId', 'p-other']]))
   })
 
-  it('warns when the service is not set up', async () => {
-    mocks.settings.set('cloudAi.apiKey', '')
+  it('ignores the service chosen for selection edits', async () => {
+    mocks.settings.set('contextSelectionAiProfileId', 'p-other')
+    renderPage()
+
+    expect((await screen.findByRole('button', { name: t('aiChoice.label') })).textContent)
+      .toContain(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
+  })
+
+  it('warns when no service is set up', async () => {
+    mocks.settings.set('cloudAi.profiles', [])
+    mocks.settings.set('cloudAi.activeProfileId', '')
     renderPage()
 
     expect(await screen.findByText(t('translate.serviceMissing'))).toBeTruthy()
-    expect(screen.getByRole('link', { name: t('translate.serviceSetUp') }).getAttribute('href')).toBe('/ai-service')
+    expect(screen.getByRole('link', { name: t('aiChoice.setUp') }).getAttribute('href')).toBe('/ai-service')
+  })
+
+  it('waits for the AI services before it shows anything under the header', async () => {
+    let resolve!: (value: string) => void
+    const pending = new Promise<string>((done) => { resolve = done })
+    mocks.getSetting.mockImplementation((key: string, fallback?: unknown) => (
+      key === 'translate.aiProfileId' ? pending : readSetting(key, fallback)
+    ))
+    renderPage()
+    await waitFor(() => expect(mocks.getSetting).toHaveBeenCalledWith('translate.aiProfileId'))
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)) })
+
+    expect(screen.queryByRole('group')).toBeNull()
+
+    await act(async () => { resolve('') })
+    expect(await shortcutGroup()).toBeTruthy()
   })
 
   it('lists the recent translations under the settings', async () => {
@@ -249,7 +265,7 @@ describe('Translate page', () => {
     let resolve!: (value: HistoryRecord[]) => void
     mocks.listHistory.mockImplementation(() => new Promise<HistoryRecord[]>((done) => { resolve = done }))
     renderPage()
-    await waitFor(() => expect(mocks.loadDedicated).toHaveBeenCalled())
+    await waitFor(() => expect(mocks.listHistory).toHaveBeenCalled())
     await act(async () => { await new Promise((done) => setTimeout(done, 0)) })
 
     expect(screen.queryByRole('group')).toBeNull()

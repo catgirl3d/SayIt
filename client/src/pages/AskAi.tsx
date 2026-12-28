@@ -9,35 +9,34 @@ import { RecentRecords } from '@/components/history/RecentRecords'
 import { useRecentRecords } from '@/components/history/useRecentRecords'
 import { useT } from '@/i18n/useT'
 import { getSetting, setSetting, type HistoryRecord } from '@/services/store'
-import { loadRuntimeAiConfig, type RuntimeAiConfig } from '@/services/aiRuntimeConfig'
+import { ASK_AI_PROFILE_KEY } from '@/services/featureAiConfig'
 import * as bridge from '@/services/bridge'
+import AiServiceRow from '@/features/aiService/AiServiceRow'
+import { useAiServiceChoice } from '@/features/aiService/useAiServiceChoice'
 import AskShortcutInput from '@/features/askAi/AskShortcutInput'
-import AskServiceRow from '@/features/askAi/AskServiceRow'
 import AskAnswerList from '@/features/askAi/AskAnswerList'
 
 export default function AskAi() {
   const t = useT()
   const [shortcut, setShortcut] = useState('')
-  const [config, setConfig] = useState<RuntimeAiConfig | null>(null)
   const [historyEnabled, setHistoryEnabled] = useState<boolean | null>(null)
   const [settingsSettled, setSettingsSettled] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [answerToDelete, setAnswerToDelete] = useState<HistoryRecord | null>(null)
   const [loadVersion, setLoadVersion] = useState(0)
+  const service = useAiServiceChoice(ASK_AI_PROFILE_KEY)
   const answers = useRecentRecords('answeredOnly')
 
   useEffect(() => {
     let disposed = false
     void Promise.all([
       getSetting<string>('shortcutAsk'),
-      loadRuntimeAiConfig(),
       getSetting<boolean>('historyEnabled'),
     ]).then(
-      ([savedShortcut, loadedConfig, savedHistoryEnabled]) => {
+      ([savedShortcut, savedHistoryEnabled]) => {
         if (disposed) return
         setShortcut(savedShortcut)
-        setConfig(loadedConfig)
         setHistoryEnabled(savedHistoryEnabled)
         setLoadFailed(false)
         setSettingsSettled(true)
@@ -68,7 +67,7 @@ export default function AskAi() {
     { icon: Mic, title: t('askAi.stepAsk'), description: t('askAi.stepAskDesc') },
     { icon: MessageCircleQuestion, title: t('askAi.stepRead'), description: t('askAi.stepReadDesc') },
   ]
-  const bothSettled = settingsSettled && answers.settled
+  const allSettled = settingsSettled && !service.loading && answers.settled
   const showSteps = !answers.error && answers.records.length === 0
 
   return (
@@ -80,7 +79,7 @@ export default function AskAi() {
         </h1>
         <p className="text-sm text-muted-foreground">{t('askAi.description')}</p>
       </header>
-      {bothSettled && (
+      {allSettled && (
         <>
           {showSteps && (
             <Card>
@@ -108,7 +107,7 @@ export default function AskAi() {
                     {t('common.retry')}
                   </Button>
                 </div>
-              ) : config && (
+              ) : (
                 <>
                   <div className="space-y-2 px-6 py-5">
                     <AskShortcutInput
@@ -118,7 +117,11 @@ export default function AskAi() {
                     {saveFailed && <p role="alert" className="text-xs text-destructive">{t('askAi.saveFailed')}</p>}
                   </div>
                   <div className="px-6 py-5">
-                    <AskServiceRow config={config} />
+                    <AiServiceRow
+                      choice={service}
+                      description={t('askAi.serviceDesc')}
+                      missingText={t('askAi.serviceMissing')}
+                    />
                   </div>
                 </>
               )}

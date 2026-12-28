@@ -7,10 +7,15 @@ import { getTauriJournal } from '@/storybook/tauriMock'
 import Translate from './Translate'
 
 const configuredService = {
-  'cloudAi.provider': 'openai',
-  'cloudAi.apiUrl': 'https://api.openai.com',
-  'cloudAi.apiKey': '[redacted]',
-  'cloudAi.model': 'gpt-4o-mini',
+  'cloudAi.profiles': [{
+    id: 'ai-storybook-active',
+    provider: 'openai',
+    apiUrl: 'https://api.openai.com',
+    apiKey: '[redacted]',
+    model: 'gpt-4o-mini',
+  }],
+  'cloudAi.activeProfileId': 'ai-storybook-active',
+  'cloudAi.profilesMigrated': true,
 }
 
 function translation(id: string, original: string, translated: string): HistoryRecord {
@@ -87,33 +92,8 @@ export const Configured: Story = {
     await expect(await canvas.findByRole('button', {
       name: t('translate.shortcutChange', { shortcut: 'Ctrl + Shift + T' }),
     })).toBeVisible()
-    await expect(canvas.getByText(t('translate.service', { service: 'OpenAI · gpt-4o-mini' }))).toBeVisible()
-  },
-}
-
-export const DedicatedService: Story = {
-  parameters: {
-    tauri: {
-      settings: {
-        ...configuredService,
-        contextSelectionAiProfileId: 'selection',
-        'cloudAi.profiles': [{
-          id: 'selection',
-          provider: 'openai',
-          apiUrl: 'https://api.openai.com',
-          apiKey: '[redacted]',
-          model: 'gpt-4.1-nano',
-        }],
-        'cloudAi.activeProfileId': 'selection',
-        'cloudAi.profilesMigrated': true,
-      },
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(await canvas.findByText(t('translate.service', { service: 'OpenAI · gpt-4.1-nano' }))).toBeVisible()
-    await expect(canvas.getByRole('link', { name: t('translate.serviceChange') }))
-      .toHaveAttribute('href', '/ai-instructions')
+    await expect(canvas.getByRole('button', { name: t('aiChoice.label') }))
+      .toHaveTextContent(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
   },
 }
 
@@ -121,7 +101,7 @@ export const ServiceMissing: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText(t('translate.serviceMissing'))).toBeVisible()
-    await expect(canvas.getByRole('link', { name: t('translate.serviceSetUp') })).toBeVisible()
+    await expect(canvas.getByRole('link', { name: t('aiChoice.setUp') })).toBeVisible()
   },
 }
 
