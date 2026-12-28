@@ -272,7 +272,7 @@ jobs:
             throw "Could not push tag '$env:TAG'"
           }
 
-          gh release create "$env:TAG" --verify-tag --target "$env:RELEASE_SHA" --title "SayIt $($env:TAG) (Fork)" --notes-file "$env:NOTES_FILE" --repo "$env:GITHUB_REPOSITORY"
+          gh release create "$env:TAG" --verify-tag --target "$env:RELEASE_SHA" --title "SayIt $($env:TAG)" --notes-file "$env:NOTES_FILE" --repo "$env:GITHUB_REPOSITORY"
           if ($LASTEXITCODE -ne 0) {
             throw "Could not create release '$env:TAG'"
           }
