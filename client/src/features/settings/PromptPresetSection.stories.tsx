@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, within } from 'storybook/test'
+import { t } from '@/i18n'
 import { setAiEnabled } from '@/stores/aiEnabled'
 import { getBuiltinPromptPresets, type PromptPreset } from '@/services/store'
 import PromptPresetSection from './PromptPresetSection'
@@ -34,11 +35,12 @@ const callbacks = {
   onStartNewPreset: () => undefined,
   onStartEditing: () => undefined,
   onEditingPresetChange: () => undefined,
-  onEditingShortcutChange: () => undefined,
   onCancelEditing: () => undefined,
   onSavePreset: () => undefined,
   onDeletePreset: () => undefined,
   onMovePreset: () => undefined,
+  onSetPresetShortcut: () => undefined,
+  onSetPresetHiddenInTray: () => undefined,
 }
 
 const aiCleanup = (enabled: boolean) => async () => {
@@ -61,9 +63,43 @@ export const ConfiguredPresets: Story = {
     activePresetId: 'storybook-meeting-notes',
     editingPreset: null,
     presetShortcuts,
-    editingShortcut: '',
     promptLanguage: 'en',
+    trayHiddenPresetIds: [],
     ...callbacks,
+  },
+}
+
+export const NoShortcuts: Story = {
+  args: {
+    presets,
+    activePresetId: 'intent',
+    editingPreset: null,
+    presetShortcuts: {},
+    promptLanguage: 'en',
+    trayHiddenPresetIds: [],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getAllByText(t('promptPreset.shortcutSet'))).toHaveLength(presets.length)
+  },
+}
+
+export const HiddenFromTray: Story = {
+  args: {
+    presets,
+    activePresetId: 'storybook-meeting-notes',
+    editingPreset: null,
+    presetShortcuts,
+    promptLanguage: 'en',
+    trayHiddenPresetIds: ['faithful'],
+    ...callbacks,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('button', {
+      name: t('promptPreset.trayShowFor', { name: t('builtinPreset.faithful') }),
+    })).toBeVisible()
   },
 }
 
@@ -73,8 +109,8 @@ export const EditingCustomOverride: Story = {
     activePresetId: 'intent',
     editingPreset: { ...customPreset },
     presetShortcuts,
-    editingShortcut: 'Alt+4',
     promptLanguage: 'uk',
+    trayHiddenPresetIds: [],
     ...callbacks,
   },
 }
@@ -90,8 +126,8 @@ export const EditingModifiedBuiltin: Story = {
       builtinPromptUpdateAvailable: true,
     },
     presetShortcuts,
-    editingShortcut: 'Alt+2',
     promptLanguage: 'en',
+    trayHiddenPresetIds: [],
     ...callbacks,
   },
 }
@@ -102,8 +138,8 @@ export const AiCleanupOff: Story = {
     activePresetId: 'storybook-meeting-notes',
     editingPreset: null,
     presetShortcuts,
-    editingShortcut: '',
     promptLanguage: 'en',
+    trayHiddenPresetIds: [],
     ...callbacks,
   },
   beforeEach: aiCleanup(false),
@@ -119,8 +155,8 @@ export const SortableCustomPresets: Story = {
     activePresetId: 'storybook-meeting-notes',
     editingPreset: null,
     presetShortcuts: sortablePresetShortcuts,
-    editingShortcut: '',
     promptLanguage: 'en',
+    trayHiddenPresetIds: [],
     ...callbacks,
   },
   play: async ({ canvasElement }) => {

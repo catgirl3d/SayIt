@@ -13,7 +13,7 @@ use tauri::{
 };
 
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
-const TRAY_MENU_WIDTH: f64 = 200.0;
+const TRAY_MENU_WIDTH: f64 = 240.0;
 /// Fixed height shared by both views; keep in sync with tray-menu.css. Chrome is 14px
 /// (margin, border, padding), leaving 135px: root needs 4*30 + 2*7 + 1px slack, the compact
 /// preset picker fits Back 26 + divider 5 + 4*26.
@@ -25,6 +25,8 @@ pub struct TrayMenuPreset {
     id: String,
     name: String,
     builtin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shortcut: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -37,13 +39,14 @@ pub struct TrayMenuSnapshot {
 
 /// Built-in presets live in the frontend, so the tray derives them from their stable ids.
 /// Custom presets come from `promptPresets`; built-in prompt overrides do not add rows.
-fn tray_presets(value: &Value) -> Vec<TrayMenuPreset> {
+fn tray_presets(value: &Value, preset_shortcuts: &Value) -> Vec<TrayMenuPreset> {
     let mut presets: Vec<TrayMenuPreset> = BUILTIN_PROMPT_IDS
         .iter()
         .map(|id| TrayMenuPreset {
             id: (*id).to_string(),
             name: String::new(),
             builtin: true,
+            shortcut: tray_shortcut(preset_shortcuts, id),
         })
         .collect();
     if let Some(rows) = value.as_array() {
@@ -65,20 +68,59 @@ fn tray_presets(value: &Value) -> Vec<TrayMenuPreset> {
                 id: id.to_string(),
                 name: name.to_string(),
                 builtin: false,
+                shortcut: tray_shortcut(preset_shortcuts, id),
             });
         }
     }
     presets
 }
 
+/// Matches the registration rule in `shortcuts.rs`: only non-empty combinations with a `+` exist
+/// as registered accelerators.
+fn tray_shortcut(preset_shortcuts: &Value, preset_id: &str) -> Option<String> {
+    preset_shortcuts
+        .get(preset_id)
+        .and_then(Value::as_str)
+        .filter(|accelerator| !accelerator.is_empty() && accelerator.contains('+'))
+        .map(str::to_string)
+}
+
+/// Hidden ids come from the settings list; a missing or malformed list hides nothing. The active
+/// preset always stays in the list so its check mark remains visible.
+fn visible_tray_presets(
+    presets: Vec<TrayMenuPreset>,
+    hidden_preset_ids: &Value,
+    active_preset_id: &str,
+) -> Vec<TrayMenuPreset> {
+    let Some(rows) = hidden_preset_ids.as_array() else {
+        return presets;
+    };
+    if !rows.iter().all(Value::is_string) {
+        return presets;
+    }
+    let hidden_ids: Vec<&str> = rows.iter().filter_map(Value::as_str).collect();
+    presets
+        .into_iter()
+        .filter(|preset| preset.id == active_preset_id || !hidden_ids.contains(&preset.id.as_str()))
+        .collect()
+}
+
 fn build_snapshot(storage: &Storage) -> TrayMenuSnapshot {
-    let presets = tray_presets(&storage.get("promptPresets", None));
     let active_preset_id = storage
         .get("activePresetId", None)
         .as_str()
         .filter(|id| !id.is_empty())
         .unwrap_or("intent")
         .to_string();
+    let presets = tray_presets(
+        &storage.get("promptPresets", None),
+        &storage.get("presetShortcuts", None),
+    );
+    let presets = visible_tray_presets(
+        presets,
+        &storage.get("trayHiddenPresetIds", None),
+        &active_preset_id,
+    );
     TrayMenuSnapshot {
         enabled: current_ai_enabled(storage),
         presets,
@@ -282,6 +324,27 @@ pub fn quit_from_tray(app: AppHandle) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::PathBuf;
+
+    #[test]
+    fn snapshot_reads_shortcuts_and_hidden_presets_from_the_settings() {
+        let storage = Storage::new(PathBuf::from(":memory:")).expect("in-memory storage");
+        for (key, value) in [
+            ("presetShortcuts", json!({ "intent": "Alt+1" })),
+            ("trayHiddenPresetIds", json!(["faithful", "casual"])),
+            ("activePresetId", json!("casual")),
+        ] {
+            storage.set(key, &value).expect("save setting");
+        }
+
+        let snapshot = build_snapshot(&storage);
+
+        let find = |id: &str| snapshot.presets.iter().find(|preset| preset.id == id);
+        let intent = find("intent").expect("visible preset");
+        assert_eq!(intent.shortcut.as_deref(), Some("Alt+1"));
+        assert!(find("faithful").is_none());
+        assert!(find("casual").is_some());
+    }
 
     #[test]
     fn tray_presets_lists_builtins_first_and_skips_builtin_overrides() {
@@ -291,7 +354,7 @@ mod tests {
             { "id": "custom-one", "name": "Meeting notes", "systemPrompt": "Custom prompt" }
         ]);
 
-        let list = tray_presets(&presets);
+        let list = tray_presets(&presets, &Value::Null);
 
         assert_eq!(list.len(), BUILTIN_PROMPT_IDS.len() + 1);
         assert_eq!(list[0].id, "intent");
@@ -315,10 +378,128 @@ mod tests {
             json!("broken"),
             json!([1, null, { "name": "missing id" }]),
         ] {
-            let list = tray_presets(&value);
+            let list = tray_presets(&value, &Value::Null);
 
             assert_eq!(list.len(), BUILTIN_PROMPT_IDS.len());
             assert!(list.iter().all(|preset| preset.builtin));
+        }
+    }
+
+    #[test]
+    fn tray_presets_attach_shortcuts_to_builtin_and_custom_presets() {
+        let presets = json!([
+            { "id": "custom-one", "name": "Meeting notes", "systemPrompt": "Custom prompt" }
+        ]);
+        let shortcuts = json!({
+            "intent": "Alt+1",
+            "custom-one": "Ctrl+Shift+2"
+        });
+
+        let list = tray_presets(&presets, &shortcuts);
+
+        assert_eq!(list[0].id, "intent");
+        assert_eq!(list[0].shortcut.as_deref(), Some("Alt+1"));
+        let custom = list.last().expect("custom preset");
+        assert_eq!(custom.id, "custom-one");
+        assert_eq!(custom.shortcut.as_deref(), Some("Ctrl+Shift+2"));
+        assert!(
+            list.iter()
+                .filter(|preset| preset.id != "intent" && preset.id != "custom-one")
+                .all(|preset| preset.shortcut.is_none())
+        );
+
+        let with_shortcut = serde_json::to_value(&list[0]).expect("serialize preset");
+        assert_eq!(with_shortcut.get("shortcut"), Some(&json!("Alt+1")));
+        let without_shortcut = serde_json::to_value(&list[1]).expect("serialize preset");
+        assert!(without_shortcut.get("shortcut").is_none());
+    }
+
+    #[test]
+    fn tray_presets_ignore_empty_and_single_key_shortcuts() {
+        let presets = json!([
+            { "id": "custom-one", "name": "Meeting notes", "systemPrompt": "Custom prompt" }
+        ]);
+        let shortcuts = json!({ "intent": "", "custom-one": "Alt" });
+
+        let list = tray_presets(&presets, &shortcuts);
+
+        assert!(list.iter().all(|preset| preset.shortcut.is_none()));
+    }
+
+    #[test]
+    fn tray_presets_ignore_malformed_shortcut_maps() {
+        let presets = json!([
+            { "id": "custom-one", "name": "Meeting notes", "systemPrompt": "Custom prompt" }
+        ]);
+        for shortcuts in [
+            json!(["Alt+1"]),
+            json!("broken"),
+            Value::Null,
+            json!({ "intent": 42 }),
+            json!({ "custom-one": { "keys": "Alt+1" } }),
+        ] {
+            let list = tray_presets(&presets, &shortcuts);
+            assert!(list.iter().all(|preset| preset.shortcut.is_none()));
+        }
+    }
+
+    #[test]
+    fn visible_tray_presets_hides_listed_presets_except_the_active_one() {
+        let presets = vec![
+            TrayMenuPreset {
+                id: "intent".to_string(),
+                name: String::new(),
+                builtin: true,
+                shortcut: None,
+            },
+            TrayMenuPreset {
+                id: "faithful".to_string(),
+                name: String::new(),
+                builtin: true,
+                shortcut: None,
+            },
+            TrayMenuPreset {
+                id: "custom-one".to_string(),
+                name: "Meeting notes".to_string(),
+                builtin: false,
+                shortcut: None,
+            },
+        ];
+        let hidden = json!(["faithful", "custom-one"]);
+
+        let visible = visible_tray_presets(presets.clone(), &hidden, "faithful");
+        let ids: Vec<&str> = visible.iter().map(|preset| preset.id.as_str()).collect();
+        assert_eq!(ids, vec!["intent", "faithful"]);
+
+        let visible = visible_tray_presets(presets.clone(), &hidden, "intent");
+        let ids: Vec<&str> = visible.iter().map(|preset| preset.id.as_str()).collect();
+        assert_eq!(ids, vec!["intent"]);
+    }
+
+    #[test]
+    fn visible_tray_presets_ignores_missing_or_malformed_hidden_lists() {
+        let presets = vec![
+            TrayMenuPreset {
+                id: "intent".to_string(),
+                name: String::new(),
+                builtin: true,
+                shortcut: None,
+            },
+            TrayMenuPreset {
+                id: "faithful".to_string(),
+                name: String::new(),
+                builtin: true,
+                shortcut: None,
+            },
+        ];
+        for hidden in [
+            Value::Null,
+            json!({}),
+            json!("broken"),
+            json!(["faithful", 1]),
+        ] {
+            let visible = visible_tray_presets(presets.clone(), &hidden, "intent");
+            assert_eq!(visible.len(), presets.len());
         }
     }
 }

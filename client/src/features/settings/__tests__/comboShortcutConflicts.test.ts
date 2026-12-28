@@ -77,3 +77,27 @@ describe('loadComboShortcutConflict', () => {
     await expect(loadComboShortcutConflict('CommandOrControl+Shift+T', 'translate')).resolves.toBeNull()
   })
 })
+
+describe('loadComboShortcutConflict for a preset', () => {
+  beforeEach(() => {
+    mocks.settings.clear()
+    mocks.getPresetShortcuts.mockResolvedValue({ intent: 'Alt+1' })
+    mocks.settings.set('shortcutPTT', 'ControlLeft+KeyP')
+    mocks.settings.set('shortcutHandsFree', 'Alt+Shift+H')
+    mocks.settings.set('shortcutToggleAi', 'Ctrl+Shift+A')
+    mocks.settings.set('shortcutAsk', 'CommandOrControl+K')
+    mocks.settings.set('shortcutTranslate', 'CommandOrControl+Shift+T')
+  })
+
+  it('finds a hit for each of the five slots', async () => {
+    await expect(loadComboShortcutConflict('CommandOrControl+P', 'preset')).resolves.toBe('settings.shortcuts.conflictPtt')
+    await expect(loadComboShortcutConflict('Shift+Alt+H', 'preset')).resolves.toBe('settings.shortcuts.conflictHandsFree')
+    await expect(loadComboShortcutConflict('Control+Shift+A', 'preset')).resolves.toBe('settings.shortcuts.conflictAiToggle')
+    await expect(loadComboShortcutConflict('CommandOrControl+K', 'preset')).resolves.toBe('settings.shortcuts.conflictAsk')
+    await expect(loadComboShortcutConflict('CommandOrControl+Shift+T', 'preset')).resolves.toBe('settings.shortcuts.conflictTranslate')
+  })
+
+  it('does not treat another preset shortcut as a conflict', async () => {
+    await expect(loadComboShortcutConflict('Alt+1', 'preset')).resolves.toBeNull()
+  })
+})

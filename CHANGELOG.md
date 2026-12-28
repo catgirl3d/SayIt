@@ -10,7 +10,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### AI Processing
 - In Server mode, when the server doesn't provide AI processing but AI processing is on, SayIt now says so: a short notice after the text is inserted and a banner on Home that leads to AI services. The AI services page no longer claims that the server does the AI processing in that case.
 - Context awareness now works in Notepad++. Dictation follows the text around the cursor, and a command such as "translate" replaces the selected text. For a column, several selections, a read-only file or a file in ANSI encoding, the result appears in a card instead.
-- The tray menu now shows the active AI processing preset; click it to pick another from a compact list, for example to switch from cleanup to translation without opening the main window.
+- The tray menu now shows the active AI processing preset; click it to pick another from a compact list, for example to switch from cleanup to translation without opening the main window. Presets that have a shortcut show it in the list, and the eye button next to a preset on the AI processing page hides it from the tray menu.
 
 #### Computer subtitles
 - Computer subtitles can use their own speech recognition, separate from dictation: choose Auto (follow the Voice engine), a downloaded local model, or a cloud service in the new Recognition engine selector. Auto shows the engine that subtitles will follow.
@@ -22,6 +22,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Open the new Translate page and set a shortcut, then select text in any app and press it. The translation replaces the selected text, or appears in a card when the text can't be edited. You choose which language to translate into, and which one to use when the text is already in that language. The original and the translation are kept in History, and the Translate page lists your recent translations. It uses your AI service, and you don't need to say anything.
 
 ### Changed
+#### AI Processing
+- Shortcuts that switch AI presets are now easy to find: set them right in the preset list on the AI processing page, or on the Shortcuts page. Before, the field was hidden in the preset editor.
+
 #### Computer subtitles
 - The output device for computer subtitles is now chosen in the page's Settings card instead of the main start row.
 
@@ -38,6 +41,8 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Commands for selected text, such as "translate", now also work on text you can't edit, for example on web pages and in chats. The result appears in a card that stays until you close it. Before, SayIt often missed such a selection, and nothing visible happened.
 - Commands for selected text are now always processed by AI, even when "Skip AI processing for short speech" is on.
 - With context awareness on, SayIt no longer types over a selection of more than 6,000 characters, which is too long for a command such as "translate". The selected text stays as it is, and a card shows what you said, so you can copy it.
+- The notice about a switched AI preset now shows the preset's name in your interface language, and says so when AI processing is off.
+- SayIt now warns you when the shortcut you choose for an AI preset is already used for push to talk or for turning AI processing on or off.
 
 #### Computer subtitles
 - Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.
@@ -48,6 +53,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Desktop Client
 - The icon chosen in Appearance now also works in the installed app: before, the taskbar kept showing the icon with the dark square. The choice applies to the Start menu, desktop and pinned taskbar shortcuts too.
 - Dictation starts faster and no longer stalls when the app you dictate into is busy: the overlay, the ready tone and recognition start right away, and your first words are kept.
+- Shortcuts with a letter can now be set while a Ukrainian or another non-Latin keyboard layout is on, and so can shortcuts with Shift and a digit. Before, SayIt said that another program may already use the combination.
 
 ## v0.4.2 — 2026-12-19
 

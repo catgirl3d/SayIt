@@ -1908,6 +1908,32 @@ describe('recorder settings cache', () => {
     await cancelRealRecording(recorder, testSeam(recorder).activeRunId)
   })
 
+  it.each([
+    { aiEnabled: true, key: 'overlay.toastPresetSwitched' as const },
+    { aiEnabled: false, key: 'overlay.toastPresetSwitchedAiOff' as const },
+  ])('shows a built-in preset under its translated name when aiEnabled is $aiEnabled', async ({ aiEnabled, key }) => {
+    configureRealPromptFixture()
+    setLocale('uk')
+    harness.settings.set('aiEnabled', aiEnabled)
+    harness.promptPresets = [{ id: 'faithful', name: 'Faithful cleanup', systemPrompt: 'Base', builtin: true }]
+    const recorder = new RecorderOrchestrator()
+    await recorder.init()
+    harness.invoke.mockClear()
+
+    harness.listeners.get('switch-preset')?.({ payload: { presetId: 'faithful' } })
+
+    await vi.waitFor(() => expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: uk[key].replace('{name}', uk['builtinPreset.faithful']),
+    }))
+    expect(harness.runtimeEvents).toHaveBeenCalledWith(
+      'info',
+      'recorder',
+      'Cleanup preset switched',
+      { presetId: 'faithful', name: 'Faithful cleanup' },
+    )
+  })
+
   it('keeps the active preset and warns when a shortcut target does not exist', async () => {
     configureRealPromptFixture()
     harness.promptPresets = [{ id: 'intent', name: 'Intent', systemPrompt: 'Base', builtin: true }]

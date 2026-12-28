@@ -76,6 +76,7 @@ import { PreparedMicPlan } from './preparedMicPlan'
 import { RecordingAccumulator } from './recordingAccumulator'
 import { PreStartAudioBuffer } from './preStartAudio'
 import { t } from '@/i18n'
+import { promptPresetDisplayName } from '@/i18n/displayNames'
 import { describeProviderError } from '@/lib/errorMessages'
 import { type TextContextLog } from '../contextAware'
 
@@ -262,7 +263,7 @@ export class RecorderOrchestrator {
       this.settings.setActivePresetId(presetId)
       setActivePresetKnown(presetId, target.name)
       if (this.state === 'idle' && !this.admission.subtitlesActive) {
-        this.overlayService.showPresetSwitched(target.name)
+        this.overlayService.showPresetSwitched(promptPresetDisplayName(target), this.settings.current.aiEnabled)
       }
       addRuntimeEvent('info', 'recorder', 'Cleanup preset switched', { presetId, name: target.name })
       // Save in the background, so the UI feedback does not wait for it.

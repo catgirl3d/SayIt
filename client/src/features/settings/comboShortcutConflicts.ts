@@ -40,24 +40,27 @@ export function findComboShortcutConflict(
   return null
 }
 
-/** The message key for a new Ask AI or translate combination that is already taken, or null. */
+/**
+ * The message key for a new Ask AI, translate or preset combination that is already taken, or null.
+ * For a preset, another preset's own combination is not a conflict: the latest assignment wins.
+ */
 export async function loadComboShortcutConflict(
   candidate: string,
-  own: 'ask' | 'translate',
+  own: 'ask' | 'translate' | 'preset',
 ): Promise<TranslationKey | null> {
-  const [ptt, handsFree, aiToggle, other, presetShortcuts] = await Promise.all([
+  const [ptt, handsFree, aiToggle, ask, translate, presetShortcuts] = await Promise.all([
     getSetting<string>('shortcutPTT'),
     getSetting<string>('shortcutHandsFree'),
     getSetting<string>('shortcutToggleAi'),
-    getSetting<string>(own === 'ask' ? 'shortcutTranslate' : 'shortcutAsk'),
-    getPresetShortcuts(),
+    getSetting<string>('shortcutAsk'),
+    getSetting<string>('shortcutTranslate'),
+    own === 'preset' ? Promise.resolve<Record<string, string>>({}) : getPresetShortcuts(),
   ])
-  const conflict = findComboShortcutConflict(candidate, {
-    ptt,
-    handsFree,
-    aiToggle,
-    ...(own === 'ask' ? { translate: other } : { ask: other }),
-    presetShortcuts,
-  })
+  const assignments: ComboShortcutAssignments = own === 'ask'
+    ? { ptt, handsFree, aiToggle, translate, presetShortcuts }
+    : own === 'translate'
+      ? { ptt, handsFree, aiToggle, ask, presetShortcuts }
+      : { ptt, handsFree, aiToggle, ask, translate, presetShortcuts }
+  const conflict = findComboShortcutConflict(candidate, assignments)
   return conflict ? CONFLICT_MESSAGE_KEYS[conflict] : null
 }

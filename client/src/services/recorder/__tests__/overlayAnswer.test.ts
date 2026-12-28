@@ -172,7 +172,7 @@ describe('overlay answer card', () => {
   })
 
   it.each([
-    { name: 'the preset switch', confirm: (overlay: OverlayService) => overlay.showPresetSwitched('Fast') },
+    { name: 'the preset switch', confirm: (overlay: OverlayService) => overlay.showPresetSwitched('Fast', true) },
     { name: 'the AI cleanup toggle', confirm: (overlay: OverlayService) => overlay.showAiCleanupToggled(true) },
   ])('keeps the card when a shortcut asks to confirm $name', async ({ confirm }) => {
     const overlay = new OverlayService(() => 0)

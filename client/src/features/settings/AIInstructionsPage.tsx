@@ -13,8 +13,6 @@ import {
   setActivePresetCache,
   setPromptPresetsCache,
 } from '@/services/recorder'
-import * as bridge from '@/services/bridge'
-import { sameAccelerator } from '@/lib/shortcutKeys'
 import { useActivePreset } from '@/hooks/useActivePreset'
 import { refreshActivePreset, setActivePresetKnown } from '@/stores/activePreset'
 import {
@@ -22,12 +20,9 @@ import {
   getBuiltinPromptLanguage,
   getPromptPresets,
   moveCustomPromptPreset,
-  getPresetShortcuts,
-  getSetting,
   savePromptPreset,
   setActivePresetId,
   setBuiltinPromptLanguage,
-  setPresetShortcuts,
   type BuiltinPromptLanguage,
   type PromptPreset,
 } from '@/services/store'
@@ -36,6 +31,8 @@ import HotwordPromptInjectToggle from './HotwordPromptInjectToggle'
 import ContextAwareSection from './ContextAwareSection'
 import AppPromptRulesSection from './AppPromptRulesSection'
 import PromptPresetSection from './PromptPresetSection'
+import { usePresetShortcuts } from './usePresetShortcuts'
+import { useTrayHiddenPresets } from './useTrayHiddenPresets'
 import { useT } from '@/i18n/useT'
 
 export default function AIInstructionsPage() {
@@ -47,9 +44,8 @@ export default function AIInstructionsPage() {
   const activePresetId = activePreset.id
   const [editingPreset, setEditingPreset] = useState<PromptPreset | null>(null)
   const [appPromptRules, setAppPromptRules] = useState<AppPromptRule[]>([])
-  // 编辑中的快捷键草稿：保存时才落库（取消不留痕，见 PromptPresetSection 的说明）
-  const [editingShortcut, setEditingShortcut] = useState('')
-  const [presetShortcuts, setPresetShortcutsState] = useState<Record<string, string>>({})
+  const { presetShortcuts, setPresetShortcut } = usePresetShortcuts()
+  const { trayHiddenPresetIds, setPresetHiddenInTray } = useTrayHiddenPresets()
 
   useEffect(() => {
     void getBuiltinPromptLanguage().then(async (language) => {
@@ -58,7 +54,6 @@ export default function AIInstructionsPage() {
       setPresets(loadedPresets)
     })
     getAppPromptRules().then(setAppPromptRules)
-    getPresetShortcuts().then(setPresetShortcutsState)
     void refreshActivePreset()
   }, [])
 
@@ -74,7 +69,6 @@ export default function AIInstructionsPage() {
       setPresets(nextPresets)
       setPromptPresetsCache(nextPresets)
       setEditingPreset(null)
-      setEditingShortcut('')
       await refreshActivePreset()
     } catch (error) {
       console.error('[AIInstructionsPage] Failed to switch built-in prompt language:', error)
@@ -89,38 +83,6 @@ export default function AIInstructionsPage() {
     }
   }
 
-  // A preset shortcut must not match the push-to-talk, hands-free, Ask AI or translate shortcut,
-  // otherwise one keypress triggers two features. Duplicate preset assignments are intentionally
-  // left alone: handleSetPresetShortcut clears the previous preset so the latest assignment wins.
-  const validatePresetShortcut = async (value: string): Promise<string | null> => {
-    if (!value) return null
-    const ptt = await getSetting<string>('shortcutPTT')
-    const handsFree = await getSetting<string>('shortcutHandsFree')
-    const ask = await getSetting<string>('shortcutAsk')
-    const translate = await getSetting<string>('shortcutTranslate')
-    if (value === ptt) return t('aiInstructions.conflictPtt')
-    if (value === handsFree) return t('aiInstructions.conflictHandsFree')
-    if (sameAccelerator(value, ask)) return t('aiInstructions.conflictAsk')
-    if (sameAccelerator(value, translate)) return t('aiInstructions.conflictTranslate')
-    return null
-  }
-
-  const handleSetPresetShortcut = async (presetId: string, accel: string) => {
-    const next: Record<string, string> = { ...presetShortcuts }
-    if (!accel) {
-      delete next[presetId]
-    } else {
-      // 保证组合键唯一：若其它预设已占用同一组合键，先清除，避免注册冲突
-      for (const key of Object.keys(next)) {
-        if (next[key] === accel) delete next[key]
-      }
-      next[presetId] = accel
-    }
-    setPresetShortcutsState(next)
-    await setPresetShortcuts(next)
-    bridge.notifyShortcutsChanged()
-  }
-
   const handleSelectPreset = (id: string) => {
     // 立即更新 UI 与录音器缓存（无 IPC），持久化写入放到后台，避免快速切换时卡顿
     const target = presets.find((p) => p.id === id)
@@ -131,16 +93,11 @@ export default function AIInstructionsPage() {
 
   const handleSavePreset = async (preset: PromptPreset) => {
     await savePromptPreset(preset)
-    // 快捷键在这一刻才写入：草稿期间不动库，取消就当没发生过
-    if ((presetShortcuts[preset.id] || '') !== editingShortcut) {
-      await handleSetPresetShortcut(preset.id, editingShortcut)
-    }
     const nextPresets = await getPromptPresets()
     setPresets(nextPresets)
     setPromptPresetsCache(nextPresets)
     setEditingPreset(null)
-    setEditingShortcut('')
-    // 名称可能已修改，刷新当前预设状态（标题栏/高亮）
+    // The name may have changed, so refresh the active preset state (title bar/highlight).
     await refreshActivePreset()
   }
 
@@ -149,14 +106,9 @@ export default function AIInstructionsPage() {
     const nextPresets = await getPromptPresets()
     setPresets(nextPresets)
     setPromptPresetsCache(nextPresets)
-    // 清除该预设的快捷键映射，避免残留注册
-    if (presetShortcuts[id]) {
-      const next = { ...presetShortcuts }
-      delete next[id]
-      setPresetShortcutsState(next)
-      await setPresetShortcuts(next)
-      bridge.notifyShortcutsChanged()
-    }
+    // Clear the deleted preset's shortcut so no stale registration remains.
+    await setPresetShortcut(id, '')
+    await setPresetHiddenInTray(id, false)
     if (id === activePresetId) {
       await setActivePresetId('intent')
       await refreshPreset()
@@ -170,18 +122,14 @@ export default function AIInstructionsPage() {
       name: '',
       systemPrompt: '',
     })
-    setEditingShortcut('')
   }
 
-  /** 开始编辑：把该模式已有的快捷键读进草稿 */
   const handleStartEditing = (preset: PromptPreset) => {
     setEditingPreset(preset)
-    setEditingShortcut(presetShortcuts[preset.id] || '')
   }
 
   const handleCancelEditing = () => {
     setEditingPreset(null)
-    setEditingShortcut('')
   }
 
   const handleMovePreset = async (from: number, to: number) => {
@@ -279,20 +227,24 @@ export default function AIInstructionsPage() {
           activePresetId={activePresetId}
           editingPreset={editingPreset}
           presetShortcuts={presetShortcuts}
-          editingShortcut={editingShortcut}
           promptLanguage={promptLanguage}
           promptLanguageChanging={promptLanguageChanging}
-          validateShortcut={validatePresetShortcut}
           onSelectPreset={handleSelectPreset}
           onPromptLanguageChange={handlePromptLanguageChange}
           onStartNewPreset={handleNewPreset}
           onStartEditing={handleStartEditing}
           onEditingPresetChange={setEditingPreset}
-          onEditingShortcutChange={setEditingShortcut}
           onCancelEditing={handleCancelEditing}
           onSavePreset={handleSavePreset}
           onDeletePreset={handleDeletePreset}
           onMovePreset={handleMovePreset}
+          onSetPresetShortcut={(presetId, accelerator) => {
+            void setPresetShortcut(presetId, accelerator)
+          }}
+          trayHiddenPresetIds={trayHiddenPresetIds}
+          onSetPresetHiddenInTray={(presetId, hidden) => {
+            void setPresetHiddenInTray(presetId, hidden)
+          }}
         />
 
         <AppPromptRulesSection

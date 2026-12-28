@@ -49,18 +49,19 @@ function renderSection(presets: PromptPreset[], overrides: Partial<SectionProps>
     activePresetId: 'intent',
     editingPreset: null,
     presetShortcuts: {},
-    editingShortcut: '',
     promptLanguage: 'en',
     onSelectPreset: vi.fn(),
     onPromptLanguageChange: vi.fn(),
     onStartNewPreset: vi.fn(),
     onStartEditing: vi.fn(),
     onEditingPresetChange: vi.fn(),
-    onEditingShortcutChange: vi.fn(),
     onCancelEditing: vi.fn(),
     onSavePreset: vi.fn(),
     onDeletePreset: vi.fn(),
     onMovePreset: vi.fn(),
+    onSetPresetShortcut: vi.fn(),
+    trayHiddenPresetIds: [],
+    onSetPresetHiddenInTray: vi.fn(),
     ...overrides,
   }
   return { props, ...render(<PromptPresetSection {...props} />) }
@@ -148,6 +149,65 @@ describe('PromptPresetSection sortable handles', () => {
     expect(onMovePreset).toHaveBeenCalledWith(0, 1)
     expect(onMovePreset).toHaveBeenCalledWith(1, 0)
     expect(onMovePreset).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives every built-in and custom row a shortcut control without selecting the row', () => {
+    const onSelectPreset = vi.fn()
+    const onSetPresetShortcut = vi.fn()
+    renderSection([...builtinPresets, customPresetA], {
+      presetShortcuts: { intent: 'Alt+1' },
+      onSelectPreset,
+      onSetPresetShortcut,
+    })
+
+    const intentName = t('builtinPreset.intent')
+    expect(screen.getByRole('button', {
+      name: t('promptPreset.shortcutChangeFor', { name: intentName, shortcut: 'Alt + 1' }),
+    })).toBeTruthy()
+    for (const name of [t('builtinPreset.faithful'), customPresetA.name]) {
+      expect(screen.getByRole('button', {
+        name: t('promptPreset.shortcutSetFor', { name }),
+      })).toBeTruthy()
+    }
+
+    fireEvent.click(screen.getByRole('button', {
+      name: t('promptPreset.shortcutClearFor', { name: intentName }),
+    }))
+
+    expect(onSelectPreset).not.toHaveBeenCalled()
+    expect(onSetPresetShortcut).toHaveBeenCalledWith('intent', '')
+  })
+
+  it('offers hiding a shown preset and showing a hidden one without selecting the row', async () => {
+    const onSelectPreset = vi.fn()
+    const onSetPresetHiddenInTray = vi.fn()
+    renderSection([...builtinPresets, customPresetA], {
+      trayHiddenPresetIds: ['faithful'],
+      onSelectPreset,
+      onSetPresetHiddenInTray,
+    })
+
+    const intentName = t('builtinPreset.intent')
+    const faithfulName = t('builtinPreset.faithful')
+    const hideIntent = screen.getByRole('button', {
+      name: t('promptPreset.trayHideFor', { name: intentName }),
+    })
+    expect(hideIntent.querySelector('.lucide-eye')).not.toBeNull()
+    fireEvent.mouseEnter(hideIntent.parentElement as HTMLElement)
+    expect(await screen.findByText(t('promptPreset.trayShown'))).toBeTruthy()
+    fireEvent.click(hideIntent)
+    expect(onSetPresetHiddenInTray).toHaveBeenCalledWith('intent', true)
+    expect(onSelectPreset).not.toHaveBeenCalled()
+
+    const showFaithful = screen.getByRole('button', {
+      name: t('promptPreset.trayShowFor', { name: faithfulName }),
+    })
+    expect(showFaithful.querySelector('.lucide-eye-off')).not.toBeNull()
+    fireEvent.mouseEnter(showFaithful.parentElement as HTMLElement)
+    expect(await screen.findByText(t('promptPreset.trayHidden'))).toBeTruthy()
+    fireEvent.click(showFaithful)
+    expect(onSetPresetHiddenInTray).toHaveBeenCalledWith('faithful', false)
+    expect(onSelectPreset).not.toHaveBeenCalled()
   })
 
   it('selects a built-in row from its spacer and keeps handle clicks from selecting', () => {

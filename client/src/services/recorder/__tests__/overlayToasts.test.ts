@@ -48,7 +48,7 @@ describe('overlay toasts', () => {
 
   it('shows the preset-switch toast and auto-hides it after 1600ms', async () => {
     const overlay = new OverlayService(() => 0)
-    overlay.showPresetSwitched('Fast')
+    overlay.showPresetSwitched('Fast', true)
 
     expect(payloads('present_overlay')).toHaveLength(1)
     expect(latestPayload('present_overlay')).toMatchObject({
@@ -61,6 +61,24 @@ describe('overlay toasts', () => {
     expect(hideCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(1)
     expect(hideCount()).toBe(0)
+    expect(latestPayload('update_overlay_state')).toMatchObject({ state: 'toast', exit: true })
+    await vi.advanceTimersByTimeAsync(OVERLAY_EXIT_HIDE_DELAY_MS)
+    expect(hideCount()).toBe(1)
+  })
+
+  it('says AI processing is off in the preset-switch toast and hides it after 2400ms', async () => {
+    const overlay = new OverlayService(() => 0)
+    overlay.showPresetSwitched('Fast', false)
+
+    expect(latestPayload('present_overlay')).toMatchObject({
+      state: 'toast',
+      toastText: t('overlay.toastPresetSwitchedAiOff', { name: 'Fast' }),
+      toastTone: 'info',
+    })
+
+    await vi.advanceTimersByTimeAsync(2399)
+    expect(hideCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
     expect(latestPayload('update_overlay_state')).toMatchObject({ state: 'toast', exit: true })
     await vi.advanceTimersByTimeAsync(OVERLAY_EXIT_HIDE_DELAY_MS)
     expect(hideCount()).toBe(1)
@@ -200,7 +218,7 @@ describe('overlay toasts', () => {
     overlay.showWaiting()
     overlay.startListeningTicker()
     overlay.showThinking(10)
-    overlay.showPresetSwitched('Fast')
+    overlay.showPresetSwitched('Fast', true)
     overlay.showError('Audio capture failed')
 
     const basePayloads = [
