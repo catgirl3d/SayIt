@@ -31,7 +31,16 @@ export function eventToAccelerator(event: KeyboardEvent): string | null {
     Tab: 'Tab',
   }
 
-  const mapped = keyMap[key] || (key.length === 1 ? key.toUpperCase() : key)
+  let mapped = keyMap[key] || (key.length === 1 ? key.toUpperCase() : key)
+  const digit = /^Digit([0-9])$/.exec(event.code)
+  if (digit && !/^[0-9]$/.test(key)) {
+    mapped = digit[1]
+  } else {
+    const letter = /^Key([A-Z])$/.exec(event.code)
+    if (letter && key.length === 1 && key.charCodeAt(0) > 0x7f) {
+      mapped = letter[1]
+    }
+  }
   parts.push(mapped)
   return parts.length >= 2 ? parts.join('+') : null
 }
