@@ -36,7 +36,7 @@ describe('AiServiceRow', () => {
     mocks.loadAiProfiles.mockReset().mockResolvedValue({ profiles: [active, other], activeId: 'p-active' })
   })
 
-  it('names the active service while none is chosen', async () => {
+  it('names the active provider while none is chosen', async () => {
     renderRow()
 
     expect((await trigger()).textContent).toContain(followText('gpt-active'))
@@ -45,7 +45,7 @@ describe('AiServiceRow', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('saves another service and goes back to the active one', async () => {
+  it('saves another provider and goes back to the active one', async () => {
     renderRow()
     fireEvent.click(await trigger())
     fireEvent.click(screen.getByRole('button', { name: /^gpt-other/ }))
@@ -58,7 +58,7 @@ describe('AiServiceRow', () => {
     await waitFor(() => expect(mocks.setSetting).toHaveBeenLastCalledWith('feature.aiProfileId', ''))
   })
 
-  it('names the new active service after it changes on the AI services page', async () => {
+  it('names the new active provider after it changes on the AI providers page', async () => {
     renderRow()
     await trigger()
 
@@ -68,7 +68,7 @@ describe('AiServiceRow', () => {
     await waitFor(async () => expect((await trigger()).textContent).toContain(followText('gpt-other')))
   })
 
-  it('offers setup instead of an empty list when there are no services', async () => {
+  it('offers setup instead of an empty list when there are no providers', async () => {
     mocks.loadAiProfiles.mockResolvedValue({ profiles: [], activeId: '' })
     renderRow()
 
@@ -78,8 +78,8 @@ describe('AiServiceRow', () => {
   })
 
   it.each([
-    { name: 'the active service', saved: '', activeId: 'p-broken' },
-    { name: 'the chosen service', saved: 'p-broken', activeId: 'p-active' },
+    { name: 'the active provider', saved: '', activeId: 'p-broken' },
+    { name: 'the chosen provider', saved: 'p-broken', activeId: 'p-active' },
   ])('warns when $name is incomplete and links to setup', async ({ saved, activeId }) => {
     mocks.getSetting.mockResolvedValue(saved)
     mocks.loadAiProfiles.mockResolvedValue({ profiles: [active, incomplete], activeId })
@@ -90,7 +90,7 @@ describe('AiServiceRow', () => {
     expect(await trigger()).toBeTruthy()
   })
 
-  it('says that the active service is used after the chosen one was removed', async () => {
+  it('says that the active provider is used after the chosen one was removed', async () => {
     mocks.getSetting.mockResolvedValue('p-removed')
     renderRow()
 
@@ -109,7 +109,7 @@ describe('AiServiceRow', () => {
     expect((await trigger()).textContent).toContain(followText('gpt-active'))
   })
 
-  it('does not claim that no service is set up when the list cannot be read, and Retry recovers', async () => {
+  it('does not claim that no provider is set up when the list cannot be read, and Retry recovers', async () => {
     mocks.loadAiProfiles.mockRejectedValue(new Error('storage unavailable'))
     renderRow()
 

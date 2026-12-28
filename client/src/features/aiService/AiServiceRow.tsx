@@ -8,16 +8,16 @@ import { isProfileComplete } from '@/services/settings/aiProviderCatalog'
 import { chosenAiServiceOptions, followAiServiceOption } from './aiServiceOptions'
 import type { AiServiceChoice } from './useAiServiceChoice'
 
-/** Picks the AI service for a feature that always runs on one of the user's own services. */
+/** Picks the AI provider for a feature that always runs on one of the user's own providers. */
 export default function AiServiceRow({
   choice,
   description,
   missingText,
 }: {
   choice: AiServiceChoice
-  /** What the feature does with the service. */
+  /** What the feature does with the provider. */
   description: string
-  /** Shown instead of the description while there are no services at all. */
+  /** Shown instead of the description while there are no providers at all. */
   missingText: string
 }) {
   const t = useT()

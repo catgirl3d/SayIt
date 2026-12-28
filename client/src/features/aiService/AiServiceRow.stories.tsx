@@ -63,7 +63,7 @@ export const ChooseService: Story = {
   play: async ({ canvasElement }) => {
     await userEvent.click(await trigger(canvasElement))
     const body = within(document.body)
-    // A service that cannot run yet is not offered.
+    // A provider that cannot run yet is not offered.
     await expect(body.queryByRole('button', { name: /^gpt-4o/ })).toBeNull()
     await userEvent.click(body.getByRole('button', { name: /^gpt-5-mini/ }))
 

@@ -1,4 +1,4 @@
-// Selection-edit service resolution: one saved AI service can be dedicated to editing
+// Selection-edit service resolution: one saved AI provider can be dedicated to editing
 // selected text by voice (rewrite, translate, ask) instead of the active dictation service.
 //
 // The snapshot is request-only state captured at recording start: profile edits or deletions

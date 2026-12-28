@@ -155,7 +155,7 @@ export const SelectionModelRemoved: Story = {
     tauri: { settings: { ...baseSettings, contextSelectionAiProfileId: 'ai-storybook-removed' } },
   },
   play: async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText(/this ai service was removed/i)).toBeVisible()
+    await expect(await within(canvasElement).findByText(/this ai provider was removed/i)).toBeVisible()
   },
 }
 
@@ -164,7 +164,7 @@ export const SelectionModelIncomplete: Story = {
     tauri: { settings: { ...baseSettings, contextSelectionAiProfileId: profiles[1].id } },
   },
   play: async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText(/this ai service is incomplete/i)).toBeVisible()
+    await expect(await within(canvasElement).findByText(/this ai provider is incomplete/i)).toBeVisible()
   },
 }
 
@@ -175,7 +175,7 @@ export const NoAiServices: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText(/add a model in ai services/i)).toBeVisible()
+    await expect(await within(canvasElement).findByText(/add a model in ai providers/i)).toBeVisible()
   },
 }
 

@@ -174,7 +174,7 @@ function ProviderPickers({
       {aiVisible && (
         <div className="grid gap-3 border-t border-border/60 pt-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:items-center md:gap-6">
           <div className="min-w-0 space-y-1">
-            <label id="subtitle-ai-provider-label" className="text-sm font-medium">{t('systemAudio.aiProvider')}</label>
+            <label id="subtitle-ai-provider-label" className="text-sm font-medium">{t('aiChoice.label')}</label>
             <p className="text-xs leading-5 text-muted-foreground">{t('systemAudio.aiProviderHint')}</p>
           </div>
           <div className="min-w-0 space-y-1.5">
@@ -241,7 +241,7 @@ export default function SystemAudio() {
   const [asrActiveId, setAsrActiveId] = useState('')
   const [dictationModelId, setDictationModelId] = useState('')
   const [localModels, setLocalModels] = useState<InstalledLocalModel[]>([])
-  // Per-page translation choice. Empty means "follow the active AI service".
+  // Per-page translation choice. Empty means "follow the active AI provider".
   const [aiProfiles, setAiProfiles] = useState<AiProfile[]>([])
   const [aiActiveId, setAiActiveId] = useState('')
   const [aiProfileId, setAiProfileId] = useState('')
@@ -316,7 +316,7 @@ export default function SystemAudio() {
     : ''
   const localModelMissing = localModelChoice && asrChoicesReady && localModelsReady && localModelsError === ''
     && (localModelId === '' || !localModels.some((model) => model.id === localModelId))
-  // Only an explicit choice can be blocked here. Following the active AI service keeps the
+  // Only an explicit choice can be blocked here. Following the active AI provider keeps the
   // existing fallback: an incomplete profile produces untranslated captions and a notice
   // instead of preventing the whole subtitle session from starting.
   const aiProfileMissing = !asrOnlyTest && aiProfileId !== ''
@@ -556,7 +556,7 @@ export default function SystemAudio() {
       },
       (reason) => {
         if (!isCurrent()) return
-        addRuntimeEvent('warn', 'system-audio', 'Failed to load AI services for subtitle controls', { error: String(reason) })
+        addRuntimeEvent('warn', 'system-audio', 'Failed to load AI providers for subtitle controls', { error: String(reason) })
         setProviderLoadError(t('systemAudio.providersLoadFailed'))
       },
     )

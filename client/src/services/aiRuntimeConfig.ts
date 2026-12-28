@@ -1,6 +1,6 @@
 // Runtime AI settings assembled from the flat `cloudAi.*` keys.
 //
-// The AI Services page mirrors the active profile into these keys (see aiProfileStore)
+// The AI providers page mirrors the active profile into these keys (see aiProfileStore)
 // and every runtime consumer — the recording pipeline, history re-runs, the diagnostics
 // page — reads them here. buildAiProviderConfig maps these settings to the native request
 // shape so tuning and core fields stay aligned across callers.

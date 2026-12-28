@@ -138,7 +138,7 @@ describe('AskAi page', () => {
       .toContain(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
   })
 
-  it('waits for the AI services before it shows anything under the header', async () => {
+  it('waits for the AI providers before it shows anything under the header', async () => {
     const pending = deferred<string>()
     mocks.getSetting.mockImplementation((key: string, fallback?: unknown) => (
       key === 'ask.aiProfileId' ? pending.promise : readSetting(key, fallback)

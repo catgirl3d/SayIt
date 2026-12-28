@@ -67,7 +67,7 @@ describe('selection-edit model setting', () => {
     expect(await screen.findByRole('button', { name: new RegExp(t('ai.status.incomplete')) })).toBeTruthy()
   })
 
-  it('refreshes the list when AI services change elsewhere', async () => {
+  it('refreshes the list when AI providers change elsewhere', async () => {
     render(<ContextSelectionModelSetting />)
     await screen.findByRole('button', { name: t('settings.contextAware.model') })
 

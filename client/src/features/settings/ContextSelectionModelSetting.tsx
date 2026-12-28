@@ -10,8 +10,8 @@ import { CONTEXT_SELECTION_AI_PROFILE_KEY } from '@/services/featureAiConfig'
 const helpIconClass = 'h-3.5 w-3.5 shrink-0 cursor-help text-muted-foreground/50'
 
 /**
- * Choose a saved AI service for selected-text editing. The empty value follows dictation, not the
- * active AI service: in Server mode dictation can run on the server's own AI.
+ * Choose a saved AI provider for selected-text editing. The empty value follows dictation, not the
+ * active AI provider: in Server mode dictation can run on the server's own AI.
  */
 export default function ContextSelectionModelSetting() {
   const t = useT()

@@ -233,7 +233,7 @@ describe('Translate page', () => {
     expect(screen.getByRole('link', { name: t('aiChoice.setUp') }).getAttribute('href')).toBe('/ai-service')
   })
 
-  it('waits for the AI services before it shows anything under the header', async () => {
+  it('waits for the AI providers before it shows anything under the header', async () => {
     let resolve!: (value: string) => void
     const pending = new Promise<string>((done) => { resolve = done })
     mocks.getSetting.mockImplementation((key: string, fallback?: unknown) => (

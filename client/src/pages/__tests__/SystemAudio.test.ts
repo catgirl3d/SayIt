@@ -763,7 +763,7 @@ describe('settings rows and dialogs', () => {
 
     const { loaded } = await renderRows()
     expect(loaded).toContain('Recognition engine')
-    expect(loaded).toContain('Translation service')
+    expect(loaded).toContain('AI provider')
 
     const mode = pageMocks.segmentedProps.find((props) => props.labelledBy === 'subtitle-asr-provider-label')
     expect(mode?.options?.map((option) => option.value)).toEqual(['', 'local', 'cloud'])
@@ -814,7 +814,7 @@ describe('settings rows and dialogs', () => {
     const { loaded } = await renderRows()
     const startBefore = pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))
     expect(startBefore?.disabled).toBe(true)
-    expect(loaded).toContain('Loading recognition and translation services')
+    expect(loaded).toContain('Loading recognition services and AI providers')
 
     resolveAsr({ profiles: [], activeId: '' })
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -1574,7 +1574,7 @@ describe('settings rows and dialogs', () => {
       expect(pageMocks.switchProps.some(({ labelledBy }) => labelledBy === 'subtitle-diagnostics-debug-label')).toBe(true)
     })
 
-    it('blocks Start for an explicit engine choice on Server without an AI service', async () => {
+    it('blocks Start for an explicit engine choice on Server without an AI provider', async () => {
       vi.mocked(getWorkMode).mockReturnValue('server')
       pageMocks.loadSubtitleLocalModels.mockResolvedValue([{ id: 'sensevoice-small-gguf', name: 'SenseVoice Small' }])
       const { loaded } = await renderRows({
@@ -1582,7 +1582,7 @@ describe('settings rows and dialogs', () => {
         'systemAudio.localModelId': 'sensevoice-small-gguf',
       })
 
-      expect(loaded).toContain('translation runs through your own AI service')
+      expect(loaded).toContain('translation runs through your own AI provider')
       expect(startButton()?.disabled).toBe(true)
     })
 
@@ -1595,7 +1595,7 @@ describe('settings rows and dialogs', () => {
         'systemAudio.asrOnlyTest': true,
       })
 
-      expect(loaded).not.toContain('translation runs through your own AI service')
+      expect(loaded).not.toContain('translation runs through your own AI provider')
       expect(startButton()?.disabled).toBe(false)
     })
 

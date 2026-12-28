@@ -209,7 +209,7 @@ export function providerLabel(value: string): string {
 }
 
 /**
- * A configured AI service.
+ * A configured AI provider.
  *
  * Why this shape: the old model was organized around the "provider", with models just a string list beneath it,
  * while the address and key were attached to the provider. That had two consequences:
@@ -451,7 +451,7 @@ export interface AiConfigCompleteness {
 }
 
 /**
- * The single completeness rule for a client-side AI configuration. The AI service card, the client
+ * The single completeness rule for a client-side AI configuration. The AI provider card, the client
  * cleanup executor and the server-mode readiness check all use it, so they cannot disagree.
  * A keyless provider needs neither a key nor a model: the native layer substitutes its default model.
  */

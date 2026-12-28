@@ -39,7 +39,7 @@ import {
 import { setLocale } from '@/i18n'
 
 /**
- * These assertions protect the most regression-prone parts of the AI services page:
+ * These assertions protect the most regression-prone parts of the AI providers page:
  * 1. The provider catalog is the single source of truth, and every provider must have a default URL
  *    so selecting one never creates an unusable configuration.
  * 2. Format validation only performs checks that are unlikely to produce false positives; warning on

@@ -264,7 +264,7 @@ export const ProviderPickers: Story = {
     await userEvent.click(await body.findByRole('button', { name: /Doubao ASR/ }))
     await waitFor(() => expect(asr).toHaveTextContent(/Doubao ASR/))
 
-    const ai = await canvas.findByRole('button', { name: /^translation service$/i })
+    const ai = await canvas.findByRole('button', { name: /^ai provider$/i })
     await userEvent.click(ai)
     await userEvent.click(await body.findByRole('button', { name: /claude-3\.5-sonnet/i }))
     await waitFor(() => expect(ai).toHaveTextContent(/claude-3\.5-sonnet/i))
@@ -530,7 +530,7 @@ export const ServerLocalChoiceNeedsAi: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(await canvas.findByText(/translation runs through your own AI service/)).toBeVisible()
+    await expect(await canvas.findByText(/translation runs through your own AI provider/)).toBeVisible()
     await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
   },
 }

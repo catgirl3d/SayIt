@@ -34,7 +34,7 @@ const defaultDeps: TranslateRequestDeps = {
   now: () => Date.now(),
 }
 
-/** Translates the selected text with the AI service. Never rejects and never logs the text. */
+/** Translates the selected text with the AI provider. Never rejects and never logs the text. */
 export async function requestTranslation(
   input: { text: string; languages: TranslateLanguages; textContext: TextContext | null },
   deps: Partial<TranslateRequestDeps> = {},

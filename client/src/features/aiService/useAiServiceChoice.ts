@@ -5,13 +5,13 @@ import { getSetting, setSetting } from '@/services/store'
 
 export interface AiServiceChoice {
   profiles: AiProfile[]
-  /** The active AI service, or null when there are no services. */
+  /** The active AI provider, or null when there are none. */
   active: AiProfile | null
-  /** Saved id of the chosen service; empty = the default of `settingKey`, see featureAiConfig. */
+  /** Saved id of the chosen provider; empty = the default of `settingKey`, see featureAiConfig. */
   profileId: string
-  /** The chosen service is no longer in the list. */
+  /** The chosen provider is no longer in the list. */
   removed: boolean
-  /** The chosen service is in the list but cannot run yet. */
+  /** The chosen provider is in the list but cannot run yet. */
   incomplete: boolean
   /** The first read has not settled yet. */
   loading: boolean
@@ -22,8 +22,8 @@ export interface AiServiceChoice {
 }
 
 /**
- * The AI service a feature uses, stored as an id under `settingKey`. The list is read again when the
- * services change or the window gets focus. A failed save keeps the previous choice.
+ * The AI provider a feature uses, stored as an id under `settingKey`. The list is read again when the
+ * providers change or the window gets focus. A failed save keeps the previous choice.
  */
 export function useAiServiceChoice(settingKey: string): AiServiceChoice {
   const [profiles, setProfiles] = useState<AiProfile[]>([])

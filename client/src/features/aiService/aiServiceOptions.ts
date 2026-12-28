@@ -10,7 +10,7 @@ export function aiServiceOption(profile: AiProfile): SelectOption {
   }
 }
 
-/** The default option: names the active service, so the user sees what the feature uses now. */
+/** The default option: names the active provider, so the user sees what the feature uses now. */
 export function followAiServiceOption(active: AiProfile | null): SelectOption {
   if (!active) return { value: '', label: t('aiChoice.follow') }
   return {
@@ -21,7 +21,7 @@ export function followAiServiceOption(active: AiProfile | null): SelectOption {
 }
 
 /**
- * The services a feature can use: every complete one, plus the chosen one even if it is incomplete or
+ * The providers a feature can use: every complete one, plus the chosen one even if it is incomplete or
  * was removed, so the user can see what happened and switch away from it.
  */
 export function chosenAiServiceOptions({ profiles, profileId, removed }: {
