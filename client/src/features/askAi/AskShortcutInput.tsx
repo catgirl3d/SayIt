@@ -1,7 +1,5 @@
-import { useCallback } from 'react'
+import KeycapShortcutInput from '@/features/settings/KeycapShortcutInput'
 import { useT } from '@/i18n/useT'
-import { ComboShortcutInput } from '@/features/settings/ShortcutInputs'
-import { loadComboShortcutConflict } from '@/features/settings/comboShortcutConflicts'
 
 export default function AskShortcutInput({
   value,
@@ -11,21 +9,16 @@ export default function AskShortcutInput({
   onChange: (value: string) => void
 }) {
   const t = useT()
-
-  const validateShortcut = useCallback(async (candidate: string) => {
-    const key = await loadComboShortcutConflict(candidate, 'ask')
-    return key ? t(key) : null
-  }, [t])
-
   return (
-    <ComboShortcutInput
+    <KeycapShortcutInput
       value={value}
       onChange={onChange}
-      validate={validateShortcut}
-      comboOnly
-      emptyLabel={t('askAi.shortcutSet')}
+      owner="ask"
       label={t('askAi.shortcutLabel')}
-      description={t('askAi.shortcutDesc')}
+      setLabel={t('askAi.shortcutSet')}
+      hint={t('askAi.shortcutHint')}
+      offHint={t('askAi.shortcutOffHint')}
+      help={t('askAi.shortcutDesc')}
     />
   )
 }

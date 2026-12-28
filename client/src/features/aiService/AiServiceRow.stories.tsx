@@ -9,7 +9,7 @@ import { useAiServiceChoice } from './useAiServiceChoice'
 const SETTING_KEY = 'ask.aiProfileId'
 
 const profiles = [
-  // A long model name and host, so the default option has to be cut to the width of the row.
+  // A long model name and host, to show how much room the footer line needs.
   { id: 'ai-active', provider: 'openai_compat', apiUrl: 'https://gateway.models.example.com/v1', apiKey: '[redacted]', model: 'deepseek-v4.1-flash' },
   { id: 'ai-other', provider: 'openai', apiUrl: 'https://api.openai.com/v1', apiKey: '[redacted]', model: 'gpt-5-mini' },
   { id: 'ai-incomplete', provider: 'openai', apiUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o' },
@@ -26,8 +26,10 @@ function SavedChoiceRow() {
   if (choice.loading) return null
   return (
     <Card>
-      <CardContent className="px-6 py-5">
-        <AiServiceRow choice={choice} description={t('askAi.serviceDesc')} missingText={t('askAi.serviceMissing')} />
+      <CardContent className="divide-y p-0">
+        {/* Stands for the settings above the footer. */}
+        <div className="h-20" />
+        <AiServiceRow choice={choice} missingText={t('askAi.serviceMissing')} />
       </CardContent>
     </Card>
   )

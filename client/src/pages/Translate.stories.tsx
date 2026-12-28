@@ -90,7 +90,7 @@ export const Configured: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByRole('button', {
-      name: t('translate.shortcutChange', { shortcut: 'Ctrl + Shift + T' }),
+      name: t('shortcutInput.change', { shortcut: 'Ctrl + Shift + T' }),
     })).toBeVisible()
     await expect(canvas.getByRole('button', { name: t('aiChoice.label') }))
       .toHaveTextContent(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))

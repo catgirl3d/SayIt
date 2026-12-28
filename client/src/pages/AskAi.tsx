@@ -109,26 +109,25 @@ export default function AskAi() {
                 </div>
               ) : (
                 <>
-                  <div className="space-y-2 px-6 py-5">
-                    <AskShortcutInput
-                      value={shortcut}
-                      onChange={(value) => { void handleShortcutChange(value) }}
-                    />
-                    {saveFailed && <p role="alert" className="text-xs text-destructive">{t('askAi.saveFailed')}</p>}
+                  <div className="grid divide-y lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:divide-x lg:divide-y-0">
+                    <div className="min-w-0 space-y-2 px-6 py-5">
+                      <AskShortcutInput
+                        value={shortcut}
+                        onChange={(value) => { void handleShortcutChange(value) }}
+                      />
+                      {saveFailed && <p role="alert" className="text-xs text-destructive">{t('askAi.saveFailed')}</p>}
+                    </div>
+                    <div className="flex min-w-0 gap-3 px-6 py-5">
+                      <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-sm font-medium">{t('askAi.knowledgeTitle')}</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">{t('askAi.knowledgeNote')}</p>
+                      </div>
+                    </div>
                   </div>
-                  <div className="px-6 py-5">
-                    <AiServiceRow
-                      choice={service}
-                      description={t('askAi.serviceDesc')}
-                      missingText={t('askAi.serviceMissing')}
-                    />
-                  </div>
+                  <AiServiceRow choice={service} missingText={t('askAi.serviceMissing')} />
                 </>
               )}
-              <p className="flex items-center gap-2 px-6 py-3 text-xs text-muted-foreground">
-                <Info className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                {t('askAi.knowledgeNote')}
-              </p>
             </CardContent>
           </Card>
           {historyEnabled === false && <HistoryOffNote text={t('askAi.historyOff')} />}

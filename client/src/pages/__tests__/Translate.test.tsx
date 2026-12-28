@@ -81,7 +81,7 @@ function translation(id: string): HistoryRecord {
   }
 }
 
-const changeName = () => t('translate.shortcutChange', { shortcut: 'Ctrl + Shift + T' })
+const changeName = () => t('shortcutInput.change', { shortcut: 'Ctrl + Shift + T' })
 
 describe('Translate page', () => {
   beforeEach(() => {

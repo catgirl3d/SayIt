@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
@@ -36,9 +36,8 @@ describe('AskShortcutInput', () => {
 
   it('rejects combinations already used by PTT, hands-free, the AI toggle, or a preset', async () => {
     const onChange = vi.fn()
-    const { container } = render(<AskShortcutInput value="" onChange={onChange} />)
-    const root = container.firstElementChild as HTMLElement
-    await waitFor(() => expect(within(root).getByText(t('askAi.shortcutLabel'))).toBeTruthy())
+    render(<AskShortcutInput value="" onChange={onChange} />)
+    const root = screen.getByRole('group', { name: t('askAi.shortcutLabel') })
 
     recordShortcut(root, 'p', 'KeyP', { ctrlKey: true })
     await waitFor(() => expect(within(root).getByText(t('settings.shortcuts.conflictPtt'))).toBeTruthy())
@@ -57,9 +56,8 @@ describe('AskShortcutInput', () => {
 
   it('accepts a free combination and reports it through onChange', async () => {
     const onChange = vi.fn()
-    const { container } = render(<AskShortcutInput value="" onChange={onChange} />)
-    const root = container.firstElementChild as HTMLElement
-    await waitFor(() => expect(within(root).getByText(t('askAi.shortcutLabel'))).toBeTruthy())
+    render(<AskShortcutInput value="" onChange={onChange} />)
+    const root = screen.getByRole('group', { name: t('askAi.shortcutLabel') })
 
     recordShortcut(root, 'k', 'KeyK', { ctrlKey: true })
 

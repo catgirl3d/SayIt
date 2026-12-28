@@ -1,23 +1,23 @@
 import { useId } from 'react'
 import { Link } from 'react-router-dom'
-import { buttonVariants } from '@/components/ui/button'
-import { Feedback } from '@/components/ui/feedback'
 import { Select } from '@/components/ui/select'
 import { useT } from '@/i18n/useT'
 import { isProfileComplete } from '@/services/settings/aiProviderCatalog'
 import { chosenAiServiceOptions, followAiServiceOption } from './aiServiceOptions'
 import type { AiServiceChoice } from './useAiServiceChoice'
 
-/** Picks the AI provider for a feature that always runs on one of the user's own providers. */
+const linkClass = 'underline underline-offset-2 hover:text-foreground'
+
+/**
+ * Card footer that picks the AI provider for a feature that always runs on one of the user's own
+ * providers. It stays quiet until something is wrong: the provider is set once and rarely changed.
+ */
 export default function AiServiceRow({
   choice,
-  description,
   missingText,
 }: {
   choice: AiServiceChoice
-  /** What the feature does with the provider. */
-  description: string
-  /** Shown instead of the description while there are no providers at all. */
+  /** Shown while there are no providers at all. */
   missingText: string
 }) {
   const t = useT()
@@ -30,49 +30,40 @@ export default function AiServiceRow({
   const cannotRun = incomplete || (followsActive && active !== null && !isProfileComplete(active))
 
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:items-center md:gap-6">
-        <div className="min-w-0">
-          <p id={labelId} className="text-sm font-medium">{t('aiChoice.label')}</p>
-          <p className={`mt-0.5 text-xs leading-relaxed ${nothingSetUp ? 'text-warning-strong' : 'text-muted-foreground'}`}>
-            {nothingSetUp ? missingText : description}
-          </p>
-        </div>
+    <div className="space-y-1 rounded-b-xl bg-background/50 px-6 py-2.5 text-xs leading-relaxed text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-1">
+        <span><span id={labelId}>{t('aiChoice.label')}</span>:</span>
         {hasServices && (
           <Select
+            variant="inline"
             value={profileId}
             onChange={(value) => { void choice.save(value) }}
             options={[followAiServiceOption(active), ...chosenAiServiceOptions(choice)]}
             labelledBy={labelId}
             disabled={saving || loadFailed}
+            className="font-medium"
+            listClassName="min-w-80"
           />
         )}
         {nothingSetUp && (
-          <Link to="/ai-service" className={buttonVariants({ variant: 'outline', size: 'sm', className: 'justify-self-start md:justify-self-end' })}>
-            {t('aiChoice.setUp')}
-          </Link>
+          <span className="text-warning-strong">
+            {missingText} <Link to="/ai-service" className={linkClass}>{t('aiChoice.setUp')}</Link>
+          </span>
         )}
       </div>
-      {removed && hasServices && <Feedback tone="warning" message={t('aiChoice.removed')} />}
+      {removed && hasServices && <p role="status" className="text-warning-strong">{t('aiChoice.removed')}</p>}
       {cannotRun && (
-        <Feedback
-          tone="warning"
-          message={(
-            <>
-              {t('aiChoice.incomplete')}{' '}
-              <Link to="/ai-service" className="underline underline-offset-2">{t('aiChoice.setUp')}</Link>
-            </>
-          )}
-        />
+        <p role="status" className="text-warning-strong">
+          {t('aiChoice.incomplete')} <Link to="/ai-service" className={linkClass}>{t('aiChoice.setUp')}</Link>
+        </p>
       )}
       {loadFailed && (
-        <Feedback
-          tone="error"
-          message={t('aiChoice.loadError')}
-          actions={[{ label: t('common.retry'), onClick: choice.reload }]}
-        />
+        <p role="alert" className="text-destructive">
+          {t('aiChoice.loadError')}{' '}
+          <button type="button" onClick={choice.reload} className={linkClass}>{t('common.retry')}</button>
+        </p>
       )}
-      {error === 'save' && <Feedback tone="error" message={t('aiChoice.saveError')} />}
+      {error === 'save' && <p role="alert" className="text-destructive">{t('aiChoice.saveError')}</p>}
     </div>
   )
 }

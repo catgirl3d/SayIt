@@ -49,7 +49,7 @@ export const Configured: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('button', {
-      name: t('translate.shortcutChange', { shortcut: 'Ctrl + Shift + T' }),
+      name: t('shortcutInput.change', { shortcut: 'Ctrl + Shift + T' }),
     })).toBeVisible()
     await userEvent.click(canvas.getByRole('button', { name: t('shortcutInput.clear') }))
     await expect(args.onChange).toHaveBeenCalledWith('')

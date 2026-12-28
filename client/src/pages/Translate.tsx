@@ -117,16 +117,10 @@ export default function Translate() {
                       />
                     </div>
                   </div>
-                  <div className="px-6 py-5">
-                    <AiServiceRow
-                      choice={service}
-                      description={t('translate.serviceDesc')}
-                      missingText={t('translate.serviceMissing')}
-                    />
-                  </div>
                   {saveFailed && (
                     <p role="alert" className="px-6 py-3 text-xs text-destructive">{t('translate.saveFailed')}</p>
                   )}
+                  <AiServiceRow choice={service} missingText={t('translate.serviceMissing')} />
                 </>
               )}
             </CardContent>

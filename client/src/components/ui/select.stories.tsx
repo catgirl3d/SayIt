@@ -197,6 +197,33 @@ export const Inline: Story = {
   },
 }
 
+/** A quiet line of text whose list is wider than the trigger, so long options stay readable. */
+export const InlineWithWideList: Story = {
+  render: () => (
+    <p className="text-xs text-muted-foreground">
+      Provider:{' '}
+      <Select
+        variant="inline"
+        value="short"
+        listClassName="min-w-80"
+        options={[
+          { value: 'short', label: 'qwen' },
+          { value: 'long', label: 'deepseek-v4.1-flash', secondary: 'gateway.models.example.com' },
+        ]}
+        onChange={() => undefined}
+      />
+    </p>
+  ),
+  play: async ({ canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body)
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'qwen' }))
+    const option = await body.findByRole('button', { name: /^deepseek/ })
+    const panel = option.closest('.fixed')
+    await expect(panel).toHaveClass('min-w-80')
+    await expect(panel).not.toHaveClass('min-w-32')
+  },
+}
+
 /** A short list at the window bottom opens upward and sits directly on the trigger. */
 export const OpensUpwardNearBottom: Story = {
   parameters: { layout: 'fullscreen' },

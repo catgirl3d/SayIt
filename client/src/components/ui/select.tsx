@@ -68,6 +68,8 @@ export interface SelectProps {
    * though the trigger itself is narrow.
    */
   variant?: 'field' | 'inline'
+  /** Extra classes for the open list, for example a wider minimum for an inline trigger. */
+  listClassName?: string
 }
 
 interface OptionElementProps {
@@ -79,7 +81,7 @@ interface OptionElementProps {
 const SELECT_LIST_PLACEMENT = { kind: 'list', preferredSpace: 180, maxHeight: 240 } as const
 
 const Select = forwardRef<HTMLButtonElement, SelectProps>(
-  ({ value, onChange, options, children, className, placeholder, disabled = false, labelledBy, variant = 'field' }, ref) => {
+  ({ value, onChange, options, children, className, placeholder, disabled = false, labelledBy, variant = 'field', listClassName }, ref) => {
     const t = useT()
     const inline = variant === 'inline'
     const [isOpen, setIsOpen] = useState(false)
@@ -126,6 +128,7 @@ const Select = forwardRef<HTMLButtonElement, SelectProps>(
         className={cn(
           'fixed z-[9999] rounded-md border border-border bg-popover shadow-xl',
           inline && 'min-w-32',
+          listClassName,
         )}
         style={panelStyle}
       >

@@ -19,7 +19,7 @@ const MISSING = 'Nothing works without it.'
 
 function Row() {
   const choice = useAiServiceChoice('feature.aiProfileId')
-  return choice.loading ? null : <AiServiceRow choice={choice} description="What it does." missingText={MISSING} />
+  return choice.loading ? null : <AiServiceRow choice={choice} missingText={MISSING} />
 }
 
 function renderRow() {
@@ -40,7 +40,6 @@ describe('AiServiceRow', () => {
     renderRow()
 
     expect((await trigger()).textContent).toContain(followText('gpt-active'))
-    expect(screen.getByText('What it does.')).toBeTruthy()
     expect(screen.queryByText(MISSING)).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
   })
