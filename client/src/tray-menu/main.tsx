@@ -3,13 +3,23 @@ import ReactDOM from 'react-dom/client'
 import { listen } from '@tauri-apps/api/event'
 import { initLanguage } from '@/stores/language'
 import { initTheme } from '@/stores/theme'
+import { setMotionEnabled } from '@/lib/motion'
+import { getSettingOrDefault } from '@/services/store'
 import TrayMenu from './TrayMenu'
 import './tray-menu.css'
 import '@/index.css'
 
+async function refreshMotionPreference() {
+  try {
+    setMotionEnabled(await getSettingOrDefault<boolean>('ui.animations'))
+  } catch (error) {
+    console.error('[tray-menu] init motion preference error:', error)
+  }
+}
+
 async function bootstrap() {
   // 这个 WebView 独立于主窗口：每次启动都要自己读回语言和主题，不能依赖主窗口 DOM。
-  await Promise.all([initLanguage(), initTheme()])
+  await Promise.all([initLanguage(), initTheme(), refreshMotionPreference()])
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
@@ -25,6 +35,7 @@ window.addEventListener('contextmenu', (event) => event.preventDefault())
 void listen('tray-menu-open', () => {
   void initLanguage()
   void initTheme()
+  void refreshMotionPreference()
 })
 
 void bootstrap()
