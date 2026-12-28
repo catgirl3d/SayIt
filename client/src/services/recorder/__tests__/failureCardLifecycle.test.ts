@@ -1896,7 +1896,7 @@ describe('recorder settings cache', () => {
     await vi.waitFor(() => expect(harness.runtimeEvents).toHaveBeenCalledWith(
       'info',
       'recorder',
-      'Cleanup preset switched by shortcut',
+      'Cleanup preset switched',
       expect.objectContaining({ presetId: 'new', name: 'New' }),
     ))
 
