@@ -8,16 +8,10 @@ const dependencies = vi.hoisted(() => ({
   saveTextExport: vi.fn(),
 }))
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('../api', () => ({ getHotwords: dependencies.getHotwords }))
 vi.mock('../bridge', () => ({ saveTextExport: dependencies.saveTextExport }))
-vi.mock('../personalization/store', () => ({
-  getAppPromptRules: vi.fn(),
-  getUserStats: vi.fn(),
-}))
 vi.mock('../store', () => ({
   countHistory: vi.fn(),
-  getPromptPresets: vi.fn(),
   getSetting: async (key: string, fallback?: unknown) => {
     const stored = dependencies.settings.get(key)
     return stored === null || stored === undefined ? getDefault(key, fallback) : stored
