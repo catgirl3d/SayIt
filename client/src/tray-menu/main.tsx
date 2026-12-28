@@ -8,6 +8,7 @@ import { getSettingOrDefault } from '@/services/store'
 import TrayMenu from './TrayMenu'
 import './tray-menu.css'
 import '@/index.css'
+import '@/app-scrollbar.css'
 
 async function refreshMotionPreference() {
   try {
