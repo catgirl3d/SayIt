@@ -307,6 +307,7 @@
   "overlay.warnMicMuted": "Microphone is muted",
   "overlay.warnMaxDuration": "Max {limit}",
   "overlay.toastPresetSwitched": "Switched to \"{name}\"",
+  "overlay.toastPresetSwitchedAiOff": "Switched to \"{name}\", but AI processing is off",
   "overlay.toastAiCleanupOn": "AI processing on",
   "overlay.toastAiCleanupOff": "AI processing off",
   "overlay.toastNoSpeech": "No speech detected",

@@ -307,6 +307,7 @@
   "overlay.warnMicMuted": "Мікрофон вимкнено",
   "overlay.warnMaxDuration": "Макс. {limit}",
   "overlay.toastPresetSwitched": "Перемкнуто на «{name}»",
+  "overlay.toastPresetSwitchedAiOff": "Перемкнуто на «{name}», але AI-обробку вимкнено",
   "overlay.toastAiCleanupOn": "AI-обробку увімкнено",
   "overlay.toastAiCleanupOff": "AI-обробку вимкнено",
   "overlay.toastNoSpeech": "Мовлення не виявлено",

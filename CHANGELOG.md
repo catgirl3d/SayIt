@@ -38,6 +38,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Commands for selected text, such as "translate", now also work on text you can't edit, for example on web pages and in chats. The result appears in a card that stays until you close it. Before, SayIt often missed such a selection, and nothing visible happened.
 - Commands for selected text are now always processed by AI, even when "Skip AI processing for short speech" is on.
 - With context awareness on, SayIt no longer types over a selection of more than 6,000 characters, which is too long for a command such as "translate". The selected text stays as it is, and a card shows what you said, so you can copy it.
+- The notice about a switched AI preset now shows the preset's name in your interface language, and says so when AI processing is off.
 
 #### Computer subtitles
 - Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.

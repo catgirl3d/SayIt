@@ -877,9 +877,14 @@ export class OverlayService {
     this.showToast(text, 'info', durationMs)
   }
 
-  /** Briefly show the current text-polishing mode after its shortcut is pressed, then hide the overlay after about 1.6 seconds. */
-  showPresetSwitched(name: string) {
-    this.showSettingToast(t('overlay.toastPresetSwitched', { name }), 1600)
+  /** Briefly show the current text-polishing mode after its shortcut is pressed, then hide the overlay
+   *  after about 1.6 seconds; with AI processing off, say so and keep the toast up for 2.4 seconds. */
+  showPresetSwitched(name: string, aiEnabled: boolean) {
+    if (aiEnabled) {
+      this.showSettingToast(t('overlay.toastPresetSwitched', { name }), 1600)
+    } else {
+      this.showSettingToast(t('overlay.toastPresetSwitchedAiOff', { name }), 2400)
+    }
   }
 
   /** Lightweight confirmation for the global AI-cleanup shortcut; it does not interrupt active recording. */
