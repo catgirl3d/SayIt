@@ -4,22 +4,23 @@ Release history and notable changes for SayIt.
 Sections are ordered by version, newest first.
 Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
-## v0.4.3 (unreleased)
+## v0.4.3 — 2026-12-28
 
 ### Added
 #### AI Processing
 - In Server mode, when the server doesn't provide AI processing but AI processing is on, SayIt now says so: a short notice after the text is inserted and a banner on Home that leads to AI services. The AI services page no longer claims that the server does the AI processing in that case.
-- Context awareness now works in Notepad++. Dictation follows the text around the cursor, and a command such as "translate" replaces the selected text. For a column, several selections, a read-only file or a file in ANSI encoding, the result appears in a card instead.
-- The tray menu now shows the active AI processing preset; click it to pick another from a compact list, for example to switch from cleanup to translation without opening the main window. Presets that have a shortcut show it in the list, and the eye button next to a preset on the AI processing page hides it from the tray menu.
+- Context awareness now works in Notepad++. When you dictate, SayIt takes the text around the cursor into account. If you select text and say a command such as "translate", SayIt replaces the selection with the result. For column selections, multiple selections, read-only files or ANSI-encoded files, SayIt shows the result in a card instead.
+- The tray menu now shows the active AI processing preset; click it to pick another from a compact list, for example to switch from cleanup to translation without opening the main window. Presets that have a shortcut show it in the list. The eye button next to a preset on the AI processing page hides it from the tray menu unless it is the active preset, and hidden presets keep their shortcuts.
 
 #### Computer subtitles
 - Computer subtitles can use their own speech recognition, separate from dictation: choose Auto (follow the Voice engine), a downloaded local model, or a cloud service in the new Recognition engine selector. Auto shows the engine that subtitles will follow.
+- Computer subtitle diagnostics now record why a phrase was dropped or shown untranslated, including audio gaps and recognition failures.
 
 #### Ask AI
-- Open the new Ask AI page and set a shortcut, then hold it while you ask a question out loud and let go. The answer from your AI service appears in a card, with its paragraphs and lists laid out for reading, and nothing is typed into the app. The question and the answer are kept in History, and the Ask AI page lists your recent answers. Ask AI answers from the model's own knowledge, without web search.
+- Set a shortcut on the new Ask AI page. Hold it while you ask a question out loud, then release it. SayIt shows the answer from your AI service in a card with formatted paragraphs and lists, without typing anything into the app you're using. SayIt saves the question and answer in History. The Ask AI page lists your recent answers. If a recording was saved, a play button next to the answer shows the recording length. The model answers using its own knowledge, without searching the web.
 
 #### Translation
-- Open the new Translate page and set a shortcut, then select text in any app and press it. The translation replaces the selected text, or appears in a card when the text can't be edited. You choose which language to translate into, and which one to use when the text is already in that language. The original and the translation are kept in History, and the Translate page lists your recent translations. It uses your AI service, and you don't need to say anything.
+- Set a shortcut on the new Translate page. Choose a target language and a second language to use when the original text is already in the target language. Select text in any app and press the shortcut. SayIt replaces the selection with the translation or shows it in a card if the text can't be edited. SayIt saves the original and the translation in History. The Translate page lists your recent translations. SayIt uses your AI service for translation, and you don't need to speak.
 
 ### Changed
 #### AI Processing
@@ -32,7 +33,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Canary 1B v2 is now recommended for Ukrainian.
 
 #### History
-- Opened History entries are easier to read. Less common actions, including Delete, are now in a "More actions" menu, the raw transcript appears only when it differs from the text, and the play button shows the length of the recording.
+- Opened History entries are easier to read. Less common actions, including Delete, are now in the "More actions" menu. SayIt shows the raw transcript only when it differs from the entry's final text. The play button shows the length of the recording.
 - SayIt now asks for confirmation before it deletes a History record, and tells you if the deletion fails.
 
 ### Fixed
@@ -43,17 +44,20 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - With context awareness on, SayIt no longer types over a selection of more than 6,000 characters, which is too long for a command such as "translate". The selected text stays as it is, and a card shows what you said, so you can copy it.
 - The notice about a switched AI preset now shows the preset's name in your interface language, and says so when AI processing is off.
 - SayIt now warns you when the shortcut you choose for an AI preset is already used for push to talk or for turning AI processing on or off.
+- The tray menu now keeps a fixed size while switching between its views, follows the "Interface animations" setting, and uses the app's scrollbar.
 
 #### Computer subtitles
-- Computer subtitles no longer flash off or lose the phrase being spoken when Windows reports a brief audio glitch. A glitch that loses no sound is ignored, so live subtitles no longer restart on it either; after a real audio gap, the speech heard before it still gets its subtitle.
+- When Windows reports a brief audio glitch, computer subtitles no longer flicker or drop the phrase in progress. If no audio was lost, SayIt ignores the report and doesn't restart live subtitles. If there was a gap in the audio, SayIt still shows subtitles for what was said before the gap.
 
 #### Self-hosted Server
 - A server with an empty AI provider setting now reports AI as unavailable instead of enabling it from API keys found in the server environment. An explicitly disabled AI setting stays disabled.
 
 #### Desktop Client
 - The icon chosen in Appearance now also works in the installed app: before, the taskbar kept showing the icon with the dark square. The choice applies to the Start menu, desktop and pinned taskbar shortcuts too.
-- Dictation starts faster and no longer stalls when the app you dictate into is busy: the overlay, the ready tone and recognition start right away, and your first words are kept.
+- Dictation starts faster even when the app you're dictating into is busy. The overlay appears and the ready tone plays right away. SayIt keeps your first words and starts recognition as soon as it has the app context it needs.
 - Shortcuts with a letter can now be set while a Ukrainian or another non-Latin keyboard layout is on, and so can shortcuts with Shift and a digit. Before, SayIt said that another program may already use the combination.
+- Holding a registered shortcut no longer keeps a CPU core busy.
+- When usage statistics are restored or rebuilt from History, saved translations are no longer counted as dictations.
 
 ## v0.4.2 — 2026-12-19
 
