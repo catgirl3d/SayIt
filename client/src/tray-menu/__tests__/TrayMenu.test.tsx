@@ -5,7 +5,7 @@ import TrayMenu from '../TrayMenu'
 
 type TrayMenuSnapshot = {
   enabled: boolean
-  presets: Array<{ id: string; name: string; builtin: boolean }>
+  presets: Array<{ id: string; name: string; builtin: boolean; shortcut?: string }>
   activePresetId: string
 }
 
@@ -98,6 +98,32 @@ describe('TrayMenu presets', () => {
     expect(screen.getByRole('menuitemradio', { name: 'Intent processing' }).getAttribute('aria-checked')).toBe('false')
     expect(screen.getByRole('menuitemradio', { name: 'Meeting notes' }).getAttribute('aria-checked')).toBe('false')
     expect(screen.getByRole('menuitem', { name: 'Back' })).toBeTruthy()
+  })
+
+  it('shows a preset shortcut only for the preset that has one', async () => {
+    mockSnapshotResponse({
+      ...baseSnapshot,
+      presets: [
+        { id: 'intent', name: '', builtin: true },
+        { id: 'translate_ru', name: '', builtin: true },
+        { id: 'faithful', name: '', builtin: true, shortcut: 'CommandOrControl+Shift+1' },
+        { id: 'custom-notes', name: 'Meeting notes', builtin: false },
+      ],
+    })
+    render(<TrayMenu />)
+    await waitForListeners()
+    await openPresetsView()
+
+    const withShortcut = screen.getByRole('menuitemradio', { name: /Faithful processing/ })
+    expect(withShortcut.textContent).toContain('Ctrl+Shift+1')
+    expect(withShortcut.getAttribute('title')).toBe('Faithful processing (Ctrl+Shift+1)')
+
+    for (const name of ['Intent processing', 'Translate to Russian', 'Meeting notes']) {
+      const row = screen.getByRole('menuitemradio', { name })
+      expect(row.textContent).not.toContain('Ctrl+Shift+1')
+      expect(row.getAttribute('title')).toBe(name)
+    }
+    expect(screen.getAllByText('Ctrl+Shift+1')).toHaveLength(1)
   })
 
   it('asks Rust to switch preset without touching the AI processing switch', async () => {

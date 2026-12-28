@@ -230,6 +230,16 @@ export async function setPresetShortcuts(map: Record<string, string>): Promise<v
   await api().storeSet('presetShortcuts', map)
 }
 
+// Presets hidden from the tray menu; stored as a list of ids so new presets are visible by default.
+export async function getTrayHiddenPresetIds(): Promise<string[]> {
+  const value = await api().storeGet('trayHiddenPresetIds')
+  return Array.isArray(value) && value.every((id) => typeof id === 'string') ? value : []
+}
+
+export async function setTrayHiddenPresetIds(ids: string[]): Promise<void> {
+  await api().storeSet('trayHiddenPresetIds', ids)
+}
+
 export async function getActivePreset(): Promise<PromptPreset> {
   const id = await getActivePresetId()
   const all = await getPromptPresets()

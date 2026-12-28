@@ -17,10 +17,21 @@ const BUILTIN_PRESETS: TrayMenuSnapshot['presets'] = [
 const defaultSnapshot: TrayMenuSnapshot = {
   enabled: true,
   presets: [
-    ...BUILTIN_PRESETS,
-    { id: 'custom-meeting-notes', name: 'Meeting notes', builtin: false },
+    ...BUILTIN_PRESETS.map((preset) => (
+      preset.id === 'faithful' ? { ...preset, shortcut: 'Ctrl+Shift+1' } : preset
+    )),
+    { id: 'custom-meeting-notes', name: 'Meeting notes', builtin: false, shortcut: 'Alt+4' },
   ],
   activePresetId: 'translate_ru',
+}
+
+const fewSnapshot: TrayMenuSnapshot = {
+  enabled: true,
+  presets: [
+    { id: 'intent', name: '', builtin: true },
+    { id: 'faithful', name: '', builtin: true, shortcut: 'Ctrl+Shift+1' },
+  ],
+  activePresetId: 'faithful',
 }
 
 const manySnapshot: TrayMenuSnapshot = {
@@ -49,7 +60,7 @@ function trayTauri(snapshot: TrayMenuSnapshot): TauriParameters {
   }
 }
 
-const TRAY_MENU_WIDTH = 200
+const TRAY_MENU_WIDTH = 240
 const TRAY_MENU_HEIGHT = 149
 
 const meta = {
@@ -88,6 +99,8 @@ export const PresetPicker: Story = {
 
     expect((await canvas.findByRole('menuitemradio', { name: 'Translate to Russian' })).getAttribute('aria-checked')).toBe('true')
     expect(canvas.getByRole('menuitemradio', { name: 'Intent processing' }).getAttribute('aria-checked')).toBe('false')
+    expect(canvas.getByText('Ctrl+Shift+1')).toBeVisible()
+    expect(canvas.getByRole('menuitemradio', { name: /Faithful processing/ }).getAttribute('title')).toBe('Faithful processing (Ctrl+Shift+1)')
 
     fireEvent.click(canvas.getByRole('menuitemradio', { name: 'Intent processing' }))
 
@@ -115,6 +128,21 @@ export const ManyPresets: Story = {
 
     fireEvent.click(canvas.getByRole('menuitem', { name: 'Back' }))
     expect(await canvas.findByRole('menuitem', { name: 'Quit' })).toBeTruthy()
+  },
+}
+
+export const FewPresets: Story = {
+  parameters: {
+    tauri: trayTauri(fewSnapshot),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    fireEvent.click(await canvas.findByRole('menuitem', { name: 'Presets: Faithful processing' }))
+
+    const active = await canvas.findByRole('menuitemradio', { name: /Faithful processing/ })
+    expect(active.getAttribute('aria-checked')).toBe('true')
+    expect(canvas.getAllByRole('menuitemradio')).toHaveLength(2)
+    expect(canvas.getByText('Ctrl+Shift+1')).toBeVisible()
   },
 }
 

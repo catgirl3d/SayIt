@@ -5,9 +5,10 @@ import { AppWindow, Check, ChevronLeft, ChevronRight, Power, Wand2 } from 'lucid
 import { t } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { promptPresetDisplayName } from '@/i18n/displayNames'
+import { displayAccelerator } from '@/lib/shortcutKeys'
 import { SwitchTrack } from '@/components/ui/switch'
 
-type TrayMenuPreset = { id: string; name: string; builtin: boolean }
+type TrayMenuPreset = { id: string; name: string; builtin: boolean; shortcut?: string }
 export type TrayMenuSnapshot = { enabled: boolean; presets: TrayMenuPreset[]; activePresetId: string }
 type TrayMenuView = 'root' | 'presets'
 
@@ -173,6 +174,7 @@ export default function TrayMenu() {
             {snapshot.presets.map((preset) => {
               const checked = preset.id === snapshot.activePresetId
               const label = promptPresetDisplayName(preset)
+              const shortcut = preset.shortcut ? displayAccelerator(preset.shortcut).join('+') : ''
               return (
                 <button
                   key={preset.id}
@@ -180,7 +182,7 @@ export default function TrayMenu() {
                   className="tray-menu-item tray-menu-item--compact"
                   role="menuitemradio"
                   aria-checked={checked}
-                  title={label}
+                  title={shortcut ? `${label} (${shortcut})` : label}
                   disabled={switching}
                   onClick={() => void switchPreset(preset.id)}
                 >
@@ -188,6 +190,7 @@ export default function TrayMenu() {
                     {checked && <Check size={14} strokeWidth={1.8} />}
                   </span>
                   <span>{label}</span>
+                  {shortcut && <span className="tray-menu-trailing">{shortcut}</span>}
                 </button>
               )
             })}

@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useSortable, DragHandle } from '@/components/ui/sortable'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select } from '@/components/ui/select'
 import { Segmented } from '@/components/ui/segmented'
+import { Tooltip } from '@/components/ui/tooltip'
 import {
   getBuiltinPromptPresets,
   type BuiltinPromptLanguage,
   type PromptPreset,
 } from '@/services/store'
-import { ComboShortcutInput, type ShortcutValidate } from './ShortcutInputs'
-import { displayAccelerator } from './utils'
+import PresetShortcutControl from './PresetShortcutControl'
 import { useAiEnabled, useAiEnabledReady } from '@/hooks/useAiEnabled'
 import { useT } from '@/i18n/useT'
 import { promptPresetDisplayName } from '@/i18n/displayNames'
@@ -20,7 +20,6 @@ export default function PromptPresetSection({
   activePresetId,
   editingPreset,
   presetShortcuts,
-  editingShortcut,
   promptLanguage,
   promptLanguageChanging,
   onSelectPreset,
@@ -28,19 +27,18 @@ export default function PromptPresetSection({
   onStartNewPreset,
   onStartEditing,
   onEditingPresetChange,
-  onEditingShortcutChange,
   onCancelEditing,
   onSavePreset,
   onDeletePreset,
   onMovePreset,
-  validateShortcut,
+  onSetPresetShortcut,
+  trayHiddenPresetIds,
+  onSetPresetHiddenInTray,
 }: {
   presets: PromptPreset[]
   activePresetId: string
   editingPreset: PromptPreset | null
   presetShortcuts: Record<string, string>
-  /** 编辑中的快捷键草稿。**不即时落库** —— 见下方 onEditingShortcutChange 的说明 */
-  editingShortcut: string
   promptLanguage: BuiltinPromptLanguage
   promptLanguageChanging?: boolean
   onSelectPreset: (id: string) => void
@@ -49,18 +47,17 @@ export default function PromptPresetSection({
   onStartEditing: (preset: PromptPreset) => void
   onEditingPresetChange: (preset: PromptPreset) => void
   /**
-   * 只改草稿，保存时才写库。
-   * 以前这里是即时写库的，于是：给还没保存的新模式设了快捷键再点取消，会留下一条指向
-   * 不存在模式的快捷键；而且写入时为保证组合键唯一会把占用同一组合键的旧模式清掉，
-   * 取消后那个旧模式的快捷键也回不来了。
+   * Rows exist only for saved presets, so the shortcut can be saved at once: it can never
+   * point at a preset that was never saved or was cancelled.
    */
-  onEditingShortcutChange: (accelerator: string) => void
+  onSetPresetShortcut: (presetId: string, accelerator: string) => void
   onCancelEditing: () => void
   onSavePreset: (preset: PromptPreset) => void
   onDeletePreset: (id: string) => void
-  /** 拖拽调整自定义模式的顺序（下标是在"自定义"这一段里的下标；内置顺序固定） */
+  /** Drag to reorder custom presets (indexes are within the custom segment; built-in order is fixed). */
   onMovePreset: (from: number, to: number) => void
-  validateShortcut?: ShortcutValidate
+  trayHiddenPresetIds: string[]
+  onSetPresetHiddenInTray: (presetId: string, hidden: boolean) => void
 }) {
   const t = useT()
   const aiEnabled = useAiEnabled()
@@ -190,17 +187,6 @@ export default function PromptPresetSection({
               />
             </div>
 
-            <div className="border-t border-border/60 pt-3">
-              <ComboShortcutInput
-                value={editingShortcut}
-                onChange={onEditingShortcutChange}
-                validate={validateShortcut}
-                label={t('promptPreset.shortcut')}
-                description={t('promptPreset.shortcutHint')}
-                comboOnly
-              />
-            </div>
-
             <div className="flex items-center justify-end gap-2">
               {/* 保存不可点时说明原因，而不是干灰着 */}
               {(missingName || missingPrompt) && (
@@ -247,6 +233,7 @@ export default function PromptPresetSection({
             const customIndex = customPresets.findIndex((item) => item.id === preset.id)
             const canMove = !preset.builtin && sortEnabled
             const presetName = promptPresetDisplayName(preset)
+            const hiddenInTray = trayHiddenPresetIds.includes(preset.id)
             return (
               <div
                 key={preset.id}
@@ -298,17 +285,34 @@ export default function PromptPresetSection({
                               : t('promptPreset.modified')}
                           </span>
                         )}
-                        {presetShortcuts[preset.id] && (
-                          <span className="rounded border border-primary/30 bg-primary/5 px-1.5 text-xs text-muted-foreground">
-                            {displayAccelerator(presetShortcuts[preset.id]).join('+')}
-                          </span>
-                        )}
                       </div>
                       <p className="truncate text-xs text-muted-foreground">{preset.systemPrompt.slice(0, 60)}...</p>
                     </div>
                   </div>
 
                   <div className="ml-2 flex shrink-0 items-center gap-1">
+                    <PresetShortcutControl
+                      presetName={presetName}
+                      value={presetShortcuts[preset.id] || ''}
+                      onChange={(accelerator) => onSetPresetShortcut(preset.id, accelerator)}
+                    />
+                    <Tooltip content={t(hiddenInTray ? 'promptPreset.trayHidden' : 'promptPreset.trayShown')}>
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onSetPresetHiddenInTray(preset.id, !hiddenInTray)
+                        }}
+                        className="rounded p-1.5 hover:bg-accent"
+                        aria-label={t(hiddenInTray ? 'promptPreset.trayShowFor' : 'promptPreset.trayHideFor', {
+                          name: presetName,
+                        })}
+                      >
+                        {hiddenInTray
+                          ? <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
+                          : <Eye className="h-3.5 w-3.5 text-muted-foreground" />}
+                      </button>
+                    </Tooltip>
                     <button
                       onClick={(event) => {
                         event.stopPropagation()

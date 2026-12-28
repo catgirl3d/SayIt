@@ -10,10 +10,13 @@ import {
   ComboShortcutInput,
 } from './ShortcutInputs'
 import { pttShortcutConflictsWithAccelerator, sameAccelerator } from '@/lib/shortcutKeys'
-import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
+import { getPresetShortcuts, getPromptPresets, getSetting, setSetting, type PromptPreset } from '@/services/store'
 import { getDefault } from '@/services/defaults'
 import { refreshRecorderSettings } from '@/services/recorder'
+import { promptPresetDisplayName } from '@/i18n/displayNames'
 import { useT } from '@/i18n/useT'
+import PresetShortcutControl from './PresetShortcutControl'
+import { usePresetShortcuts } from './usePresetShortcuts'
 
 function ShortcutLabel({ label, help }: { label: string; help: string }) {
   const t = useT()
@@ -37,6 +40,8 @@ export default function ShortcutsSettingsPage() {
   const [aiToggleKey, setAiToggleKey] = useState('')
   const [askKey, setAskKey] = useState('')
   const [translateKey, setTranslateKey] = useState('')
+  const [presets, setPresets] = useState<PromptPreset[]>([])
+  const { presetShortcuts, setPresetShortcut } = usePresetShortcuts()
 
   useEffect(() => {
     getSetting<string>('shortcutPTT').then((value) => setPttKey(value)).catch(() => { })
@@ -44,6 +49,9 @@ export default function ShortcutsSettingsPage() {
     getSetting<string>('shortcutToggleAi').then((value) => setAiToggleKey(value)).catch(() => { })
     getSetting<string>('shortcutAsk').then((value) => setAskKey(value)).catch(() => { })
     getSetting<string>('shortcutTranslate').then((value) => setTranslateKey(value)).catch(() => { })
+    getPromptPresets().then(setPresets).catch((error) => {
+      console.error('[ShortcutsSettingsPage] Failed to load preset list:', error)
+    })
   }, [])
 
   const handlePTTChange = async (key: string) => {
@@ -124,12 +132,36 @@ export default function ShortcutsSettingsPage() {
             </div>
           </CardContent>
         </Card>
+        <Card>
+          <CardContent className="p-6">
+            <h2 className="text-lg font-semibold">{t('promptPreset.title')}</h2>
+            <p className="mb-4 mt-1 text-xs text-muted-foreground">
+              {t('settings.shortcuts.presetsDesc')}
+            </p>
+            <div className="space-y-3">
+              {presets.map((preset) => (
+                <div key={preset.id} className="flex items-center justify-between gap-4">
+                  <span className="text-sm font-medium">{promptPresetDisplayName(preset)}</span>
+                  <PresetShortcutControl
+                    presetName={promptPresetDisplayName(preset)}
+                    value={presetShortcuts[preset.id] || ''}
+                    onChange={(accelerator) => {
+                      void setPresetShortcut(preset.id, accelerator)
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
         <p className="text-xs text-muted-foreground">
           {t('settings.shortcuts.askMoved')}{' '}
           <span>
             <Link to="/ask-ai" className="underline underline-offset-2 hover:text-foreground">{t('nav.askAi')}</Link>
             {', '}
             <Link to="/translate" className="underline underline-offset-2 hover:text-foreground">{t('nav.translate')}</Link>
+            {', '}
+            <Link to="/ai-instructions" className="underline underline-offset-2 hover:text-foreground">{t('nav.aiInstructions')}</Link>
           </span>
         </p>
       </div>

@@ -8,7 +8,7 @@ body {
 }
 
 /*
- * tray.rs pins the window at 200x149. Chrome (2px margin, 1px border, 4px padding per side)
+ * tray.rs pins the window at 240x149. Chrome (2px margin, 1px border, 4px padding per side)
  * leaves 135px of content height: root view needs 4x30 + 2x7 = 134px (+1px slack), and the
  * compact preset view fits Back 26 + divider 5 + 4x26 = 135px.
  */
