@@ -243,7 +243,7 @@ export class RecorderOrchestrator {
     if (this.state === 'processing') this.resetToIdle(options)
   }
 
-  /** Switches the cleanup preset by shortcut and, while idle, names the new one on the overlay. */
+  /** Switches the AI processing preset and, while idle, names the new one on the overlay. */
   private async handlePresetSwitch(presetId: string) {
     try {
       // Prefer the cached preset list to avoid waiting on IPC.
@@ -264,7 +264,7 @@ export class RecorderOrchestrator {
       if (this.state === 'idle' && !this.admission.subtitlesActive) {
         this.overlayService.showPresetSwitched(target.name)
       }
-      addRuntimeEvent('info', 'recorder', 'Cleanup preset switched by shortcut', { presetId, name: target.name })
+      addRuntimeEvent('info', 'recorder', 'Cleanup preset switched', { presetId, name: target.name })
       // Save in the background, so the UI feedback does not wait for it.
       void setActivePresetId(presetId)
     } catch (error) {
@@ -320,7 +320,7 @@ export class RecorderOrchestrator {
     void this.settings.ensureClientRuntimeInfo()
     this.connection.ensure()
 
-    // The shortcut that switches the cleanup preset, fired by the Rust global_shortcut.
+    // Preset switches from the global shortcut and the tray menu, emitted by Rust.
     void bridge.listen('switch-preset', (event: unknown) => {
       const payload = (event as { payload?: { presetId?: string } })?.payload
       const presetId = payload?.presetId

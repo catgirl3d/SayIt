@@ -7,8 +7,15 @@ body {
   user-select: none;
 }
 
+/*
+ * tray.rs pins the window at 200x149. Chrome (2px margin, 1px border, 4px padding per side)
+ * leaves 135px of content height: root view needs 4x30 + 2x7 = 134px (+1px slack), and the
+ * compact preset view fits Back 26 + divider 5 + 4x26 = 135px.
+ */
 .tray-menu-shell {
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   width: calc(100% - 4px);
   height: calc(100% - 4px);
   margin: 2px;
@@ -19,6 +26,46 @@ body {
   background: hsl(var(--card));
   color: hsl(var(--card-foreground));
   box-shadow: none;
+}
+
+.tray-menu-view {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tray-menu-shell--animated .tray-menu-view-root {
+  --tray-view-enter-shift: -8px;
+  animation: tray-view-enter 120ms ease-out;
+}
+
+.tray-menu-shell--animated .tray-menu-view-presets {
+  --tray-view-enter-shift: 8px;
+  animation: tray-view-enter 120ms ease-out;
+}
+
+.tray-menu-view > .tray-menu-item,
+.tray-menu-view > .tray-menu-divider {
+  flex: 0 0 auto;
+}
+
+@keyframes tray-view-enter {
+  from {
+    opacity: 0;
+    transform: translateX(var(--tray-view-enter-shift, 0));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.tray-menu-presets {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .tray-menu-item {
@@ -44,7 +91,7 @@ body {
   transition: background-color 100ms ease, color 100ms ease;
 }
 
-.tray-menu-item > span:not(.tray-menu-leading):not(.tray-menu-switch) {
+.tray-menu-item > span:not(.tray-menu-leading):not(.tray-menu-switch):not(.tray-menu-trailing) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -65,11 +112,20 @@ body {
   opacity: 0.65;
 }
 
+.tray-menu-item--compact {
+  height: 26px;
+}
+
 .tray-menu-leading,
-.tray-menu-switch {
+.tray-menu-switch,
+.tray-menu-trailing {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.tray-menu-trailing {
+  color: hsl(var(--muted-foreground));
 }
 
 .tray-menu-leading {
@@ -82,10 +138,18 @@ body {
   color: hsl(var(--primary));
 }
 
+.tray-menu-preset-check {
+  color: hsl(var(--primary));
+}
+
 .tray-menu-divider {
   height: 1px;
   margin: 3px 7px;
   background: hsl(var(--border) / 0.68);
+}
+
+.tray-menu-divider--compact {
+  margin: 2px 7px;
 }
 
 .tray-menu-quit:hover,

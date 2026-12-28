@@ -25,6 +25,7 @@ server/mytestwav.txt
 
 # ── Client dev artifacts ──
 client/dist/
+*.tsbuildinfo
 # DLLs copied into place by build.rs from transcribe-cpp build outputs; pure generated files
 client/src-tauri/transcribe-libs/
 client/src-tauri/resources/ffmpeg/*
