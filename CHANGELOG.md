@@ -17,10 +17,10 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 - Computer subtitle diagnostics now record why a phrase was dropped or shown untranslated, including audio gaps and recognition failures.
 
 #### Ask AI
-- Set a shortcut on the new Ask AI page. Hold it while you ask a question out loud, then release it. SayIt shows the answer from your AI service in a card with formatted paragraphs and lists, without typing anything into the app you're using. SayIt saves the question and answer in History. The Ask AI page lists your recent answers. If a recording was saved, a play button next to the answer shows the recording length. The model answers using its own knowledge, without searching the web.
+- The new Ask AI page lets you ask a question by voice with a shortcut. You hold the shortcut while you speak, then release it, and SayIt shows the answer from your AI service in a card with formatted paragraphs and lists, without typing anything into the app you're using. The question and answer are saved in History, and the page lists your recent answers. If a recording was saved, a play button next to the answer shows the recording length. The model answers using its own knowledge, without searching the web.
 
 #### Translation
-- Set a shortcut on the new Translate page. Choose a target language and a second language to use when the original text is already in the target language. Select text in any app and press the shortcut. SayIt replaces the selection with the translation or shows it in a card if the text can't be edited. SayIt saves the original and the translation in History. The Translate page lists your recent translations. SayIt uses your AI service for translation, and you don't need to speak.
+- The new Translate page translates selected text in any app with a shortcut, using your AI service without needing to speak. You can choose a target language and a second language for text that is already in the target language. SayIt replaces the selection with the translation or shows it in a card when the text can't be edited. The original and the translation are saved in History, and the page lists your recent translations.
 
 ### Changed
 #### AI Processing
