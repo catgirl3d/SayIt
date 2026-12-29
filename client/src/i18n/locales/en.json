@@ -328,8 +328,6 @@
   "serverAiBanner.title": "This server doesn't provide AI processing",
   "serverAiBanner.body": "AI processing is on, but the text is inserted unprocessed: this server only does speech recognition. To process text, use your own AI service.",
   "serverAiBanner.configure": "Set up AI service",
-  "overlay.micSourceAuto": "Auto-select",
-  "overlay.micSourceFixed": "Selected device",
   "home.title": "Home",
   "home.subtitle": "Press {key} to start dictating. Press it again to finish and insert the text.",
   "home.subtitleHold": "Hold {key} to start dictating. Release to finish and insert the text.",
