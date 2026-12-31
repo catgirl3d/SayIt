@@ -103,7 +103,7 @@ describe('overlay answer card', () => {
     const overlay = new OverlayService(() => 0)
     overlay.showAnswerPending(41, 'What is the capital of France?')
 
-    expect(overlay.showAnswerError(41, 'Set up an AI service', 'Add one and try again.')).toBe(true)
+    expect(overlay.showAnswerError(41, 'Set up an AI provider', 'Add one and try again.')).toBe(true)
     await vi.advanceTimersByTimeAsync(0)
 
     expect(latestPayload('update_overlay_state')).toMatchObject({
@@ -111,7 +111,7 @@ describe('overlay answer card', () => {
       cardToken: 41,
       answerPhase: 'error',
       answerQuestion: 'What is the capital of France?',
-      answerErrorTitle: 'Set up an AI service',
+      answerErrorTitle: 'Set up an AI provider',
       answerErrorDetail: 'Add one and try again.',
     })
     expect(latestEscapeCall()).toMatchObject({ mode: 'dismiss_fallback', token: 41 })

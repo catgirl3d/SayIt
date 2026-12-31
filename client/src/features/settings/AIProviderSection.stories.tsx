@@ -127,7 +127,7 @@ function bodyOf(canvasElement: HTMLElement) {
 
 async function openNewDialog(canvasElement: HTMLElement) {
   await userEvent.click(await within(canvasElement).findByRole('button', { name: /^new$/i }))
-  return within(await bodyOf(canvasElement).findByRole('dialog', { name: /new ai service/i }))
+  return within(await bodyOf(canvasElement).findByRole('dialog', { name: /new ai provider/i }))
 }
 
 const meta = {
@@ -149,7 +149,7 @@ export const ConfiguredProfiles: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
 
-    const group = within(await canvas.findByRole('radiogroup', { name: 'AI services' }))
+    const group = within(await canvas.findByRole('radiogroup', { name: 'AI providers' }))
     await expect(group.getAllByRole('radio')).toHaveLength(profiles.length)
 
     // The dashed tile is the last grid cell but not a radio option, so it stays outside the group.
@@ -226,8 +226,8 @@ export const EmptyState: Story = {
 
     // With no cards the tile carries the "no services" note and is the only action.
     const tile = await canvas.findByRole('button', { name: /^new$/i })
-    await expect(tile).toHaveAccessibleDescription('No AI services configured yet.')
-    await expect(canvas.getByText('No AI services configured yet.')).toBeVisible()
+    await expect(tile).toHaveAccessibleDescription('No AI providers configured yet.')
+    await expect(canvas.getByText('No AI providers configured yet.')).toBeVisible()
     await expect(canvas.queryByRole('radiogroup')).toBeNull()
     await expect(canvas.getByRole('button', { name: 'Test all' })).toBeDisabled()
   },
@@ -326,7 +326,7 @@ export const EditServiceDialog: Story = {
     const editButton = await within(canvasElement).findByRole('button', { name: `Edit ${profiles[0].model}` })
     editButton.focus()
     await userEvent.click(editButton)
-    const dialog = within(await body.findByRole('dialog', { name: /edit ai service/i }))
+    const dialog = within(await body.findByRole('dialog', { name: /edit ai provider/i }))
 
     // An existing card holds exactly one model, so the field is plain text: no chips, no extra hint.
     await expect(dialog.getByRole('combobox', { name: 'Model' })).toHaveValue(profiles[0].model)
@@ -357,7 +357,7 @@ export const CompatibleServiceReasoning: Story = {
     const editButton = await within(canvasElement).findByRole('button', { name: `Edit ${compatibleProfile.model}` })
     editButton.focus()
     await userEvent.click(editButton)
-    const dialog = within(await body.findByRole('dialog', { name: /edit ai service/i }))
+    const dialog = within(await body.findByRole('dialog', { name: /edit ai provider/i }))
 
     // A generic compatible endpoint is opt-in: the level is available, but unset sends no field.
     const effort = dialog.getByRole('button', { name: 'Reasoning effort' })

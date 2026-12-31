@@ -1,17 +1,17 @@
 // Cloud API mode settings panel — one card = one speech recognition service configuration.
 //
-// Structure mirrors the AI Services page (same card anatomy, same dialogs, same state
+// Structure mirrors the AI providers page (same card anatomy, same dialogs, same state
 // semantics): several profiles can be stored, including multiple ones for a vendor
 // (two Bailian accounts, two Doubao key sets), and clicking a card activates it.
 //
-// The one substantive difference from AI services: the provider comes from a built-in
+// The one substantive difference from AI providers: the provider comes from a built-in
 // catalog and arbitrary URLs cannot be entered — every ASR vendor's protocol needs a
 // dedicated Rust implementation, unlike AI cleanup, which only needs an
 // OpenAI-compatible endpoint.
 //
 // "Pasting the same key twice for one platform" is not solved by lifting credentials to
 // platform level (that would stop a card from being one complete configuration, and two
-// accounts could not be stored). It follows the AI services approach instead: a newly
+// accounts could not be stored). It follows the AI providers approach instead: a newly
 // created profile inherits the key of the previous profile on the same platform, and the
 // UI says where it came from.
 

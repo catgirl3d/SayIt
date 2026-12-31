@@ -540,7 +540,7 @@ describe('history translation record', () => {
     aiStatus: 'applied',
   })
 
-  it('labels the second text as the original and states only the AI service and the time taken', () => {
+  it('labels the second text as the original and states only the AI provider and the time taken', () => {
     render(<HistoryRecordList records={[translation()]} onDelete={() => undefined} />)
     fireEvent.click(screen.getByRole('button', { name: t('record.details') }))
 

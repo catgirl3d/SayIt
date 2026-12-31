@@ -2,15 +2,20 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { t } from '@/i18n'
 import type { HistoryRecord } from '@/services/store'
-import { recordShortcut, shortcutInputRoot } from '@/storybook/shortcutInputDom'
+import { recordShortcut } from '@/storybook/shortcutInputDom'
 import { getTauriJournal } from '@/storybook/tauriMock'
 import AskAi from './AskAi'
 
 const configuredService = {
-  'cloudAi.provider': 'openai',
-  'cloudAi.apiUrl': 'https://api.openai.com',
-  'cloudAi.apiKey': '[redacted]',
-  'cloudAi.model': 'gpt-4o-mini',
+  'cloudAi.profiles': [{
+    id: 'ai-storybook-active',
+    provider: 'openai',
+    apiUrl: 'https://api.openai.com',
+    apiKey: '[redacted]',
+    model: 'gpt-4o-mini',
+  }],
+  'cloudAi.activeProfileId': 'ai-storybook-active',
+  'cloudAi.profilesMigrated': true,
 }
 
 const answerRecords: HistoryRecord[] = [
@@ -89,7 +94,8 @@ export const Configured: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByRole('button', { name: /Ctrl.*Alt.*K/ })).toBeVisible()
-    await expect(canvas.getByText('OpenAI · gpt-4o-mini')).toBeVisible()
+    await expect(canvas.getByRole('button', { name: t('aiChoice.label') }))
+      .toHaveTextContent(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
   },
 }
 
@@ -104,7 +110,7 @@ export const SaveShortcut: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const root = shortcutInputRoot(await canvas.findByText(t('askAi.shortcutLabel')))
+    const root = await canvas.findByRole('group', { name: t('askAi.shortcutLabel') })
     recordShortcut(root, 'k', 'KeyK', { ctrlKey: true })
 
     await waitFor(() => {
@@ -154,7 +160,7 @@ export const SaveFailed: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const root = shortcutInputRoot(await canvas.findByText(t('askAi.shortcutLabel')))
+    const root = await canvas.findByRole('group', { name: t('askAi.shortcutLabel') })
     await userEvent.click(within(root).getByRole('button', { name: t('shortcutInput.clear') }))
 
     const alert = await canvas.findByRole('alert')
@@ -239,7 +245,7 @@ export const AnswersLoadFailed: Story = {
     const canvas = within(canvasElement)
     const alerts = await canvas.findAllByRole('alert')
     await expect(alerts.some((element) => element.textContent === t('askAi.answersLoadFailed'))).toBe(true)
-    await expect(canvas.getByText(t('askAi.shortcutLabel'))).toBeVisible()
+    await expect(canvas.getByRole('group', { name: t('askAi.shortcutLabel') })).toBeVisible()
     await expect(canvas.queryByText(t('askAi.stepHold'))).toBeNull()
   },
 }

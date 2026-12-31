@@ -1,4 +1,4 @@
-// "AI Services" — One card = One complete, usable configuration (provider + URL + key + model).
+// "AI providers" — One card = One complete, usable configuration (provider + URL + key + model).
 //
 // Why this differs from the legacy "select provider first, then fill in details":
 // Under the previous model, storage was slotted strictly per provider (`cloudAi.<provider>.*`). Consequently:

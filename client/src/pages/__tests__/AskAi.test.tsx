@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { getDefault } from '@/services/defaults'
 import type { HistoryRecord } from '@/services/store'
-import { recordShortcut, shortcutInputRoot } from '@/storybook/shortcutInputDom'
+import { recordShortcut } from '@/storybook/shortcutInputDom'
 
 const mocks = vi.hoisted(() => ({
   getSetting: vi.fn(),
@@ -49,12 +49,14 @@ function readSetting(key: string, fallback?: unknown) {
     return Promise.resolve(mocks.state.shortcut)
   }
   if (key === 'historyEnabled') return Promise.resolve(mocks.state.historyEnabled)
-  if (key === 'cloudAi.provider') return Promise.resolve('openai')
-  if (key === 'cloudAi.apiUrl') return Promise.resolve('https://api.openai.com')
-  if (key === 'cloudAi.apiKey') return Promise.resolve('sk-test')
-  if (key === 'cloudAi.model') return Promise.resolve('gpt-4o-mini')
-  if (key === 'cloudAi.reasoningEffort') return Promise.resolve('')
-  if (key === 'cloudAi.serviceTier') return Promise.resolve('')
+  if (key === 'cloudAi.profilesMigrated') return Promise.resolve(true)
+  if (key === 'cloudAi.activeProfileId') return Promise.resolve('p-active')
+  if (key === 'cloudAi.profiles') {
+    return Promise.resolve([
+      { id: 'p-active', provider: 'openai', apiUrl: 'https://api.openai.com', apiKey: 'sk-test', model: 'gpt-4o-mini' },
+      { id: 'p-other', provider: 'openai', apiUrl: 'https://api.openai.com', apiKey: 'sk-test', model: 'gpt-other' },
+    ])
+  }
   return Promise.resolve(getDefault(key, fallback))
 }
 
@@ -127,17 +129,41 @@ describe('AskAi page', () => {
 
     await waitFor(() => expect(mocks.getSetting).toHaveBeenCalledWith('shortcutAsk'))
     expect(screen.queryByText(t('askAi.shortcutSet'))).toBeNull()
-    expect(screen.queryByText(t('askAi.serviceLabel'))).toBeNull()
+    expect(screen.queryByText(t('aiChoice.label'))).toBeNull()
 
     await act(async () => { pending.resolve('') })
 
     expect(await screen.findByText(t('askAi.shortcutSet'))).toBeTruthy()
-    expect(screen.getByText(t('askAi.serviceLabel'))).toBeTruthy()
+    expect(screen.getByRole('button', { name: t('aiChoice.label') }).textContent)
+      .toContain(t('aiChoice.followNamed', { name: 'gpt-4o-mini' }))
+  })
+
+  it('waits for the AI providers before it shows anything under the header', async () => {
+    const pending = deferred<string>()
+    mocks.getSetting.mockImplementation((key: string, fallback?: unknown) => (
+      key === 'ask.aiProfileId' ? pending.promise : readSetting(key, fallback)
+    ))
+    renderPage()
+
+    await waitFor(() => expect(mocks.getSetting).toHaveBeenCalledWith('ask.aiProfileId'))
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)) })
+    expect(screen.queryByRole('group', { name: t('askAi.shortcutLabel') })).toBeNull()
+
+    await act(async () => { pending.resolve('') })
+    expect(await screen.findByRole('group', { name: t('askAi.shortcutLabel') })).toBeTruthy()
+  })
+
+  it('saves the service chosen for Ask AI', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: t('aiChoice.label') }))
+    fireEvent.click(screen.getByRole('button', { name: /^gpt-other/ }))
+
+    await waitFor(() => expect(mocks.setSetting.mock.calls).toEqual([['ask.aiProfileId', 'p-other']]))
   })
 
   it('saves a recorded combination and notifies once', async () => {
     renderPage()
-    const root = shortcutInputRoot(await screen.findByText(t('askAi.shortcutLabel')))
+    const root = await screen.findByRole('group', { name: t('askAi.shortcutLabel') })
 
     recordShortcut(root, 'k', 'KeyK', { ctrlKey: true })
 
@@ -151,7 +177,7 @@ describe('AskAi page', () => {
   it('clears the shortcut by saving an empty value and notifies once', async () => {
     mocks.state.shortcut = 'CommandOrControl+K'
     renderPage()
-    const root = shortcutInputRoot(await screen.findByText(t('askAi.shortcutLabel')))
+    const root = await screen.findByRole('group', { name: t('askAi.shortcutLabel') })
 
     fireEvent.click(within(root).getByRole('button', { name: t('shortcutInput.clear') }))
 
@@ -164,7 +190,7 @@ describe('AskAi page', () => {
     mocks.state.shortcut = 'CommandOrControl+K'
     mocks.setSetting.mockRejectedValue(new Error('disk full'))
     renderPage()
-    const root = shortcutInputRoot(await screen.findByText(t('askAi.shortcutLabel')))
+    const root = await screen.findByRole('group', { name: t('askAi.shortcutLabel') })
 
     fireEvent.click(within(root).getByRole('button', { name: t('shortcutInput.clear') }))
 
@@ -188,15 +214,15 @@ describe('AskAi page', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(t('askAi.loadFailed'))
     expect(screen.getByText(t('askAi.stepHold'))).toBeTruthy()
-    expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
+    expect(screen.queryByRole('group', { name: t('askAi.shortcutLabel') })).toBeNull()
     expect(screen.queryByText(t('askAi.historyOff'))).toBeNull()
 
     mocks.state.failShortcutRead = false
     mocks.state.shortcut = 'CommandOrControl+K'
     fireEvent.click(screen.getByRole('button', { name: t('common.retry') }))
 
-    expect(await screen.findByText(t('askAi.shortcutLabel'))).toBeTruthy()
-    expect(screen.getByText(t('askAi.serviceLabel'))).toBeTruthy()
+    expect(await screen.findByRole('group', { name: t('askAi.shortcutLabel') })).toBeTruthy()
+    expect(screen.getByText(t('aiChoice.label'))).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -235,13 +261,13 @@ describe('AskAi page', () => {
     await waitFor(() => expect(mocks.listHistory).toHaveBeenCalled())
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
-    expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
+    expect(screen.queryByRole('group', { name: t('askAi.shortcutLabel') })).toBeNull()
     expect(screen.queryByRole('heading', { name: t('askAi.answersTitle') })).toBeNull()
     expect(screen.queryByText('Saved question')).toBeNull()
 
     await act(async () => { pending.resolve('') })
     expect(await screen.findByText(shown())).toBeTruthy()
-    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+    expect(screen.getByRole('group', { name: t('askAi.shortcutLabel') })).toBeTruthy()
   })
 
   it('renders no steps, rows or History note while the answers read is pending', async () => {
@@ -253,12 +279,12 @@ describe('AskAi page', () => {
     await waitFor(() => expect(mocks.listHistory).toHaveBeenCalled())
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
-    expect(screen.queryByText(t('askAi.shortcutLabel'))).toBeNull()
+    expect(screen.queryByRole('group', { name: t('askAi.shortcutLabel') })).toBeNull()
     expect(screen.queryByText(t('askAi.historyOff'))).toBeNull()
 
     await act(async () => { pending.resolve([]) })
     expect(await screen.findByText(t('askAi.stepHold'))).toBeTruthy()
-    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+    expect(screen.getByRole('group', { name: t('askAi.shortcutLabel') })).toBeTruthy()
     expect(await screen.findByText(t('askAi.historyOff'))).toBeTruthy()
   })
 
@@ -341,7 +367,7 @@ describe('AskAi page', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(t('askAi.answersLoadFailed'))
-    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+    expect(screen.getByRole('group', { name: t('askAi.shortcutLabel') })).toBeTruthy()
     expect(screen.queryByText(t('askAi.stepHold'))).toBeNull()
     expect(screen.queryByText('Saved question')).toBeNull()
 
@@ -349,7 +375,7 @@ describe('AskAi page', () => {
 
     expect(await screen.findByText('Saved question')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByText(t('askAi.shortcutLabel'))).toBeTruthy()
+    expect(screen.getByRole('group', { name: t('askAi.shortcutLabel') })).toBeTruthy()
   })
 
   it('deletes an answer and reloads the list', async () => {

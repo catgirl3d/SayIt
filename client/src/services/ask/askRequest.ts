@@ -1,6 +1,7 @@
 import { describeProviderError } from '@/lib/errorMessages'
-import { loadRuntimeAiConfig, type RuntimeAiConfig } from '../aiRuntimeConfig'
+import type { RuntimeAiConfig } from '../aiRuntimeConfig'
 import { addRuntimeEvent } from '../debugLog'
+import { ASK_AI_PROFILE_KEY, loadFeatureAiConfig } from '../featureAiConfig'
 import { assessAiConfig, buildAiProviderConfig, modelToSend } from '@/services/settings/aiProviderCatalog'
 import {
   CLOUD_POLISH_MAX_WAIT_MS,
@@ -26,7 +27,7 @@ export interface AskRequestDeps {
 
 const defaultDeps: AskRequestDeps = {
   invokeCloudPolish,
-  loadConfig: loadRuntimeAiConfig,
+  loadConfig: () => loadFeatureAiConfig(ASK_AI_PROFILE_KEY),
   addRuntimeEvent,
   now: () => Date.now(),
 }

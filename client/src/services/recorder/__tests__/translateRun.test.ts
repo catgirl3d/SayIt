@@ -81,9 +81,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 vi.mock('@/services/debugLog', () => ({ addRuntimeEvent: harness.addRuntimeEvent }))
 vi.mock('@/services/transcription', () => ({ getProvider: () => harness.provider }))
 vi.mock('@/services/transcription/selectionAi', () => ({
-  CONTEXT_SELECTION_AI_PROFILE_KEY: 'contextSelectionAiProfileId',
   loadSelectionAiConfig: vi.fn(async () => null),
-  loadDedicatedSelectionAiConfig: vi.fn(async () => null),
 }))
 
 import { getDefault } from '@/services/defaults'

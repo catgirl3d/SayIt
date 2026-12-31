@@ -9,21 +9,21 @@ import { useRecentRecords } from '@/components/history/useRecentRecords'
 import { useT } from '@/i18n/useT'
 import { getSetting, setSetting, type HistoryRecord } from '@/services/store'
 import * as bridge from '@/services/bridge'
-import { loadTranslateAiConfig } from '@/services/translate/translateAiConfig'
+import { TRANSLATE_AI_PROFILE_KEY } from '@/services/featureAiConfig'
 import {
   loadTranslateLanguages,
   saveTranslateLanguages,
   type TranslateLanguages,
 } from '@/services/translate/translateLanguages'
+import AiServiceRow from '@/features/aiService/AiServiceRow'
+import { useAiServiceChoice } from '@/features/aiService/useAiServiceChoice'
 import TranslateShortcutInput from '@/features/translate/TranslateShortcutInput'
 import TranslateLanguageRules from '@/features/translate/TranslateLanguageRules'
-import TranslateServiceRow from '@/features/translate/TranslateServiceRow'
 import TranslationList from '@/features/translate/TranslationList'
 
 interface TranslateSettings {
   shortcut: string
   languages: TranslateLanguages
-  service: Awaited<ReturnType<typeof loadTranslateAiConfig>>
   historyEnabled: boolean
 }
 
@@ -34,6 +34,7 @@ export default function Translate() {
   const [saveFailed, setSaveFailed] = useState(false)
   const [loadVersion, setLoadVersion] = useState(0)
   const [translationToDelete, setTranslationToDelete] = useState<HistoryRecord | null>(null)
+  const service = useAiServiceChoice(TRANSLATE_AI_PROFILE_KEY)
   const recent = useRecentRecords('translationsOnly')
 
   useEffect(() => {
@@ -41,12 +42,11 @@ export default function Translate() {
     void Promise.all([
       getSetting<string>('shortcutTranslate'),
       loadTranslateLanguages(),
-      loadTranslateAiConfig(),
       getSetting<boolean>('historyEnabled'),
     ]).then(
-      ([shortcut, languages, service, historyEnabled]) => {
+      ([shortcut, languages, historyEnabled]) => {
         if (disposed) return
-        setSettings({ shortcut, languages, service, historyEnabled })
+        setSettings({ shortcut, languages, historyEnabled })
         setLoadFailed(false)
       },
       () => {
@@ -75,7 +75,7 @@ export default function Translate() {
     }
   }
 
-  const bothSettled = (settings !== null || loadFailed) && recent.settled
+  const allSettled = (settings !== null || loadFailed) && !service.loading && recent.settled
   const historyOff = settings?.historyEnabled === false
   const noTranslations = !recent.error && recent.records.length === 0
 
@@ -88,7 +88,7 @@ export default function Translate() {
         </h1>
         <p className="text-sm text-muted-foreground">{t('translate.description')}</p>
       </header>
-      {bothSettled && (
+      {allSettled && (
         <>
           <Card>
             <CardContent className="divide-y p-0">
@@ -117,12 +117,10 @@ export default function Translate() {
                       />
                     </div>
                   </div>
-                  <div className="px-6 py-3">
-                    <TranslateServiceRow config={settings.service.config} dedicated={settings.service.dedicated} />
-                  </div>
                   {saveFailed && (
                     <p role="alert" className="px-6 py-3 text-xs text-destructive">{t('translate.saveFailed')}</p>
                   )}
+                  <AiServiceRow choice={service} missingText={t('translate.serviceMissing')} />
                 </>
               )}
             </CardContent>

@@ -1,4 +1,4 @@
-// Persistence for the AI Services list and its synchronization into the runtime settings.
+// Persistence for the AI providers list and its synchronization into the runtime settings.
 //
 // Two sets of keys with strictly separate responsibilities:
 //   1. The list itself — `cloudAi.profiles` + `cloudAi.activeProfileId`; only this page reads them.

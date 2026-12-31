@@ -684,7 +684,7 @@ export class OverlayService {
     this.setEscapeMode(token > 0 ? 'dismiss_fallback' : 'off', token)
     const update = { ...this.answerPayload, ...this.getCommonPayload() }
     // The native commands run in parallel, and an update that overtakes the show is refused: its
-    // card is not there yet. An outcome that comes at once, such as a missing AI service, would
+    // card is not there yet. An outcome that comes at once, such as a missing AI provider, would
     // then leave the card pending for good. The native token check refuses an outdated update.
     void this.answerPresented.then(() => bridge.updateOverlay(update))
     return true

@@ -1,6 +1,6 @@
 // Cloud ASR provider catalog, service profile parsing, and latency tiers.
 //
-// The structure mirrors the "AI Services" page: one card = one complete configuration (provider,
+// The structure mirrors the "AI providers" page: one card = one complete configuration (provider,
 // platform credentials, and a selected model where supported), including several per provider
 // (e.g. two Bailian accounts, two sets of Doubao keys). The active card is chosen by activeProfileId.
 //

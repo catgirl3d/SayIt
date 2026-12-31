@@ -11,7 +11,7 @@ const LONG_ANSWER = [
   '',
   '1. The microphone captures your question.',
   '2. Speech recognition turns it into text.',
-  '3. The selected AI service receives the question and returns an answer.',
+  '3. The selected AI provider receives the question and returns an answer.',
   '4. The answer appears in this card, and nothing is typed into the target app.',
   '',
   'A longer answer keeps the header and the close button visible while this area scrolls.',

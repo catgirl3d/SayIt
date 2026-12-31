@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TextContext } from '@/types/appContext'
 import { DEFAULTS } from '../../defaults'
-import { CONTEXT_SELECTION_AI_PROFILE_KEY, loadSelectionAiConfig } from '../selectionAi'
+import { CONTEXT_SELECTION_AI_PROFILE_KEY } from '../../featureAiConfig'
+import { loadSelectionAiConfig } from '../selectionAi'
 import { polishWithClientAi } from '../clientAiPolish'
 
 const store = vi.hoisted(() => ({ getSetting: vi.fn() }))
-const profileStore = vi.hoisted(() => ({ loadAiProfiles: vi.fn() }))
+const profileStore = vi.hoisted(() => ({ loadAiProfileById: vi.fn() }))
 const log = vi.hoisted(() => ({ addRuntimeEvent: vi.fn() }))
 const boundary = vi.hoisted(() => ({ invoke: vi.fn() }))
 
@@ -17,7 +18,7 @@ vi.mock('../../store', () => ({
   getSetting: (...args: unknown[]) => store.getSetting(...args),
 }))
 vi.mock('@/services/settings/aiProfileStore', () => ({
-  loadAiProfiles: (...args: unknown[]) => profileStore.loadAiProfiles(...args),
+  loadAiProfileById: (...args: unknown[]) => profileStore.loadAiProfileById(...args),
 }))
 vi.mock('../../debugLog', () => ({
   addRuntimeEvent: (...args: unknown[]) => log.addRuntimeEvent(...args),
@@ -51,7 +52,7 @@ describe('selection-edit model setting', () => {
 describe('loadSelectionAiConfig', () => {
   beforeEach(() => {
     store.getSetting.mockReset()
-    profileStore.loadAiProfiles.mockReset()
+    profileStore.loadAiProfileById.mockReset()
     log.addRuntimeEvent.mockReset()
   })
 
@@ -60,7 +61,7 @@ describe('loadSelectionAiConfig', () => {
     async (context) => {
       expect(await loadSelectionAiConfig(context)).toBeNull()
       expect(store.getSetting).not.toHaveBeenCalled()
-      expect(profileStore.loadAiProfiles).not.toHaveBeenCalled()
+      expect(profileStore.loadAiProfileById).not.toHaveBeenCalled()
     },
   )
 
@@ -69,26 +70,28 @@ describe('loadSelectionAiConfig', () => {
     expect(await loadSelectionAiConfig(selectionContext())).toBeNull()
     expect(store.getSetting).toHaveBeenCalledTimes(1)
     expect(store.getSetting).toHaveBeenCalledWith(CONTEXT_SELECTION_AI_PROFILE_KEY)
-    expect(profileStore.loadAiProfiles).not.toHaveBeenCalled()
+    expect(profileStore.loadAiProfileById).not.toHaveBeenCalled()
   })
 
   it('falls back to the dictation model when the saved service is gone', async () => {
     store.getSetting.mockResolvedValue('deleted')
-    profileStore.loadAiProfiles.mockResolvedValue({ profiles: [editorProfile], activeId: '' })
+    profileStore.loadAiProfileById.mockResolvedValue(null)
     expect(await loadSelectionAiConfig(selectionContext())).toBeNull()
-    expect(log.addRuntimeEvent).toHaveBeenCalledWith('warn', 'ai', expect.any(String))
+    expect(log.addRuntimeEvent).toHaveBeenCalledWith('warn', 'ai', expect.any(String), {
+      setting: CONTEXT_SELECTION_AI_PROFILE_KEY,
+    })
   })
 
   it('falls back safely when the service list cannot be read', async () => {
     store.getSetting.mockResolvedValue('p-editor')
-    profileStore.loadAiProfiles.mockRejectedValue(new Error('storage unavailable'))
+    profileStore.loadAiProfileById.mockRejectedValue(new Error('storage unavailable'))
     expect(await loadSelectionAiConfig(selectionContext())).toBeNull()
     expect(log.addRuntimeEvent).toHaveBeenCalledWith('warn', 'ai', expect.any(String))
   })
 
   it('freezes provider, endpoint, key, model and the OpenAI tuning fields', async () => {
     store.getSetting.mockResolvedValue('p-editor')
-    profileStore.loadAiProfiles.mockResolvedValue({ profiles: [editorProfile], activeId: '' })
+    profileStore.loadAiProfileById.mockResolvedValue(editorProfile)
     const snapshot = await loadSelectionAiConfig(selectionContext())
     expect(snapshot).toEqual({
       provider: 'openai',

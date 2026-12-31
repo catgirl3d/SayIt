@@ -40,7 +40,7 @@ export const Configured: Story = {
     const canvas = within(canvasElement)
 
     // The page title is the only heading with this name: the card below no longer repeats it.
-    await canvas.findByRole('radiogroup', { name: 'AI services' })
+    await canvas.findByRole('radiogroup', { name: 'AI providers' })
     await expect(canvas.getAllByRole('heading', { name: 'AI providers' })).toHaveLength(1)
 
     // The page-level actions share the header with the Help button.

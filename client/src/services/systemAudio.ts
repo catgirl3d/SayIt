@@ -69,7 +69,7 @@ import { describeAsrMissing, findAsrProvider, type AsrProfile } from '@/services
 import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
 import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
 import { loadAiProfileById } from '@/services/settings/aiProfileStore'
-import { loadRuntimeAiConfig, type RuntimeAiConfig } from './aiRuntimeConfig'
+import { loadRuntimeAiConfig, profileToRuntimeAiConfig, type RuntimeAiConfig } from './aiRuntimeConfig'
 import { resolveAiPolishRoute } from './transcription/aiPolicy'
 import { polishWithClientAi } from './transcription/clientAiPolish'
 import { logAiOutcome, outcomeToResultFields, resolveAiOutcome } from './transcription/aiOutcome'
@@ -805,15 +805,7 @@ export class SystemAudioSession {
     const profile = await load(id)
     if (!profile) throw new Error(t('systemAudio.aiProfileNotFound'))
     if (!isProfileComplete(profile)) throw new Error(t('systemAudio.aiProfileIncomplete'))
-    const { provider, apiUrl, apiKey, model, reasoningEffort, serviceTier } = profile
-    return {
-      provider,
-      apiUrl,
-      apiKey,
-      model,
-      reasoningEffort: reasoningEffort ?? '',
-      serviceTier: serviceTier ?? '',
-    }
+    return profileToRuntimeAiConfig(profile)
   }
 
   async start(options: SystemAudioStartOptions): Promise<void> {

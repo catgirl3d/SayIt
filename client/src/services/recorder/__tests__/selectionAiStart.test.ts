@@ -84,7 +84,6 @@ vi.mock('@/services/debugLog', () => ({
 }))
 vi.mock('@/services/transcription', () => ({ getProvider: () => harness.provider }))
 vi.mock('@/services/transcription/selectionAi', () => ({
-  CONTEXT_SELECTION_AI_PROFILE_KEY: 'contextSelectionAiProfileId',
   loadSelectionAiConfig: (...args: unknown[]) => harness.loadSelectionAiConfig(...args),
 }))
 

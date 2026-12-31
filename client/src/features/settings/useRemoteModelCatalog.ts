@@ -1,4 +1,4 @@
-// Remote model catalog for the AI service editor.
+// Remote model catalog for the AI provider editor.
 //
 // The model field is only plain text without a catalog, and the previous design required an
 // explicit "Load models" press before the list appeared. The list endpoint is free (unlike a

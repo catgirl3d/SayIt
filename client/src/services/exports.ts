@@ -1,5 +1,4 @@
 import * as bridge from './bridge'
-import { invoke } from '@tauri-apps/api/core'
 import { getHotwords } from './api'
 import {
   BUILTIN_SET_ACTIVE_KEY,
@@ -10,10 +9,8 @@ import {
   LEGACY_MANUAL_WORDS_KEY,
   resolveBuiltinSetWords,
 } from './hotwords/model'
-import { getAppPromptRules, getUserStats } from './personalization/store'
 import {
   countHistory,
-  getPromptPresets,
   getSetting,
   listHistory,
   type HistoryListQuery,
@@ -21,32 +18,6 @@ import {
 } from './store'
 
 type ExportFormat = 'json' | 'csv'
-
-const SETTINGS_EXPORT_KEYS = [
-  'activePresetId',
-  'aiEnabled',
-  'aiMinDurationSec',
-  'contextAwareWritingEnabled',
-  'contextSelectionAiProfileId',
-  'hotwordLearning',
-  'overlayShowDuration',
-  'overlayWaveTheme',
-  'overlayWaveCustom',
-  'overlayWidth',
-  'selectedMic',
-  'shortcutHandsFree',
-  'shortcutToggleAi',
-  'shortcutAsk',
-  'shortcutTranslate',
-  'shortcutKey',
-  'shortcutPTT',
-  'shortcutPTTCombo',
-  'styleProfile',
-  'translate.mainLanguage',
-  'translate.altLanguage',
-  'ui.animations',
-  'ui.windowIcon',
-] as const
 
 interface SaveResult {
   canceled: boolean
@@ -129,30 +100,6 @@ async function buildHistoryPayload(query: HistoryListQuery = {}) {
   }
 }
 
-async function buildSettingsPayload() {
-  const settingsEntries = await Promise.all(
-    SETTINGS_EXPORT_KEYS.map(async (key) => [key, await getSetting(key, null)] as const),
-  )
-
-  const [autoLaunch, promptPresets, appPromptRules, userStats] = await Promise.all([
-    bridge.getAutoLaunch() ?? false,
-    getPromptPresets(),
-    getAppPromptRules(),
-    getUserStats(),
-  ])
-
-  return {
-    exportedAt: new Date().toISOString(),
-    appSettings: {
-      ...Object.fromEntries(settingsEntries),
-      autoLaunch,
-    },
-    promptPresets,
-    appPromptRules,
-    userStats,
-  }
-}
-
 async function buildHotwordsPayload() {
   const [
     activeWords,
@@ -214,75 +161,10 @@ export async function exportHistory(query: HistoryListQuery = {}, format: Export
   )
 }
 
-export async function exportFavorites(format: ExportFormat = 'json') {
-  const payload = await buildHistoryPayload({ favoriteOnly: true })
-  const stamp = slugTimestamp()
-
-  if (format === 'csv') {
-    return saveTextFile(
-      `sayit-favorites-${stamp}.csv`,
-      historyToCsv(payload.records),
-    )
-  }
-
-  return saveTextFile(
-    `sayit-favorites-${stamp}.json`,
-    JSON.stringify(payload, null, 2),
-  )
-}
-
-export async function exportSettings() {
-  const payload = await buildSettingsPayload()
-  return saveTextFile(
-    `sayit-settings-${slugTimestamp()}.json`,
-    JSON.stringify(payload, null, 2),
-  )
-}
-
 export async function exportHotwords() {
   const payload = await buildHotwordsPayload()
   return saveTextFile(
     `sayit-hotwords-${slugTimestamp()}.json`,
     JSON.stringify(payload, null, 2),
   )
-}
-
-export async function exportAllDataBundle() {
-  const [history, favorites, settings, hotwords] = await Promise.all([
-    buildHistoryPayload(),
-    buildHistoryPayload({ favoriteOnly: true }),
-    buildSettingsPayload(),
-    buildHotwordsPayload(),
-  ])
-
-  const exportedAt = new Date().toISOString()
-  const files = [
-    {
-      name: 'manifest.json',
-      content: JSON.stringify({
-        exportedAt,
-        files: ['history.json', 'favorites.json', 'settings.json', 'hotwords.json'],
-        includesAudio: true,
-        counts: {
-          history: history.total,
-          favorites: favorites.total,
-          activeHotwords: Array.isArray(hotwords.activeWords) ? hotwords.activeWords.length : 0,
-        },
-      }, null, 2),
-    },
-    { name: 'history.json', content: JSON.stringify(history, null, 2) },
-    { name: 'favorites.json', content: JSON.stringify(favorites, null, 2) },
-    { name: 'settings.json', content: JSON.stringify(settings, null, 2) },
-    { name: 'hotwords.json', content: JSON.stringify(hotwords, null, 2) },
-  ]
-
-  const defaultPath = `sayit-export-${slugTimestamp()}.zip`
-  const filePath = await invoke<string | null>('save_full_export', {
-    payload: { defaultPath, files },
-  })
-
-  return {
-    canceled: !filePath,
-    filePath: filePath || null,
-  }
 }

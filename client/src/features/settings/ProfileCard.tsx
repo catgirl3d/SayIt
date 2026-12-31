@@ -1,4 +1,4 @@
-// Presentational shell for one provider profile card, shared by the AI Services and
+// Presentational shell for one provider profile card, shared by the AI providers and
 // Speech Recognition settings sections. The two sections render the same anatomy —
 // a full-card radio button, a title row with the status chip, a subtitle row with
 // hover-revealed test/edit/delete actions, and an optional extra row for domain copy

@@ -68,13 +68,13 @@ describe('OverlayAnswerCard', () => {
       <OverlayAnswerCard
         phase="error"
         question={question}
-        errorTitle="Set up an AI service"
+        errorTitle="Set up an AI provider"
         errorDetail="Add one and try again."
         onDismiss={() => undefined}
       />,
     )
 
-    expect(screen.getByText('Set up an AI service')).toBeTruthy()
+    expect(screen.getByText('Set up an AI provider')).toBeTruthy()
     expect(screen.getByText('Add one and try again.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: t('overlay.copyText') })).toBeNull()
   })

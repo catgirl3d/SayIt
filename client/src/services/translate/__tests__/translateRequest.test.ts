@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RuntimeAiConfig } from '@/services/aiRuntimeConfig'
+import { getDefault } from '@/services/defaults'
 import { buildAiProviderConfig } from '@/services/settings/aiProviderCatalog'
 import { CLOUD_POLISH_MAX_WAIT_MS } from '@/services/transcription/cloudPolishCommand'
 import { buildTranslatePrompt } from '../translatePrompt'
 import { requestTranslation, type TranslateRequestDeps } from '../translateRequest'
+
+const stored = vi.hoisted(() => new Map<string, unknown>())
+
+vi.mock('@/services/store', () => ({
+  getSetting: async (key: string, fallback?: unknown) => stored.get(key) ?? getDefault(key, fallback),
+}))
 
 const TEXT = 'secret source text'
 const TRANSLATION = 'secret translated text'
@@ -24,7 +31,7 @@ function makeConfig(overrides: Partial<RuntimeAiConfig> = {}): RuntimeAiConfig {
 function makeDeps(overrides: Partial<TranslateRequestDeps> = {}) {
   return {
     invokeCloudPolish: vi.fn(async () => ({ text: `  ${TRANSLATION}\n`, elapsed_ms: 5 })),
-    loadConfig: vi.fn(async () => ({ config: makeConfig(), dedicated: false })),
+    loadConfig: vi.fn(async () => makeConfig()),
     addRuntimeEvent: vi.fn(),
     now: () => 1_000,
     ...overrides,
@@ -67,13 +74,27 @@ describe('requestTranslation', () => {
     expect(loggedText(deps)).not.toContain('secret')
   })
 
+  it('uses the service chosen for translation, not the active one or the one chosen for selection edits', async () => {
+    stored.clear()
+    stored.set('cloudAi.profilesMigrated', true)
+    stored.set('cloudAi.activeProfileId', 'p-active')
+    stored.set('cloudAi.profiles', ['active', 'selection', 'translate'].map((name) => ({
+      id: `p-${name}`, provider: 'openai', apiUrl: 'https://example.test/v1', apiKey: 'key', model: `gpt-${name}`,
+    })))
+    stored.set('contextSelectionAiProfileId', 'p-selection')
+    stored.set('translate.aiProfileId', 'p-translate')
+    const { invokeCloudPolish, addRuntimeEvent } = makeDeps()
+
+    await expect(requestTranslation(INPUT, { invokeCloudPolish, addRuntimeEvent })).resolves.toMatchObject({ model: 'gpt-translate' })
+  })
+
   it('says how long the service took', async () => {
     const now = vi.fn().mockReturnValueOnce(1_000).mockReturnValue(1_250)
     await expect(requestTranslation(INPUT, makeDeps({ now }))).resolves.toMatchObject({ elapsedMs: 250 })
   })
 
   it('reports an incomplete service without calling it', async () => {
-    const deps = makeDeps({ loadConfig: vi.fn(async () => ({ config: makeConfig({ apiKey: '' }), dedicated: false })) })
+    const deps = makeDeps({ loadConfig: vi.fn(async () => makeConfig({ apiKey: '' })) })
     await expect(requestTranslation(INPUT, deps)).resolves.toEqual({ kind: 'failed', reason: 'incomplete_profile' })
     expect(deps.invokeCloudPolish).not.toHaveBeenCalled()
     expect(loggedText(deps)).not.toContain('secret')
