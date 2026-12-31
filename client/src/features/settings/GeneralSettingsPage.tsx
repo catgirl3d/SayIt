@@ -6,6 +6,7 @@ import { getSetting, getSettingOrDefault, setSetting } from '@/services/store'
 import { setAutomaticUpdateChecksEnabled } from '@/features/update/autoUpdate'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/ui/segmented'
+import { Select } from '@/components/ui/select'
 import AppSection from './AppSection'
 import BackupSection from './BackupSection'
 import WebDavSection from './WebDavSection'
@@ -39,7 +40,7 @@ export default function GeneralSettingsPage() {
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      const [launch, clip, history, suppressLateInsertion, retention, audioDays, logDays, autoCheck] = await Promise.all([
+      const [launch, clip, history, suppressLateInsertion, retention, audioDays, logDays, autoCheck, preference] = await Promise.all([
         bridge.getAutoLaunch().catch(() => false),
         getSettingOrDefault<boolean>('protectClipboard'),
         getSettingOrDefault<boolean>('historyEnabled'),
@@ -49,8 +50,10 @@ export default function GeneralSettingsPage() {
         getSettingOrDefault<number>('audioRetentionDays'),
         getSettingOrDefault<number>('logRetentionDays'),
         getSettingOrDefault<boolean>('autoCheckUpdate'),
+        getLanguagePreference().catch(() => 'auto' as const),
       ])
       if (cancelled) return
+      setLanguagePreference(preference)
       setAutoLaunch(Boolean(launch))
       setAutoCheckUpdate(Boolean(autoCheck))
       setProtectClipboard(Boolean(clip))
@@ -69,7 +72,6 @@ export default function GeneralSettingsPage() {
       }))
     })()
 
-    getLanguagePreference().then(setLanguagePreference).catch(() => { })
     return () => { cancelled = true }
   }, [])
 
@@ -160,17 +162,15 @@ export default function GeneralSettingsPage() {
           <CardContent className="p-6">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
-                <h2 className="text-lg font-semibold">{t('settings.general.language.title')}</h2>
+                <h2 id="interface-language-label" className="text-lg font-semibold">{t('settings.general.language.title')}</h2>
                 <p className="mt-1 text-sm text-muted-foreground">{t('settings.general.language.hint')}</p>
               </div>
-              <div className="shrink-0" style={ready ? undefined : { visibility: 'hidden' }}>
-                <Segmented
-                  label={t('settings.general.language.title')}
+              <div className="w-full shrink-0 sm:w-52" style={ready ? undefined : { visibility: 'hidden' }}>
+                <Select
+                  labelledBy="interface-language-label"
                   value={languagePreference}
                   options={LANGUAGE_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.labelKey) }))}
-                  onChange={(value) => void handleLanguageChange(value)}
-                  animated={animate}
-                  className="justify-end"
+                  onChange={(value) => void handleLanguageChange(value as LanguagePreference)}
                 />
               </div>
             </div>

@@ -57,17 +57,27 @@ export const French: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const frenchGroup = await canvas.findByRole('radiogroup', {
+    const body = within(canvasElement.ownerDocument.body)
+    const frenchTrigger = await canvas.findByRole('button', {
       name: tForLocale('settings.general.language.title', 'fr'),
     })
-    await expect(within(frenchGroup).getByRole('radio', { name: 'Français' })).toHaveAttribute('aria-checked', 'true')
-    await expect(within(frenchGroup).getByRole('radio', { name: 'English' })).toHaveAttribute('aria-checked', 'false')
+    await expect(frenchTrigger).toHaveTextContent('Français')
+    await expect(frenchTrigger).toHaveAttribute('aria-expanded', 'false')
 
-    await userEvent.click(within(frenchGroup).getByRole('radio', { name: 'English' }))
-    const englishGroup = await canvas.findByRole('radiogroup', {
+    await userEvent.click(frenchTrigger)
+    await expect(frenchTrigger).toHaveAttribute('aria-expanded', 'true')
+    for (const label of ['Suivre le système', 'English', 'Українська', 'Français']) {
+      await expect(await body.findByRole('button', { name: label })).toBeVisible()
+    }
+
+    await userEvent.click(await body.findByRole('button', { name: 'English' }))
+    const englishTrigger = await canvas.findByRole('button', {
       name: tForLocale('settings.general.language.title', 'en'),
     })
-    await expect(within(englishGroup).getByRole('radio', { name: 'English' })).toHaveAttribute('aria-checked', 'true')
-    await expect(within(englishGroup).getByRole('radio', { name: 'Français' })).toHaveAttribute('aria-checked', 'false')
+    await expect(englishTrigger).toHaveTextContent('English')
+    await expect(englishTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(
+      canvas.getByRole('heading', { name: tForLocale('settings.general.language.title', 'en') }),
+    ).toBeVisible()
   },
 }
