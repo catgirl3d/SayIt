@@ -187,6 +187,26 @@ describe('normalizeRemoteNotice', () => {
     })
   })
 
+  it('accepts and selects French translations', () => {
+    const payload = {
+      ...base,
+      title: 'Legacy notice',
+      translations: {
+        fr: {
+          title: 'Avis de maintenance',
+          body: 'Maintenance ce soir',
+          linkLabel: 'En savoir plus',
+        },
+      },
+    }
+
+    expect(normalizeRemoteNotice(payload, 'fr')).toMatchObject({
+      title: 'Avis de maintenance',
+      body: 'Maintenance ce soir',
+      linkLabel: 'En savoir plus',
+    })
+  })
+
   it('falls back field by field to legacy strings', () => {
     const result = normalizeRemoteNotice({
       ...base,

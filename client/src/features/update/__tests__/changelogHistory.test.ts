@@ -55,10 +55,10 @@ describe('buildReleaseNotesHistory', () => {
     expect(bulletTexts(versions[2].notes)).toEqual(['Українська два.'])
   })
 
-  it('uses English notes for any locale other than uk', () => {
+  it.each(['de', 'fr'])('uses English notes for locale %s when no translation exists', (locale) => {
     const versions = buildReleaseNotesHistory(
       { en: EN, uk: UK_IN_REVERSE_ORDER },
-      'de',
+      locale,
       null,
     )
 
@@ -356,6 +356,7 @@ describe('formatReleaseDate', () => {
   it('formats a calendar day numerically for the interface locale', () => {
     expect(formatReleaseDate('2026-11-26', 'uk')).toBe('26.11.2026')
     expect(formatReleaseDate('2026-11-26', 'en')).toBe('11/26/2026')
+    expect(formatReleaseDate('2026-11-26', 'fr')).toBe('26/11/2026')
   })
 
   it('keeps the first day of a month on that day instead of shifting it by timezone', () => {

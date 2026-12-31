@@ -1,22 +1,23 @@
 # Гайд локалізації форку SayIt
 
-Лексикон і стильовий довідник для рядків `en`/`uk`. Кожне рішення щодо термінології чи
+Лексикон і стильовий довідник для рядків `en`/`uk`/`fr`. Кожне рішення щодо термінології чи
 стилю, ухвалене на рев'ю, живе тут; якщо гайд і рядок розходяться — або рядок
 неправильний, або гайд треба явно оновити в тому ж зміні.
 
 ## Де живуть переклади
 
 - `client/src/i18n/locales/en.json` — джерельні рядки; еталон змісту.
-- `client/src/i18n/locales/uk.json` — українська; мусить мати ті самі пласкі ключі й ті
-  самі `{плейсхолдери}`, що й `en.json`.
+- `client/src/i18n/locales/uk.json` — українська, `client/src/i18n/locales/fr.json` —
+  французька; обидві мусять мати ті самі пласкі ключі й ті самі `{плейсхолдери}`, що й
+  `en.json`.
 - Редагуємо **лише значення**: ніколи не змінюємо ключі, плейсхолдери, `**маркери
-  розмітки**` чи `\n` з боку української локалі.
+  розмітки**` чи `\n` з боку будь-якої локалі.
 
 ## Ґейти (запускати перед комітом змін локалі)
 
 Перед комітом запускайте `npm run ci` — це той самий набір перевірок, що й у CI
 фронтенду. Для локалей ключовим у ньому є строгий `i18n:check`: жодного зашитого
-китайського в `client/src`, жодного CJK в en/uk, паритет ключів en↔uk і паритет
+китайського в `client/src`, жодного CJK в en/uk/fr, паритет ключів en↔uk↔fr і паритет
 плейсхолдерів для кожного ключа.
 
 ## Основний лексикон
@@ -79,12 +80,47 @@
 - Лапки «…»; тире — з пробілами навколо.
 - Зберігайте `**жирні**` маркери та `\n` точно як в `en.json`.
 
+## Французька локаль (fr)
+
+- Регістр: офіційне «vous»; імператив множини (`Modifiez`, `Enregistrez`).
+- Апостроф: типографський `’` (U+2019), не прямий `'`.
+- Пробілки: нерозривний пробіл U+00A0 перед `:` і всередині лапок `« … »`; вузький
+  нерозривний пробіл U+202F перед `;`, `!`, `?`. У JSON це звичайні символи UTF-8.
+- Лапки: `« … »`; тире — з пробілами навколо; многоточчя — `…`.
+- Числа: як і для uk, не ставте відмінюване слово одразу після `{count}`; для
+  динамічної кількості використовуйте нейтральні звороти з підписом перед числом
+  (наприклад, `Dictées : {count}`, `Modifications : {count}`), а не `(s)` і не
+  відмінювання за числом.
+- Технічні терміни узгоджені по всій локалі: `point de terminaison` (endpoint),
+  `espace de travail` (workspace; у консолі Bailian лишається назва поля
+  `Default workspace`), `ticket GitHub` (GitHub issue).
+
+| Англійською | Французькою | Нотатки |
+|---|---|---|
+| AI | **IA** | `Traitement IA`, `Services IA`, `Demander à l’IA` |
+| AI service(s) (page/section) | **Services IA** | навігація, заголовки, налаштування |
+| AI provider (external API in errors) | **fournisseur** | у повідомленнях про помилки; ніколи не «prestataire» |
+| AI processing | **traitement IA** | |
+| AI preset / prompt preset | **préréglage IA / préréglage de prompt** | |
+| prompt (AI) | **prompt** | запозичення; `prompt système` |
+| overlay | **overlay** | як у французькій локалі Discord |
+| hotword(s) / active dictionary | **mot(s)-clé(s) / dictionnaire actif** | |
+| live captions / live recognition | **sous-titres en direct / reconnaissance en temps réel** | |
+| Push to talk | **Appuyer pour parler** | |
+| Toggle recording | **Démarrer/arrêter l’enregistrement** | не «Basculer l’enregistrement» |
+| recording / dictation | **enregistrement / dictée** | |
+| Save / Cancel / Delete / Edit | **Enregistrer / Annuler / Supprimer / Modifier** | |
+| Settings / General / About | **Paramètres / Général / À propos** | |
+
 ## Джерела для звірки
 
 - **Офіційна українська локаль Discord** — основне джерело для термінології (знято
   2026-10-14 з десктопного клієнта; повна копія — артефакти
   `\SayIt\.kilo\artifacts\discord-i18n\discord-locales`, методика і склад
   у README поруч; за потреби — перезняти з рантайму клієнта).
+- **Офіційна французька локаль Discord** — основне джерело для термінології (знято
+  2026-12-31 з публічного дзеркала `brawaru/discord-i18n-monitor`,
+  `locales/client/fr.json`).
 - **Український правопис (2019)** — питання правопису й типографіки.
 - **Звіти аудитів сесії** (термінологія, семантика, граматика, полірування) —
   артефакти: `\.kilo\artifacts\discord-i18n\locale-audit`

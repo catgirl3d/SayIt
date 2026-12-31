@@ -51,6 +51,9 @@ fn show_unsafe_browser_args_dialog(error: &str) {
         locale::Lang::Uk => format!(
             "SayIt не може запуститися: змінна середовища WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS небезпечна або не читається:\n\n{error}\n\nВона може вимикати перевірку HTTPS-сертифікатів. Приберіть цю змінну або зайвий параметр і запустіть SayIt знову."
         ),
+        locale::Lang::Fr => format!(
+            "SayIt ne peut pas démarrer, car la variable d’environnement WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS est dangereuse ou illisible\u{a0}:\n\n{error}\n\nElle peut désactiver la vérification des certificats HTTPS. Supprimez cette variable ou le paramètre problématique, puis relancez SayIt."
+        ),
         locale::Lang::En => format!(
             "SayIt cannot start because the WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS environment variable is unsafe or cannot be read:\n\n{error}\n\nIt may turn off HTTPS certificate checks. Remove the variable or the offending switch and start SayIt again."
         ),

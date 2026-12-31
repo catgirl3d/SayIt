@@ -13,23 +13,25 @@
  */
 import en from './locales/en.json'
 import uk from './locales/uk.json'
+import fr from './locales/fr.json'
 
-export const LOCALES = ['en', 'uk'] as const
+export const LOCALES = ['en', 'uk', 'fr'] as const
 export type Locale = (typeof LOCALES)[number]
 
-/** 语言偏好：'auto' = 跟随系统，解析后一定落在某个具体 Locale 上。 */
+/** Language preference: 'auto' follows the system; the resolved value is always a concrete Locale. */
 export type LanguagePreference = 'auto' | Locale
 
 /** Translation keys come from the English table, which is the source locale. */
 export type TranslationKey = keyof typeof en
 
 /**
- * The Ukrainian table is explicitly checked against the source keys at compile time;
+ * Every non-English table is checked against the source keys at compile time;
  * extra keys are covered by `__tests__/locales.test.ts`.
  */
 const TABLES: Record<Locale, Record<TranslationKey, string>> = {
   en,
   uk,
+  fr,
 }
 
 const DEFAULT_LOCALE: Locale = 'en'
@@ -41,25 +43,31 @@ export function isLocale(value: unknown): value is Locale {
   return typeof value === 'string' && (LOCALES as readonly string[]).includes(value)
 }
 
+function primarySubtag(tag: string): string {
+  return tag.split(/[-_.]/)[0]
+}
+
 /**
- * 把系统/浏览器给的 locale 串解析成受支持的界面语言。
+ * Resolves a system/browser locale tag to a supported UI locale.
  *
- * Chinese system locales fall back to English because Chinese is not a supported
- * interface locale. Ukrainian accepts the language code itself and common regional
- * variants. Everything else falls back to English.
+ * Only the primary language subtag matters, so regional variants such as fr-CA or
+ * uk_UA resolve to their base language. Chinese system locales fall back to English
+ * because Chinese is not a supported interface locale; unsupported languages also
+ * fall back to English.
  */
 export function resolveLocale(raw: string | null | undefined): Locale {
   const tag = (raw || '').trim().toLowerCase()
   if (!tag) return 'en'
-  if (tag.startsWith('zh')) return 'en'
-  if (tag === 'uk' || tag === 'uk-ua' || tag === 'uk_ua') return 'uk'
+  const primary = primarySubtag(tag)
+  if (primary === 'uk') return 'uk'
+  if (primary === 'fr') return 'fr'
   return 'en'
 }
 
-/** 归一化持久化的偏好值；脏数据一律回落 'auto'。 */
+/** Normalizes a persisted preference; invalid values fall back to 'auto'. */
 export function normalizePreference(value: unknown): LanguagePreference {
   if (value === 'auto') return 'auto'
-  if (typeof value === 'string' && value.trim().toLowerCase().startsWith('zh')) return 'en'
+  if (typeof value === 'string' && primarySubtag(value.trim().toLowerCase()) === 'zh') return 'en'
   return isLocale(value) ? value : 'auto'
 }
 

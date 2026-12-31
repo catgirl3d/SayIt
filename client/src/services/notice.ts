@@ -10,7 +10,7 @@
 import { getBackendBaseUrl } from './runtimeConfig'
 import { isLegacyTrialServerUrl } from './legacyServer'
 import { getSetting, setSetting } from './store'
-import { getLocale, type Locale } from '@/i18n'
+import { getLocale, isLocale, type Locale } from '@/i18n'
 
 export type NoticeLevel = 'info' | 'warning' | 'critical'
 
@@ -76,7 +76,7 @@ function isValidNotice(v: unknown): v is RemoteNoticePayload {
     && typeof translations === 'object'
     && !Array.isArray(translations)
     && Object.entries(translations).every(([locale, value]) => (
-      (locale === 'zh-CN' || locale === 'en' || locale === 'uk') && isTranslation(value)
+      (locale === 'zh-CN' || isLocale(locale)) && isTranslation(value)
     ))
   )
   return typeof n.id === 'string' && n.id.length > 0

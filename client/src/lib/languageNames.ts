@@ -9,26 +9,31 @@ const SPECIAL_LANGUAGE_NAMES: Record<string, Record<string, string>> = {
     uk: 'Кантонська',
     en: 'Cantonese',
     ru: 'Кантонский',
+    fr: 'Cantonais',
   },
   fil: {
     uk: 'Філіппінська',
     en: 'Filipino',
     ru: 'Филиппинский',
+    fr: 'Filipino',
   },
   jw: {
     uk: 'Яванська',
     en: 'Javanese',
     ru: 'Яванский',
+    fr: 'Javanais',
   },
   nb: {
     uk: 'Норвезька (букмол)',
     en: 'Norwegian Bokmål',
     ru: 'Норвежский букмол',
+    fr: 'Norvégien bokmål',
   },
   nn: {
     uk: 'Новонорвезька (нюношк)',
     en: 'Norwegian Nynorsk',
     ru: 'Новонорвежский',
+    fr: 'Norvégien nynorsk',
   },
 }
 

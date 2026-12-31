@@ -192,7 +192,7 @@ export function getClientRuntimeInfo() {
 }
 
 /**
- * Returns the system display language as an `en` / `uk` frontend locale.
+ * Returns the system display language as an `en` / `uk` / `fr` frontend locale.
  *
  * This differs from `getClientRuntimeInfo().systemLocale`, which is a regional
  * formatting value used by diagnostics. The Rust resolver is shared by the tray

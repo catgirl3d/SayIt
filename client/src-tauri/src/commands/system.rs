@@ -144,7 +144,7 @@ pub fn get_client_runtime_info(storage: State<Storage>) -> Result<ClientRuntimeI
     })
 }
 
-/// Reports the system display language using frontend `Locale` tags (`en` / `uk`).
+/// Reports the system display language using frontend `Locale` tags (`en` / `uk` / `fr`).
 ///
 /// The frontend uses this result for `ui.language = 'auto'` instead of deriving
 /// a value from `navigator.language`, which follows the WebView and can disagree

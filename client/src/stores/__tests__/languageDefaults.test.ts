@@ -12,6 +12,7 @@ vi.mock('@/services/bridge', () => ({
   getSystemUiLanguage: vi.fn(async () => 'zh-CN'),
 }))
 
+import * as bridge from '@/services/bridge'
 import { initLanguage, initLocaleDefaults } from '../language'
 
 describe('首次运行的地区默认值', () => {
@@ -29,6 +30,13 @@ describe('首次运行的地区默认值', () => {
     expect(bridgeState.values.get('localAsr.downloadSource')).toBe('HuggingFace')
     expect(bridgeState.values.get('cloudAi.provider')).toBe('openai_compat')
     expect(bridgeState.values.get('ai.builtinPromptLanguage')).toBe('uk')
+  })
+
+  it('French environments keep English built-in prompts and non-China defaults', async () => {
+    await initLocaleDefaults('fr')
+    expect(bridgeState.values.get('localAsr.downloadSource')).toBe('HuggingFace')
+    expect(bridgeState.values.get('cloudAi.provider')).toBe('openai_compat')
+    expect(bridgeState.values.get('ai.builtinPromptLanguage')).toBe('en')
   })
 
   it('已有设置不会被界面语言覆盖', async () => {
@@ -55,5 +63,18 @@ describe('UI language migration', () => {
     bridgeState.values.set('ui.language', 'auto')
 
     await expect(initLanguage()).resolves.toBe('en')
+  })
+
+  it('keeps an explicit French UI preference', async () => {
+    bridgeState.values.set('ui.language', 'fr')
+
+    await expect(initLanguage()).resolves.toBe('fr')
+  })
+
+  it('resolves a French regional system locale in auto mode', async () => {
+    bridgeState.values.set('ui.language', 'auto')
+    vi.mocked(bridge.getSystemUiLanguage).mockResolvedValueOnce('fr-CA')
+
+    await expect(initLanguage()).resolves.toBe('fr')
   })
 })

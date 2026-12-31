@@ -13,7 +13,7 @@ export interface Notice {
   body?: string
   linkLabel?: string
   linkUrl?: string
-  translations?: Partial<Record<'zh-CN' | 'en' | 'uk', NoticeTranslation>>
+  translations?: Partial<Record<'zh-CN' | 'en' | 'uk' | 'fr', NoticeTranslation>>
   [key: string]: unknown
 }
 
@@ -22,7 +22,7 @@ export interface NoticeParseResult {
   reason: string | null
 }
 
-const TRANSLATION_LOCALES = new Set(['zh-CN', 'en', 'uk'])
+const TRANSLATION_LOCALES = new Set(['zh-CN', 'en', 'uk', 'fr'])
 
 const NOTICE_PROVIDER_PLACEHOLDER = '{provider}'
 
