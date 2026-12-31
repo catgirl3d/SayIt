@@ -17,8 +17,9 @@
  * the real findings. So comments are stripped first, then what remains is
  * searched.
  *
- * It also validates the active locales (en/uk): no Chinese in values, the
- * same leaf keys on both sides, and identical sorted lists of placeholder occurrences per key.
+ * It also validates every locale table against English: no Chinese in values,
+ * non-empty string values, the same leaf keys on both sides, and identical sorted
+ * lists of placeholder occurrences per key.
  *
  * Usage:
  *   node scripts/check-i18n.mjs            # summary of files not yet migrated
@@ -150,10 +151,17 @@ function isAllowed(relPath) {
   return ALLOWLIST.some((prefix) => posix.startsWith(prefix))
 }
 
-// --- Active locale checks (en/uk) ---
+// --- Locale table checks (every discovered locale against English) ---
 
 const LOCALE_DIR = 'src/i18n/locales'
-const LOCALE_NAMES = ['en.json', 'uk.json']
+const LOCALE_DIR_PATH = join(CLIENT_ROOT, LOCALE_DIR)
+const LOCALE_NAMES = readdirSync(LOCALE_DIR_PATH)
+  .filter((name) => name.endsWith('.json'))
+  .sort((left, right) => {
+    if (left === 'en.json') return -1
+    if (right === 'en.json') return 1
+    return left.localeCompare(right)
+  })
 const PLACEHOLDER = /\{(\w+)\}/g
 
 /** Collect every leaf of a locale table as `path -> value`; objects join with '.', array items get `[index]` suffixes. */
@@ -191,56 +199,84 @@ const localeFindings = []
 const localeTables = new Map()
 
 for (const name of LOCALE_NAMES) {
-  const file = join(CLIENT_ROOT, LOCALE_DIR, name)
+  const file = join(LOCALE_DIR_PATH, name)
   const source = readFileSync(file, 'utf8')
   const leaves = new Map()
   collectLeaves(JSON.parse(source), '', leaves)
   localeTables.set(name, { relPath: `${LOCALE_DIR}/${name}`, source, leaves })
 
   for (const [key, value] of leaves) {
-    if (!CJK.test(String(value))) continue
+    if (typeof value !== 'string') {
+      localeFindings.push({
+        file: `${LOCALE_DIR}/${name}`,
+        line: locateKeyLine(source, key),
+        text: `non-string value: ${key}`,
+      })
+      continue
+    }
+    if (value.trim() === '') {
+      localeFindings.push({
+        file: `${LOCALE_DIR}/${name}`,
+        line: locateKeyLine(source, key),
+        text: `empty translation: ${key}`,
+      })
+      continue
+    }
+    if (!CJK.test(value)) continue
     localeFindings.push({
       file: `${LOCALE_DIR}/${name}`,
       line: locateKeyLine(source, key),
-      text: `${key}: ${String(value)}`,
+      text: `${key}: ${value}`,
     })
   }
 }
 
-// The active locales must stay aligned: identical leaf keys and identical sorted
-// lists of placeholder occurrences. A renamed or dropped {placeholder} silently breaks the UI,
-// and a key present on one side only means a missing or orphaned string.
-const enTable = localeTables.get('en.json')
-const ukTable = localeTables.get('uk.json')
-for (const key of enTable.leaves.keys()) {
-  if (!ukTable.leaves.has(key)) {
-    localeFindings.push({
-      file: enTable.relPath,
-      line: locateKeyLine(enTable.source, key),
-      text: `missing in uk.json: ${key}`,
-    })
-  }
-}
-for (const key of ukTable.leaves.keys()) {
-  if (!enTable.leaves.has(key)) {
-    localeFindings.push({
-      file: ukTable.relPath,
-      line: locateKeyLine(ukTable.source, key),
-      text: `missing in en.json: ${key}`,
-    })
-  }
-}
-for (const [key, enValue] of enTable.leaves) {
-  if (!ukTable.leaves.has(key)) continue
-  const enPlaceholders = placeholders(enValue)
-  const ukPlaceholders = placeholders(ukTable.leaves.get(key))
-  if (enPlaceholders === null || ukPlaceholders === null) continue
-  if (enPlaceholders.join(' ') === ukPlaceholders.join(' ')) continue
+// Every locale must stay aligned with English: identical leaf keys, non-empty
+// strings, and identical sorted lists of placeholder occurrences. A renamed or
+// dropped {placeholder} silently breaks the UI, and a key present on one side
+// only means a missing or orphaned string.
+if (!localeTables.has('en.json')) {
   localeFindings.push({
-    file: ukTable.relPath,
-    line: locateKeyLine(ukTable.source, key),
-    text: `placeholder mismatch: ${key} (en: ${enPlaceholders.join(', ') || 'none'} | uk: ${ukPlaceholders.join(', ') || 'none'})`,
+    file: `${LOCALE_DIR}/en.json`,
+    line: 1,
+    text: 'missing en.json source locale',
   })
+} else {
+  const enTable = localeTables.get('en.json')
+  for (const [name, table] of localeTables) {
+    if (name === 'en.json') continue
+    const localeTag = name.replace(/\.json$/, '')
+    for (const key of enTable.leaves.keys()) {
+      if (!table.leaves.has(key)) {
+        localeFindings.push({
+          file: enTable.relPath,
+          line: locateKeyLine(enTable.source, key),
+          text: `missing in ${name}: ${key}`,
+        })
+      }
+    }
+    for (const key of table.leaves.keys()) {
+      if (!enTable.leaves.has(key)) {
+        localeFindings.push({
+          file: table.relPath,
+          line: locateKeyLine(table.source, key),
+          text: `missing in en.json: ${key}`,
+        })
+      }
+    }
+    for (const [key, enValue] of enTable.leaves) {
+      if (!table.leaves.has(key)) continue
+      const enPlaceholders = placeholders(enValue)
+      const localePlaceholders = placeholders(table.leaves.get(key))
+      if (enPlaceholders === null || localePlaceholders === null) continue
+      if (enPlaceholders.join(' ') === localePlaceholders.join(' ')) continue
+      localeFindings.push({
+        file: table.relPath,
+        line: locateKeyLine(table.source, key),
+        text: `placeholder mismatch: ${key} (en: ${enPlaceholders.join(', ') || 'none'} | ${localeTag}: ${localePlaceholders.join(', ') || 'none'})`,
+      })
+    }
+  }
 }
 
 const findings = []
@@ -255,7 +291,8 @@ for (const file of walk(SRC_ROOT)) {
 findings.push(...localeFindings)
 
 if (findings.length === 0) {
-  console.log('check-i18n: no hardcoded Chinese outside the allowlist; en/uk locales are consistent.')
+  const locales = LOCALE_NAMES.map((name) => name.replace(/\.json$/, '')).join('/')
+  console.log(`check-i18n: no hardcoded Chinese outside the allowlist; ${locales} locales are consistent.`)
   process.exit(0)
 }
 

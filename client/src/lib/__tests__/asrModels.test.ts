@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import uk from '@/i18n/locales/uk.json'
+import fr from '@/i18n/locales/fr.json'
 import * as asrModels from '../asrModels'
 import {
   buildCloudAsrExtra,
@@ -250,6 +251,7 @@ describe('resolveBadgeLanguage', () => {
   it('falls back to the interface language when speech is auto', () => {
     expect(resolveBadgeLanguage('auto', 'zh-CN')).toBe('en')
     expect(resolveBadgeLanguage('auto', 'uk')).toBe('uk')
+    expect(resolveBadgeLanguage('auto', 'fr')).toBe('en')
     expect(resolveBadgeLanguage('auto', 'en')).toBe('en')
   })
 })
@@ -473,7 +475,7 @@ describe('hotwordCapabilityNoteKey', () => {
     expect(hotwordCapabilityNoteKey(provider)).toBe(expected)
   })
 
-  it('defines every used note key in both supported locales', () => {
+  it('defines every used note key in every supported locale', () => {
     const providers = [
       'doubao',
       'doubao_v2',
@@ -484,21 +486,15 @@ describe('hotwordCapabilityNoteKey', () => {
       'openrouter_transcribe',
       'server',
     ]
-    const noteKeys = new Set(providers.map((provider) => hotwordCapabilityNoteKey(provider)))
+    const noteKeys = new Set([...providers.map((provider) => hotwordCapabilityNoteKey(provider)), 'hotwords.groqPromptLimit'])
+    const tables: Array<[string, Record<string, string>]> = [['en', en], ['uk', uk], ['fr', fr]]
 
     for (const noteKey of noteKeys) {
       if (noteKey === null) continue
-      expect(Object.prototype.hasOwnProperty.call(en, noteKey), `${noteKey} missing from en`).toBe(true)
-      expect(Object.prototype.hasOwnProperty.call(uk, noteKey), `${noteKey} missing from uk`).toBe(true)
-      expect(String(en[noteKey] ?? '').trim().length, `${noteKey} empty in en`).toBeGreaterThan(0)
-      expect(String(uk[noteKey] ?? '').trim().length, `${noteKey} empty in uk`).toBeGreaterThan(0)
-    }
-
-    for (const localeKey of ['hotwords.groqPromptLimit'] as const) {
-      expect(Object.prototype.hasOwnProperty.call(en, localeKey), `${localeKey} missing from en`).toBe(true)
-      expect(Object.prototype.hasOwnProperty.call(uk, localeKey), `${localeKey} missing from uk`).toBe(true)
-      expect(String(en[localeKey] ?? '').trim().length, `${localeKey} empty in en`).toBeGreaterThan(0)
-      expect(String(uk[localeKey] ?? '').trim().length, `${localeKey} empty in uk`).toBeGreaterThan(0)
+      for (const [locale, table] of tables) {
+        expect(Object.prototype.hasOwnProperty.call(table, noteKey), `${noteKey} missing from ${locale}`).toBe(true)
+        expect(String(table[noteKey] ?? '').trim().length, `${noteKey} empty in ${locale}`).toBeGreaterThan(0)
+      }
     }
   })
 })

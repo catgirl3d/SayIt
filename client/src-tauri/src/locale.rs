@@ -16,6 +16,7 @@
 pub enum Lang {
     Uk,
     En,
+    Fr,
 }
 
 impl Lang {
@@ -24,32 +25,35 @@ impl Lang {
         match self {
             Lang::Uk => "uk",
             Lang::En => "en",
+            Lang::Fr => "fr",
         }
     }
 }
 
 /// Maps a Windows primary language ID (`PRIMARYLANGID`) to an interface language.
 ///
-/// Ukrainian maps to Ukrainian; all other languages, including Chinese variants,
-/// fall back to English because Chinese is not a supported interface language.
+/// Ukrainian maps to Ukrainian and French maps to French; all other languages,
+/// including Chinese variants, fall back to English because Chinese is not a
+/// supported interface language.
 fn lang_from_primary_id(primary_id: u16) -> Lang {
     const LANG_UKRAINIAN: u16 = 0x22;
+    const LANG_FRENCH: u16 = 0x0c;
 
     match primary_id {
         LANG_UKRAINIAN => Lang::Uk,
+        LANG_FRENCH => Lang::Fr,
         _ => Lang::En,
     }
 }
 
 #[cfg(not(windows))]
 fn lang_from_locale_value(value: &str) -> Lang {
-    let value = value.to_ascii_lowercase();
-    if value.starts_with("zh") {
-        Lang::En
-    } else if value.starts_with("uk") {
-        Lang::Uk
-    } else {
-        Lang::En
+    let lower = value.to_ascii_lowercase();
+    let primary = lower.split(['.', '_', '-', '@']).next().unwrap_or_default();
+    match primary {
+        "uk" => Lang::Uk,
+        "fr" => Lang::Fr,
+        _ => Lang::En,
     }
 }
 
@@ -89,6 +93,18 @@ mod tests {
     }
 
     #[test]
+    fn french_primary_id_maps_to_french() {
+        assert_eq!(lang_from_primary_id(0x0c), Lang::Fr);
+        for langid in [0x040c, 0x0c0c, 0x080c, 0x100c] {
+            assert_eq!(
+                lang_from_primary_id(langid & 0x03ff),
+                Lang::Fr,
+                "langid={langid:#06x}"
+            );
+        }
+    }
+
+    #[test]
     fn other_primary_ids_map_to_english() {
         // 0x09 = English, 0x11 = Japanese, 0x12 = Korean, 0x07 = German.
         for id in [0x09, 0x11, 0x12, 0x07, 0x00] {
@@ -100,6 +116,10 @@ mod tests {
     #[test]
     fn locale_values_map_supported_languages() {
         assert_eq!(lang_from_locale_value("uk_UA.UTF-8"), Lang::Uk);
+        assert_eq!(lang_from_locale_value("fr_FR.UTF-8"), Lang::Fr);
+        assert_eq!(lang_from_locale_value("fr_CA.UTF-8"), Lang::Fr);
+        assert_eq!(lang_from_locale_value("fr-BE"), Lang::Fr);
+        assert_eq!(lang_from_locale_value("frr.UTF-8"), Lang::En);
         assert_eq!(lang_from_locale_value("zh_CN.UTF-8"), Lang::En);
         assert_eq!(lang_from_locale_value("en_US.UTF-8"), Lang::En);
     }
@@ -108,5 +128,6 @@ mod tests {
     fn tags_match_frontend_locale_values() {
         assert_eq!(Lang::Uk.tag(), "uk");
         assert_eq!(Lang::En.tag(), "en");
+        assert_eq!(Lang::Fr.tag(), "fr");
     }
 }

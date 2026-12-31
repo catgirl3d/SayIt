@@ -1,6 +1,7 @@
 import { describe, expect, it, afterEach } from 'vitest'
 import en from '../locales/en.json'
 import uk from '../locales/uk.json'
+import fr from '../locales/fr.json'
 import {
   getLocale,
   isLocale,
@@ -24,12 +25,14 @@ import {
 } from '../displayNames'
 import { TAGGED_SERVER_ERRORS } from '@/lib/errorMessages'
 
+const LOCALE_TABLES = [['en', en], ['uk', uk], ['fr', fr]] as const
+
 /**
  * 这些测试锁的是 i18n 的**不变量**，不是具体文案。
  * 断言里出现任何一句人类语言时都要先问：这条会不会在文案改一个字之后就挂？
  */
 describe('locale 表', () => {
-  it('includes the live system-audio settings, errors, overlay label, and diagnostics in both locales', () => {
+  it('includes the live system-audio settings, errors, overlay label, and diagnostics in every locale', () => {
     const liveSubtitleKeys = [
       'systemAudio.liveRecognitionLabel',
       'systemAudio.liveRecognitionHelp',
@@ -44,11 +47,11 @@ describe('locale 表', () => {
       'systemAudio.debug.finished',
     ] as const
 
-    for (const key of liveSubtitleKeys) {
-      expect(en[key], `en.${key}`).toBeTypeOf('string')
-      expect(en[key].trim(), `en.${key}`).not.toBe('')
-      expect(uk[key], `uk.${key}`).toBeTypeOf('string')
-      expect(uk[key].trim(), `uk.${key}`).not.toBe('')
+    for (const [locale, table] of LOCALE_TABLES) {
+      for (const key of liveSubtitleKeys) {
+        expect(table[key], `${locale}.${key}`).toBeTypeOf('string')
+        expect(table[key].trim(), `${locale}.${key}`).not.toBe('')
+      }
     }
   })
 
@@ -65,12 +68,13 @@ describe('locale 表', () => {
     // 类型层面已经保证 en 不缺 key（i18n/index.ts 的 Record<TranslationKey, string>），
     // 这里补的是另一半：en 里**多出来**的 key 类型查不出来，只能靠测试。
     const enKeys = Object.keys(en).sort()
-    const ukKeys = Object.keys(uk).sort()
-    expect(ukKeys).toEqual(enKeys)
+    for (const [locale, table] of LOCALE_TABLES.slice(1)) {
+      expect(Object.keys(table).sort(), locale).toEqual(enKeys)
+    }
   })
 
   it('没有空文案', () => {
-    for (const [locale, table] of [['en', en], ['uk', uk]] as const) {
+    for (const [locale, table] of LOCALE_TABLES) {
       for (const [key, value] of Object.entries(table)) {
         expect(value.trim(), `${locale} 的 ${key} 是空的`).not.toBe('')
       }
@@ -80,9 +84,18 @@ describe('locale 表', () => {
   it('active locale interpolation placeholders match English', () => {
     // 漏掉一个 {name} 不会报错，只会在界面上少显示一个东西 —— 典型的静默失败。
     const placeholders = (text: string) => (text.match(/\{(\w+)\}/g) ?? []).sort()
-    for (const key of Object.keys(en) as (keyof typeof en)[]) {
-      expect(placeholders(uk[key]), `key=${key}`).toEqual(placeholders(en[key]))
+    for (const [locale, table] of LOCALE_TABLES.slice(1)) {
+      for (const key of Object.keys(en) as (keyof typeof en)[]) {
+        expect(placeholders(table[key]), `${locale} key=${key}`).toEqual(placeholders(en[key]))
+      }
     }
+  })
+
+  it('registers exactly the bundled locale files', () => {
+    const bundled = Object.keys(import.meta.glob('../locales/*.json'))
+      .map((path) => path.replace(/^.*\//, '').replace(/\.json$/, ''))
+      .sort()
+    expect(bundled).toEqual([...LOCALES].sort())
   })
 
   it('uses the selected provider label in every live-only message', () => {
@@ -96,21 +109,22 @@ describe('locale 表', () => {
       'systemAudio.liveOnlyHelp',
     ] as const
     for (const key of liveOnlyKeys) {
-      expect(en[key], `en.${key}`).toContain('{label}')
-      expect(uk[key], `uk.${key}`).toContain('{label}')
+      for (const [locale, table] of LOCALE_TABLES) {
+        expect(table[key], `${locale}.${key}`).toContain('{label}')
+      }
       expect(t(key, { label: 'Deepgram Flux' }), `rendered ${key}`).not.toContain('{label}')
     }
   })
 
   it('keeps exactly one named version slot in the release notes title', () => {
-    for (const [locale, table] of [['en', en], ['uk', uk]] as const) {
+    for (const [locale, table] of LOCALE_TABLES) {
       expect(table['about.releaseNotes'].match(/\{\w+\}/g), locale).toEqual(['{versionLabel}'])
     }
   })
 
   it('active UI locales contain no Chinese glyphs', () => {
     const chineseGlyph = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u
-    for (const [locale, table] of [['en', en], ['uk', uk]] as const) {
+    for (const [locale, table] of LOCALE_TABLES) {
       for (const [key, value] of Object.entries(table)) {
         expect(chineseGlyph.test(value), `${locale}.${key}`).toBe(false)
       }
@@ -131,8 +145,14 @@ describe('resolveLocale', () => {
     }
   })
 
+  it('resolves French language and regional variants case-insensitively', () => {
+    for (const tag of ['fr', 'fr-FR', 'fr_CA', 'FR', 'fr-ca', 'fr_BE', 'fr-CH']) {
+      expect(resolveLocale(tag), tag).toBe('fr')
+    }
+  })
+
   it('其余语言与空值一律落到英文', () => {
-    for (const tag of ['en', 'en-US', 'ja-JP', 'ko-KR', 'de', 'uk-GB', '', null, undefined]) {
+    for (const tag of ['en', 'en-US', 'ja-JP', 'ko-KR', 'de', '', null, undefined]) {
       expect(resolveLocale(tag), String(tag)).toBe('en')
     }
   })
@@ -143,12 +163,13 @@ describe('normalizePreference', () => {
     expect(normalizePreference('auto')).toBe('auto')
     expect(normalizePreference('en')).toBe('en')
     expect(normalizePreference('uk')).toBe('uk')
+    expect(normalizePreference('fr')).toBe('fr')
     expect(normalizePreference('zh-CN')).toBe('en')
     expect(normalizePreference('zh-Hans')).toBe('en')
   })
 
   it('脏数据回落 auto', () => {
-    for (const value of ['EN', 'fr', '', null, undefined, 42, {}]) {
+    for (const value of ['EN', 'de', 'fr-FR', '', null, undefined, 42, {}]) {
       expect(normalizePreference(value), String(value)).toBe('auto')
     }
   })
@@ -164,6 +185,8 @@ describe('t', () => {
     expect(t('nav.home')).toBe(en['nav.home'])
     setLocale('uk')
     expect(t('nav.home')).toBe(uk['nav.home'])
+    setLocale('fr')
+    expect(t('nav.home')).toBe(fr['nav.home'])
   })
 
   it('替换插值占位符', () => {
@@ -186,6 +209,8 @@ describe('tForLocale', () => {
   it('resolves text for an explicit locale independently of currentLocale', () => {
     setLocale('en')
     expect(tForLocale('nav.home', 'uk')).toBe(uk['nav.home'])
+    expect(tForLocale('nav.home', 'fr')).toBe(fr['nav.home'])
+    expect(tForLocale('nav.home', 'fr-CA')).toBe(fr['nav.home'])
     expect(tForLocale('nav.home', 'en')).toBe(en['nav.home'])
 
     setLocale('uk')
@@ -211,11 +236,13 @@ describe('内置名称显示', () => {
     const preset = { id: 'intent', name: 'legacy name', builtin: true }
     const rule = { id: 'notepad', appId: 'notepad', name: 'legacy name', builtin: true }
 
-    setLocale('en')
-    expect(promptPresetDisplayName(preset)).toBe(en['builtinPreset.intent'])
-    expect(appPromptRuleDisplayName(rule)).toBe(en['builtinApp.notepad'])
-    expect(recordedPromptPresetDisplayName('intent', 'legacy name')).toBe(en['builtinPreset.intent'])
-    expect(recordedAppDisplayName('notepad', 'legacy name')).toBe(en['builtinApp.notepad'])
+    for (const [locale, table] of LOCALE_TABLES) {
+      setLocale(locale)
+      expect(promptPresetDisplayName(preset), locale).toBe(table['builtinPreset.intent'])
+      expect(appPromptRuleDisplayName(rule), locale).toBe(table['builtinApp.notepad'])
+      expect(recordedPromptPresetDisplayName('intent', 'legacy name'), locale).toBe(table['builtinPreset.intent'])
+      expect(recordedAppDisplayName('notepad', 'legacy name'), locale).toBe(table['builtinApp.notepad'])
+    }
   })
 
   it('用户自建名称与未知历史名称保持原样', () => {
@@ -238,10 +265,12 @@ describe('本地模型目录显示', () => {
       languages_label: 'raw languages',
     }
 
-    setLocale('en')
-    expect(localModelDisplayName(model)).toBe(en['localModel.qwen17Accurate.name'])
-    expect(localModelDisplayDescription(model)).toBe(en['localModel.qwen17Accurate.description'])
-    expect(localModelDisplayLanguages(model)).toBe(en['localModel.qwen17Accurate.languages'])
+    for (const [locale, table] of LOCALE_TABLES) {
+      setLocale(locale)
+      expect(localModelDisplayName(model), locale).toBe(table['localModel.qwen17Accurate.name'])
+      expect(localModelDisplayDescription(model), locale).toBe(table['localModel.qwen17Accurate.description'])
+      expect(localModelDisplayLanguages(model), locale).toBe(table['localModel.qwen17Accurate.languages'])
+    }
   })
 
   it('未知或用户侧载模型保留目录原文', () => {
@@ -273,16 +302,13 @@ describe('历史失败原因显示', () => {
       failReason: 'OpenRouter transcription request returned HTTP status 402',
     }
 
-    setLocale('en')
-    const english = historyFailureReasonDisplay(record)
-    expect(english).toBe(en['err.provider.insufficientBalance'])
-    expect(english).not.toBe(record.failReason)
-
-    setLocale('uk')
-    const ukrainian = historyFailureReasonDisplay(record)
-    expect(ukrainian).toBe(uk['err.provider.insufficientBalance'])
-    expect(ukrainian).not.toBe(english)
-    expect(ukrainian).not.toBe(record.failReason)
+    for (const [locale, table] of LOCALE_TABLES) {
+      setLocale(locale)
+      const localized = historyFailureReasonDisplay(record)
+      expect(localized, locale).toBe(table['err.provider.insufficientBalance'])
+      expect(localized, locale).not.toBe(record.failReason)
+      if (locale !== 'en') expect(localized, locale).not.toBe(en['err.provider.insufficientBalance'])
+    }
   })
 
   it('shows the timeout title for a recording whose processing timed out', () => {
@@ -294,21 +320,19 @@ describe('历史失败原因显示', () => {
   it.each(TAGGED_SERVER_ERRORS)('localizes the $code history failure in the active locale', ({ code, messageKey }) => {
     const record = { failReasonCode: code }
 
-    setLocale('en')
-    expect(historyFailureReasonDisplay(record)).toBe(en[messageKey])
-
-    setLocale('uk')
-    expect(historyFailureReasonDisplay(record)).toBe(uk[messageKey])
+    for (const [locale, table] of LOCALE_TABLES) {
+      setLocale(locale)
+      expect(historyFailureReasonDisplay(record), locale).toBe(table[messageKey])
+    }
   })
 
   it('localizes a local recognition failure in the active locale', () => {
     const record = { failReasonCode: 'local_asr_failed' as const }
 
-    setLocale('en')
-    expect(historyFailureReasonDisplay(record)).toBe(en['err.local.asrFailed'])
-
-    setLocale('uk')
-    expect(historyFailureReasonDisplay(record)).toBe(uk['err.local.asrFailed'])
+    for (const [locale, table] of LOCALE_TABLES) {
+      setLocale(locale)
+      expect(historyFailureReasonDisplay(record), locale).toBe(table['err.local.asrFailed'])
+    }
   })
 
   it('老记录没有 code 时原样显示', () => {
@@ -321,12 +345,11 @@ describe('历史 AI 未应用标记', () => {
   afterEach(() => setLocale('en'))
 
   it('translates the mark from the stable status and follows the active locale', () => {
-    expect(historyAiNotAppliedDisplay('failed')).toBe(en['record.aiNotAppliedFailed'])
-    expect(historyAiNotAppliedDisplay('unavailable')).toBe(en['record.aiNotAppliedUnavailable'])
-
-    setLocale('uk')
-    expect(historyAiNotAppliedDisplay('failed')).toBe(uk['record.aiNotAppliedFailed'])
-    expect(historyAiNotAppliedDisplay('unavailable')).toBe(uk['record.aiNotAppliedUnavailable'])
+    for (const [locale, table] of LOCALE_TABLES) {
+      setLocale(locale)
+      expect(historyAiNotAppliedDisplay('failed'), locale).toBe(table['record.aiNotAppliedFailed'])
+      expect(historyAiNotAppliedDisplay('unavailable'), locale).toBe(table['record.aiNotAppliedUnavailable'])
+    }
   })
 
   it('leaves applied, skipped, and legacy records without a mark', () => {
@@ -340,9 +363,9 @@ describe('locale 状态', () => {
   afterEach(() => setLocale('en'))
 
   it('isLocale 只认受支持的值', () => {
-    expect(LOCALES).toEqual(['en', 'uk'])
+    expect(LOCALES).toEqual(['en', 'uk', 'fr'])
     expect(LOCALES.every(isLocale)).toBe(true)
-    for (const value of ['zh', 'zh-CN', 'en-US', '', null, 1]) {
+    for (const value of ['zh', 'zh-CN', 'en-US', 'fr-FR', '', null, 1]) {
       expect(isLocale(value), String(value)).toBe(false)
     }
   })
@@ -350,7 +373,12 @@ describe('locale 状态', () => {
   it('setLocale 忽略非法值', () => {
     setLocale('en')
     // @ts-expect-error 故意传非法值：运行时来源（overlay payload）不受类型保护
-    setLocale('fr')
+    setLocale('de')
     expect(getLocale()).toBe('en')
+  })
+
+  it('setLocale applies French', () => {
+    setLocale('fr')
+    expect(getLocale()).toBe('fr')
   })
 })

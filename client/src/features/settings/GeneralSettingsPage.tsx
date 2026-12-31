@@ -17,6 +17,7 @@ const LANGUAGE_OPTIONS = [
   { value: 'auto', labelKey: 'language.auto' },
   { value: 'en', labelKey: 'language.en' },
   { value: 'uk', labelKey: 'language.uk' },
+  { value: 'fr', labelKey: 'language.fr' },
 ] as const satisfies readonly { value: LanguagePreference; labelKey: TranslationKey }[]
 
 export default function GeneralSettingsPage() {

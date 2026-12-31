@@ -27,6 +27,11 @@ const PROVIDER_NOTICE = {
       body: 'Аудіо надсилається до {provider}. Підключіть власний ключ {provider}.',
       linkLabel: 'Підключити {provider}',
     },
+    fr: {
+      title: 'Reconnaissance gratuite {provider}',
+      body: 'L’audio est envoyé à {provider}. Connectez votre propre clé {provider}.',
+      linkLabel: 'Connecter {provider}',
+    },
   },
 }
 
@@ -186,6 +191,11 @@ describe('worker configuration', () => {
           title: `Безкоштовне ${label}`,
           body: `Аудіо надсилається до ${label}. Підключіть власний ключ ${label}.`,
           linkLabel: `Підключити ${label}`,
+        },
+        fr: {
+          title: `Reconnaissance gratuite ${label}`,
+          body: `L’audio est envoyé à ${label}. Connectez votre propre clé ${label}.`,
+          linkLabel: `Connecter ${label}`,
         },
       },
     })

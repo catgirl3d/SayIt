@@ -10,6 +10,14 @@ describe('getLanguageDisplayName', () => {
     expect(getLanguageDisplayName('fil', 'uk')).toBe('Філіппінська')
     expect(getLanguageDisplayName('jw', 'uk')).toBe('Яванська')
   })
+
+  it('uses French overrides for dialect codes', () => {
+    expect(getLanguageDisplayName('YUE', 'fr')).toBe('Cantonais')
+    expect(getLanguageDisplayName('fil', 'fr')).toBe('Filipino')
+    expect(getLanguageDisplayName('jw', 'fr')).toBe('Javanais')
+    expect(getLanguageDisplayName('nb', 'fr')).toBe('Norvégien bokmål')
+    expect(getLanguageDisplayName('nn', 'fr')).toBe('Norvégien nynorsk')
+  })
 })
 
 describe('resolveModelLanguages', () => {

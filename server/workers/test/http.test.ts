@@ -218,6 +218,10 @@ describe('notice schema', () => {
           title: 'Безкоштовне розпізнавання на сервері',
           body: 'Цей безкоштовний ASR-сервер надсилає аудіо до {provider} для розпізнавання й не зберігає транскрипти чи аудіо. Ліміт — 20 хвилин на пристрій на добу UTC, 60 хвилин на IP-адресу на добу UTC і спільний денний бюджет 240 хвилин. Кожна диктовка — до 5 хвилин. Щоб отримати вищі ліміти, підключіть власний ключ {provider} у Cloud API.',
         },
+        fr: {
+          title: 'Reconnaissance gratuite sur le serveur',
+          body: 'Ce serveur ASR gratuit envoie l’audio à {provider} pour la reconnaissance et ne conserve ni les transcriptions ni l’audio. Le quota est de 20 minutes par appareil et par jour UTC, de 60 minutes par adresse IP et par jour UTC, plus un budget mondial partagé de 240 minutes par jour UTC. Chaque dictée est limitée à 5 minutes. Connectez votre propre clé {provider} dans API cloud pour bénéficier de limites plus élevées.',
+        },
       },
     })
     expect(parseNotice(JSON.stringify(configuredNotice)).notice).toEqual(configuredNotice)
@@ -250,13 +254,15 @@ describe('notice schema', () => {
       const notice = await response.json() as {
         id: string
         body: string
-        translations: { uk: { body: string } }
+        translations: { uk: { body: string }; fr: { body: string } }
       }
       expect(notice.id).toBe(expectedId)
       expect(notice.body).toContain(label)
       expect(notice.body).not.toContain('{provider}')
       expect(notice.translations.uk.body).toContain(label)
       expect(notice.translations.uk.body).not.toContain('{provider}')
+      expect(notice.translations.fr.body).toContain(label)
+      expect(notice.translations.fr.body).not.toContain('{provider}')
     },
   )
 

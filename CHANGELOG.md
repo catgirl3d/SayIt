@@ -4,6 +4,12 @@ Release history and notable changes for SayIt.
 Sections are ordered by version, newest first.
 Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
+## v0.4.4 (unreleased)
+
+### Added
+#### Interface
+- French interface language: choose Français in Settings → General, or let SayIt follow a French system language.
+
 ## v0.4.3 — 2026-12-28
 
 ### Added
