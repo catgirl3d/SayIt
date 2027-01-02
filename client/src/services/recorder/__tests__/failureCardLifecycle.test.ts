@@ -649,14 +649,14 @@ describe('recorder failure cards', () => {
       asrMs: 10,
       durationSec: 1,
       asrEngine: 'gemini_live',
-      asrModel: 'gemini-3.5-transcribe-live',
+      asrModel: 'gemini-transcribe-live-1',
     })
 
     const record = await historyStarted.promise
     await flushMicrotasks()
     expect(harness.addHistory).toHaveBeenCalledTimes(1)
     expect(record).toMatchObject({
-      asrProvider: 'gemini-3.5-transcribe-live',
+      asrProvider: 'gemini-transcribe-live-1',
       asrText: '',
       isEmpty: true,
     })

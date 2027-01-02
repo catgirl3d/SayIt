@@ -2405,7 +2405,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     provider: 'gemini_live',
     apiKey: 'gemini-key',
     appId: '',
-    model: 'gemini-3.5-transcribe-live',
+    model: 'gemini-transcribe-live-1',
     omniPrompt: '',
   }
 
@@ -2528,7 +2528,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
         provider: 'gemini_live',
         api_key: 'gemini-key',
         app_id: '',
-        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+        extra: { model: 'gemini-transcribe-live-1', language: 'uk' },
       },
       sampleRate: 16_000,
       hotwords: [],
@@ -2546,7 +2546,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
       asrText: 'live text',
       asrEngine: 'gemini_live',
-      asrModel: 'gemini-3.5-transcribe-live',
+      asrModel: 'gemini-transcribe-live-1',
     }))
   })
 
@@ -2571,7 +2571,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
       audio_b64: uint8ArrayToBase64(audio),
       asr_config: {
         provider: 'gemini_live',
-        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+        extra: { model: 'gemini-transcribe-live-1', language: 'uk' },
       },
     })
     const commands = mocks.invoke.mock.calls.map(([command]) => command)
@@ -2579,7 +2579,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
       asrText: 'buffered recovery',
       asrEngine: 'gemini_transcribe',
-      asrModel: 'gemini-3.5-transcribe',
+      asrModel: 'gemini-transcribe-1',
     }))
 
     provider.cancel()
@@ -2620,7 +2620,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
       audio_b64: uint8ArrayToBase64(audio),
       asr_config: {
         provider: 'gemini_live',
-        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+        extra: { model: 'gemini-transcribe-live-1', language: 'uk' },
       },
     })
     expect(mocks.invoke.mock.calls.some(([command]) => (
@@ -2640,7 +2640,7 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
       asrText: 'recognized',
       asrEngine: 'gemini_transcribe',
-      asrModel: 'gemini-3.5-transcribe',
+      asrModel: 'gemini-transcribe-1',
     }))
   })
 
@@ -2659,12 +2659,12 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
     expect(callbacks.onASR).toHaveBeenCalledWith(expect.objectContaining({
       text: '',
       asrEngine: 'gemini_transcribe',
-      asrModel: 'gemini-3.5-transcribe',
+      asrModel: 'gemini-transcribe-1',
     }))
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
       asrText: '',
       asrEngine: 'gemini_transcribe',
-      asrModel: 'gemini-3.5-transcribe',
+      asrModel: 'gemini-transcribe-1',
     }))
   })
 
@@ -2684,14 +2684,14 @@ describe('CloudAPIProvider Gemini Live streaming', () => {
       audio_b64: uint8ArrayToBase64(new Uint8Array([...first, ...second])),
       asr_config: {
         provider: 'gemini_live',
-        extra: { model: 'gemini-3.5-transcribe-live', language: 'uk' },
+        extra: { model: 'gemini-transcribe-live-1', language: 'uk' },
       },
     })
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_finish')).toHaveLength(1)
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({ asrText: 'recovered text' }))
     expect(callbacks.onFinal).toHaveBeenCalledWith(expect.objectContaining({
       asrEngine: 'gemini_transcribe',
-      asrModel: 'gemini-3.5-transcribe',
+      asrModel: 'gemini-transcribe-1',
     }))
     expect(callbacks.onError).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([command]) => command === 'gemini_stream_close')).toHaveLength(1))

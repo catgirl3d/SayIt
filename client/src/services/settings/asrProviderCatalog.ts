@@ -21,6 +21,8 @@ import {
   buildCloudAsrExtra,
   CUSTOM_ASR_PROVIDER,
   ELEVENLABS_ASR_MODEL,
+  GEMINI_BATCH_MODEL,
+  GEMINI_LIVE_MODEL,
   isQwenOmniProvider,
   QWEN_OMNI_35_FLASH_MODEL,
   QWEN_OMNI_35_PLUS_MODEL,
@@ -28,7 +30,7 @@ import {
   resolveQwenOmniModel,
   SONIOX_ASR_MODEL,
 } from '@/lib/asrModels'
-export { CUSTOM_ASR_PROVIDER } from '@/lib/asrModels'
+export { CUSTOM_ASR_PROVIDER, GEMINI_BATCH_MODEL } from '@/lib/asrModels'
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 
 /** 凭据归属的平台。同平台的服务用同一种密钥形态。 */
@@ -113,9 +115,7 @@ const OPENAI_TRANSCRIPTION_MODELS = [
   'whisper-1',
 ] as const
 
-const GEMINI_TRANSCRIPTION_MODELS = ['gemini-3.5-transcribe'] as const
-export const GEMINI_BATCH_MODEL = GEMINI_TRANSCRIPTION_MODELS[0]
-const GEMINI_LIVE_MODEL = 'gemini-3.5-transcribe-live'
+const GEMINI_TRANSCRIPTION_MODELS = [GEMINI_BATCH_MODEL, 'gemini-3.5-transcribe'] as const
 
 // OpenRouter API slugs do not reliably match their display names.
 const OPENROUTER_TRANSCRIPTION_MODELS = [

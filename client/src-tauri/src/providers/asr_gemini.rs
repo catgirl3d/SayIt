@@ -4,7 +4,7 @@ use crate::error_protocol::ErrorCode;
 use std::time::{Duration, Instant};
 
 const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
-pub(crate) const DEFAULT_MODEL: &str = "gemini-3.5-transcribe";
+pub(crate) const DEFAULT_MODEL: &str = "gemini-transcribe-1";
 pub(crate) const SCOPE: &str = "gemini/asr";
 pub(crate) const TEST_SCOPE: &str = "gemini/asr-test";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -483,6 +483,16 @@ mod tests {
     }
 
     #[test]
+    fn ts_gemini_batch_model_matches_rust_default() {
+        let source = include_str!("../../../src/lib/asrModels.ts");
+        let expected = format!("export const GEMINI_BATCH_MODEL = '{DEFAULT_MODEL}'");
+        assert!(
+            source.lines().any(|line| line == expected.as_str()),
+            "asrModels.ts GEMINI_BATCH_MODEL must match Rust DEFAULT_MODEL ({DEFAULT_MODEL})"
+        );
+    }
+
+    #[test]
     fn selected_model_and_fixed_generate_content_endpoint_are_used() {
         assert_eq!(
             resolve_model(&config("key", serde_json::json!({}))),
@@ -494,6 +504,10 @@ mod tests {
                 serde_json::json!({ "model": "gemini-custom-selection" })
             )),
             "gemini-custom-selection"
+        );
+        assert_eq!(
+            endpoint(DEFAULT_MODEL),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
         );
         assert_eq!(
             endpoint("gemini-3.5-transcribe"),
@@ -816,7 +830,7 @@ mod tests {
             build_request("key", &resolve_model(&batch), &body, Duration::from_secs(5)).unwrap();
         assert_eq!(
             request.url().as_str(),
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
         );
         assert!(!request.url().as_str().contains("BidiGenerateContent"));
     }
