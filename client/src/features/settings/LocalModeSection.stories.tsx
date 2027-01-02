@@ -123,6 +123,28 @@ export const FamilyVariantSwitcher: Story = {
     await waitFor(() => {
       expect(within(tablist).getByRole('tab', { name: 'v3' })).toHaveAttribute('aria-selected', 'true')
     })
+    await expect(within(tablist).getByRole('tab', { name: 'Multilingual v2' })).toBeVisible()
+    await expect(within(tablist).getByRole('tab', { name: 'Multilingual v2 Fast' })).toBeVisible()
+
+    await userEvent.click(within(tablist).getByRole('tab', { name: 'Multilingual v2' }))
+    await waitFor(() => {
+      expect(within(tablist).getByRole('tab', { name: 'Multilingual v2' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+    })
+    const multilingualCatalog = await canvas.findByRole('tabpanel')
+    await expect(within(multilingualCatalog).getByText('789 MB', { exact: true })).toBeVisible()
+
+    await userEvent.click(within(tablist).getByRole('tab', { name: 'Multilingual v2 Fast' }))
+    await waitFor(() => {
+      expect(within(tablist).getByRole('tab', { name: 'Multilingual v2 Fast' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+    })
+    const multilingualFastCatalog = await canvas.findByRole('tabpanel')
+    await expect(within(multilingualFastCatalog).getByText('444 MB', { exact: true })).toBeVisible()
 
     await userEvent.click(within(tablist).getByRole('tab', { name: 'v4' }))
     await waitFor(() => {

@@ -11,6 +11,8 @@ import {
 } from '../modelFamilies'
 
 const GIGAAM_V4 = 'gigaam-v4-e2e-rnnt-gguf'
+const GIGAAM_MULTILINGUAL_V2 = 'gigaam-multilingual-v2-e2e-rnnt-gguf'
+const GIGAAM_MULTILINGUAL_V2_FAST = 'gigaam-multilingual-v2-e2e-rnnt-q4-gguf'
 const GIGAAM_V3 = 'gigaam-v3-e2e-rnnt-gguf'
 const GIGAAM_V3_CTC = 'gigaam-v3-e2e-ctc-gguf'
 const WHISPER_SMALL = 'whisper-small-gguf'
@@ -300,18 +302,59 @@ describe('resolveActiveVariant', () => {
 describe('variant labels and new model metadata', () => {
   it('formats known variant labels with their localized suffix and falls back to the model name', () => {
     expect(formatVariantLabel(model(GIGAAM_V4), 'en')).toBe('v4')
+    expect(formatVariantLabel(model(GIGAAM_MULTILINGUAL_V2), 'en')).toBe('Multilingual v2')
+    expect(formatVariantLabel(model(GIGAAM_MULTILINGUAL_V2_FAST), 'en')).toBe('Multilingual v2 Fast')
     expect(formatVariantLabel(model('qwen3-asr-1.7b-q4-gguf'), 'en')).toBe('1.7B Fast')
     expect(formatVariantLabel(model('qwen3-asr-1.7b-gguf'), 'en')).toBe('1.7B Max')
     expect(formatVariantLabel(model('custom-asr', { name: 'Custom ASR' }), 'en')).toBe('Custom ASR')
   })
 
-  it('flags only the five newly added checkpoints as new', () => {
-    expect(isNewModel(GIGAAM_V4)).toBe(true)
-    expect(isNewModel('parakeet-ultra-gguf')).toBe(true)
-    expect(isNewModel('nemotron-labs-unified-asr-0.6b-gguf')).toBe(true)
-    expect(isNewModel('canary-1b-v2-gguf')).toBe(true)
-    expect(isNewModel('cohere-transcribe-2-nano-gguf')).toBe(true)
-    expect(isNewModel(GIGAAM_V3)).toBe(false)
+  it('orders the five GigaAM variants by the registry', () => {
+    const variants = [
+      GIGAAM_V3_CTC,
+      GIGAAM_MULTILINGUAL_V2_FAST,
+      GIGAAM_V3,
+      GIGAAM_MULTILINGUAL_V2,
+      GIGAAM_V4,
+    ].map((id) => model(id, { languages: ['ru'] }))
+    const [group] = buildModelFamilyGroups({
+      models: variants,
+      downloadedIds: new Set(),
+      filterTab: 'all',
+      searchQuery: '',
+      badgeLanguage: 'ru',
+      locale: 'en',
+    })
+
+    expect(group.variants.map((variant) => variant.model.id)).toEqual([
+      GIGAAM_V4,
+      GIGAAM_MULTILINGUAL_V2,
+      GIGAAM_MULTILINGUAL_V2_FAST,
+      GIGAAM_V3,
+      GIGAAM_V3_CTC,
+    ])
+    expect(group.variants.map((variant) => variant.label)).toEqual([
+      'v4',
+      'Multilingual v2',
+      'Multilingual v2 Fast',
+      'v3',
+      'v3 CTC',
+    ])
+  })
+
+  it('flags exactly the newly added checkpoints as new', () => {
+    const newIds = LOCAL_MODEL_CATALOG.filter((entry) => isNewModel(entry.id))
+      .map((entry) => entry.id)
+      .sort()
+    expect(newIds).toEqual([
+      'canary-1b-v2-gguf',
+      'cohere-transcribe-2-nano-gguf',
+      GIGAAM_MULTILINGUAL_V2,
+      GIGAAM_MULTILINGUAL_V2_FAST,
+      GIGAAM_V4,
+      'nemotron-labs-unified-asr-0.6b-gguf',
+      'parakeet-ultra-gguf',
+    ])
   })
 
   it('matches recommended models for a language with positive and negative pairs', () => {
@@ -323,10 +366,30 @@ describe('variant labels and new model metadata', () => {
     expect(isModelRecommendedForLanguage('parakeet-ultra-gguf', 'de')).toBe(true)
     expect(isModelRecommendedForLanguage('canary-1b-v2-gguf', 'ru')).toBe(true)
     expect(isModelRecommendedForLanguage('canary-1b-v2-gguf', 'uk')).toBe(true)
+    for (const id of [GIGAAM_MULTILINGUAL_V2, GIGAAM_MULTILINGUAL_V2_FAST]) {
+      for (const language of ['ru', 'en', 'de'] as const) {
+        expect(isModelRecommendedForLanguage(id, language)).toBe(false)
+      }
+    }
   })
 })
 
 describe('local model registry', () => {
+  it('keeps GigaAM v4 as the default GigaAM variant', () => {
+    const defaults = LOCAL_MODEL_CATALOG.filter(
+      (entry) => entry.family.id === 'gigaam' && entry.defaultVariant,
+    ).map((entry) => entry.id)
+    expect(defaults).toEqual([GIGAAM_V4])
+  })
+
+  it('does not mark the new GigaAM Multilingual variants as recommended', () => {
+    for (const id of [GIGAAM_MULTILINGUAL_V2, GIGAAM_MULTILINGUAL_V2_FAST]) {
+      const entry = LOCAL_MODEL_CATALOG.find((item) => item.id === id)
+      expect(entry).toBeDefined()
+      expect(entry?.recommendedFor ?? []).toEqual([])
+    }
+  })
+
   it('keeps ids unique and marks exactly one default for every multi-variant family', () => {
     const families = new Map<string, { variants: number; defaults: number }>()
     const ids = new Set<string>()
