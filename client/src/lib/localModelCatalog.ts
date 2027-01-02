@@ -55,7 +55,6 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     family: GIGAAM,
     variantLabel: 'v4',
     defaultVariant: true,
-    isNew: true,
     recommendedFor: ['ru'],
     display: {
       name: 'localModel.gigaamV4.name',
@@ -88,7 +87,6 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     family: PARAKEET,
     variantLabel: 'Ultra',
     defaultVariant: true,
-    isNew: true,
     recommendedFor: ['ru', 'de'],
     display: {
       name: 'localModel.parakeetUltra.name',
@@ -143,7 +141,6 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     id: 'nemotron-labs-unified-asr-0.6b-gguf',
     family: NEMOTRON,
     variantLabel: 'Labs Unified',
-    isNew: true,
     display: {
       name: 'localModel.nemotronLabs.name',
       description: 'localModel.nemotronLabs.description',
@@ -154,7 +151,6 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     id: 'cohere-transcribe-2-nano-gguf',
     family: COHERE,
     variantLabel: '2 Nano',
-    isNew: true,
     display: {
       name: 'localModel.cohereNano.name',
       description: 'localModel.cohereNano.description',
@@ -229,7 +225,6 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     id: 'canary-1b-v2-gguf',
     family: CANARY,
     variantLabel: '1B v2',
-    isNew: true,
     recommendedFor: ['ru', 'uk'],
     display: {
       name: 'localModel.canaryV2.name',

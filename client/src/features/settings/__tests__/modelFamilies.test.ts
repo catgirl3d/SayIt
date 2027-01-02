@@ -6,7 +6,6 @@ import {
   buildModelFamilyGroups,
   formatVariantLabel,
   isModelRecommendedForLanguage,
-  isNewModel,
   resolveActiveVariant,
 } from '../modelFamilies'
 
@@ -297,21 +296,12 @@ describe('resolveActiveVariant', () => {
   })
 })
 
-describe('variant labels and new model metadata', () => {
+describe('variant labels and recommendations', () => {
   it('formats known variant labels with their localized suffix and falls back to the model name', () => {
     expect(formatVariantLabel(model(GIGAAM_V4), 'en')).toBe('v4')
     expect(formatVariantLabel(model('qwen3-asr-1.7b-q4-gguf'), 'en')).toBe('1.7B Fast')
     expect(formatVariantLabel(model('qwen3-asr-1.7b-gguf'), 'en')).toBe('1.7B Max')
     expect(formatVariantLabel(model('custom-asr', { name: 'Custom ASR' }), 'en')).toBe('Custom ASR')
-  })
-
-  it('flags only the five newly added checkpoints as new', () => {
-    expect(isNewModel(GIGAAM_V4)).toBe(true)
-    expect(isNewModel('parakeet-ultra-gguf')).toBe(true)
-    expect(isNewModel('nemotron-labs-unified-asr-0.6b-gguf')).toBe(true)
-    expect(isNewModel('canary-1b-v2-gguf')).toBe(true)
-    expect(isNewModel('cohere-transcribe-2-nano-gguf')).toBe(true)
-    expect(isNewModel(GIGAAM_V3)).toBe(false)
   })
 
   it('matches recommended models for a language with positive and negative pairs', () => {
