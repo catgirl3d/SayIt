@@ -926,7 +926,7 @@ describe('settings rows and dialogs', () => {
     expect(pageMocks.setSetting).not.toHaveBeenCalledWith('systemAudio.liveRecognitionEnabled', expect.anything())
   })
 
-  it('shows the Flux source-language warning and disables Start for Ukrainian input', async () => {
+  it('keeps Start available without a language warning for Flux with Ukrainian input', async () => {
     pageMocks.sourceLanguage = 'uk'
     const flux = { ...emptyAsrProfile('deepgram_flux'), id: 'flux-account', apiKey: 'flux-key' }
     pageMocks.loadAsrProfiles.mockResolvedValue({ profiles: [flux], activeId: flux.id })
@@ -937,9 +937,9 @@ describe('settings rows and dialogs', () => {
     pageMocks.stateCursor = 0
     const markup = page()
 
-    expect(markup).toMatch(/Flux.*Russian|Flux.*мов/i)
+    expect(markup).not.toMatch(/Flux.*Russian|Flux.*мов/i)
     expect(pageMocks.buttonProps.find(({ children }) => JSON.stringify(children).includes('Start subtitles'))?.disabled)
-      .toBe(true)
+      .toBe(false)
   })
 
   it('keeps the page provider pickers visible but locked during a session', async () => {

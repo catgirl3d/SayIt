@@ -1,6 +1,6 @@
 import * as bridge from './bridge'
 import { t } from '@/i18n'
-import { isLiveOnlyAsrProvider, validateLiveSourceLanguage } from '@/lib/asrModels'
+import { isLiveOnlyAsrProvider } from '@/lib/asrModels'
 import { getPromptPresets, getSetting, TRANSLATION_PRESET_PREFIX } from './store'
 import { normalizeSpeechInputLanguage, type SpeechInputLanguage } from './speechInputLanguage'
 import { cleanBatchCaptionText, endsSentence } from './batchCaptionText'
@@ -65,7 +65,7 @@ import { getProvider } from './transcription'
 import { CloudAPIProvider } from './transcription/CloudAPIProvider'
 import { LocalProvider } from './transcription/LocalProvider'
 import { listInstalledLocalModels, type InstalledLocalModel } from './localModelStatus'
-import { describeAsrMissing, findAsrProvider, type AsrProfile } from '@/services/settings/asrProviderCatalog'
+import { describeAsrMissing, type AsrProfile } from '@/services/settings/asrProviderCatalog'
 import { isProfileComplete, type AiProfile } from '@/services/settings/aiProviderCatalog'
 import { loadActiveAsrProfile, loadAsrProfileById } from '@/services/settings/asrProfileStore'
 import { loadAiProfileById } from '@/services/settings/aiProfileStore'
@@ -961,14 +961,6 @@ export class SystemAudioSession {
           ? (resolution.localModelId || await getSetting<string>('localAsr.modelId'))
           : ''
         this.liveRequired = isLiveOnlyAsrProvider(this.asrProfileSnapshot?.provider ?? '')
-        const asrProvider = this.asrProfileSnapshot?.provider ?? ''
-        const liveSourceLanguageError = validateLiveSourceLanguage(asrProvider, language)
-        if (liveSourceLanguageError) {
-          const label = findAsrProvider(asrProvider)?.label ?? asrProvider
-          const message = t(liveSourceLanguageError, { label })
-          this.fail(message, message)
-          return
-        }
         this.liveRequested = this.liveRequired || (liveRecognitionEnabled === true && typeof this.provider.openLive === 'function')
         this.liveSelected = false
         this.snapshot = { ...this.snapshot, liveRecognition: false }

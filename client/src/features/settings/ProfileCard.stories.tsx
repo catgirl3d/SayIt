@@ -95,7 +95,7 @@ export const WithSubtitleBadge: Story = {
         onActivate={() => undefined}
         ariaLabel="Deepgram Flux profile, connected"
         title="Deepgram Flux"
-        subtitle="flux-general-multi"
+        subtitle="flux-general-multi-v1.5"
         subtitleBadge={(
           <span className="inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
             Subtitles only
@@ -107,7 +107,7 @@ export const WithSubtitleBadge: Story = {
         delete={{ ariaLabel: 'Delete Deepgram Flux', onClick: () => undefined }}
       >
         <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground/80">
-          $0.0078/min · Russian, English, German (no uk/zh). For international accounts.
+          $0.0078/min · Russian, Ukrainian, English, German, Chinese (Mandarin). For international accounts.
         </p>
       </ProfileCard>
     </div>
@@ -123,7 +123,7 @@ export const WithSubtitleBadgeNeedsSetup: Story = {
         onActivate={() => undefined}
         ariaLabel="Deepgram Flux profile, needs setup"
         title="Deepgram Flux"
-        subtitle="flux-general-multi"
+        subtitle="flux-general-multi-v1.5"
         subtitleBadge={(
           <span className="inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
             Subtitles only
@@ -136,7 +136,7 @@ export const WithSubtitleBadgeNeedsSetup: Story = {
         delete={{ ariaLabel: 'Delete Deepgram Flux', onClick: () => undefined }}
       >
         <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground/80">
-          $0.0078/min · Russian, English, German (no uk/zh). For international accounts.
+          $0.0078/min · Russian, Ukrainian, English, German, Chinese (Mandarin). For international accounts.
         </p>
       </ProfileCard>
     </div>

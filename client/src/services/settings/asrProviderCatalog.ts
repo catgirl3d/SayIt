@@ -20,6 +20,7 @@ import {
 import {
   buildCloudAsrExtra,
   CUSTOM_ASR_PROVIDER,
+  DEEPGRAM_FLUX_MODEL,
   ELEVENLABS_ASR_MODEL,
   GEMINI_BATCH_MODEL,
   GEMINI_LIVE_MODEL,
@@ -265,7 +266,7 @@ export const ASR_PROVIDERS: AsrProviderEntry[] = [
   {
     id: 'deepgram_flux',
     get label() { return t('asrProvider.deepgramFlux') },
-    model: 'flux-general-multi',
+    model: DEEPGRAM_FLUX_MODEL,
     platform: 'deepgram',
     availability: 'global',
     get blurb() { return t('asrProvider.deepgramFluxBlurb') },

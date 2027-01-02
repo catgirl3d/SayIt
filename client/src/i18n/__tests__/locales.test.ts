@@ -105,7 +105,6 @@ describe('locale 表', () => {
       'asr.msg.liveOnlySavedReplacedActive',
       'asr.err.liveOnlyDictation',
       'asr.err.liveOnlyBatch',
-      'asr.err.deepgramFluxLanguageUnsupported',
       'systemAudio.liveOnlyHelp',
     ] as const
     for (const key of liveOnlyKeys) {

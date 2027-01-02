@@ -4251,7 +4251,7 @@ describe('system audio subtitle session', () => {
       expect(native.settings.get('systemAudio.liveRecognitionEnabled')).toBe(false)
     })
 
-    it('blocks Flux before opening when the subtitle source language is unsupported', async () => {
+    it('opens Flux live when the subtitle source language is Ukrainian', async () => {
       native.settings.set('systemAudio.sourceLanguage', 'uk')
       const harness = createLiveProviderHarness()
       const fluxProfile = { ...emptyAsrProfile('deepgram_flux'), id: 'flux', apiKey: 'flux-key' }
@@ -4265,10 +4265,9 @@ describe('system audio subtitle session', () => {
 
       await session.start({ deviceId: 'speakers', targetLanguage: 'ru' })
 
-      expect(harness.provider.openLive).not.toHaveBeenCalled()
-      expect(native.invoke.mock.calls.some(([name]) => name === 'start_system_audio_capture')).toBe(false)
-      expect(session.getSnapshot().state).toBe('error')
-      expect(session.getSnapshot().error).toMatch(/language|uk/i)
+      expect(harness.provider.openLive).toHaveBeenCalledTimes(1)
+      expect(session.getSnapshot()).toMatchObject({ state: 'listening', liveRecognition: true })
+      expect(native.invoke.mock.calls.some(([name]) => name === 'start_system_audio_capture')).toBe(true)
     })
 
     it('does not fall back to batch when Flux live opening returns null', async () => {

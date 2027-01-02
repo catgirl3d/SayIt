@@ -238,7 +238,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
         console: 'new' as const,
         otherKey: '',
         workspaceId: '',
-        model: 'flux-general-multi',
+        model: 'flux-general-multi-v1.5',
         omniPrompt: '',
       },
     }, { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() })
@@ -264,10 +264,12 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     expect(openArgs).not.toHaveProperty('hotwords')
   })
 
-  it.each(['uk', 'zh'] as const)('rejects unsupported Flux source language %s before subscribing or native open', async (language) => {
+  it.each([
+    ['uk', 'uk'],
+    ['zh', 'zh-CN'],
+  ] as const)('opens Flux live with supported source language %s and sends the %s hint', async (language, hint) => {
     const provider = new CloudAPIProvider()
-
-    await expect(provider.openLive({
+    const session = await provider.openLive({
       runId: 4,
       language,
       asrProfile: {
@@ -278,14 +280,24 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
         console: 'new' as const,
         otherKey: '',
         workspaceId: '',
-        model: 'flux-general-multi',
+        model: 'flux-general-multi-v1.5',
         omniPrompt: '',
       },
-    }, { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() })).rejects.toThrow(/Flux.*Russian|language/i)
+    }, { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() })
 
-    expect(mocks.invoke).not.toHaveBeenCalledWith('deepgram_flux_stream_open', expect.anything())
-    expect(mocks.listeners.get('deepgram-live-result')?.size ?? 0).toBe(0)
-    expect(mocks.listeners.get('deepgram-live-error')?.size ?? 0).toBe(0)
+    expect(session).not.toBeNull()
+    const openArgs = mocks.invoke.mock.calls
+      .find(([command]) => command === 'deepgram_flux_stream_open')?.[1] as Record<string, unknown>
+    expect(openArgs).toMatchObject({
+      config: {
+        provider: 'deepgram_flux',
+        extra: {
+          model: 'flux-general-multi-v1.5',
+          language: hint,
+        },
+      },
+    })
+    await session?.close()
   })
 
   it('rejects a live-only profile from normal dictation instead of falling back to batch', async () => {
@@ -294,7 +306,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
       provider: 'deepgram_flux',
       apiKey: 'flux-key',
       appId: '',
-      model: 'flux-general-multi',
+      model: 'flux-general-multi-v1.5',
       omniPrompt: '',
     })
     const provider = new CloudAPIProvider()
@@ -1497,7 +1509,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     const callbacks = { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() }
     const fluxProfile = {
       id: 'flux-profile', provider: 'deepgram_flux', apiKey: 'key', appId: '',
-      console: 'new' as const, otherKey: '', workspaceId: '', model: 'flux-general-multi', omniPrompt: '',
+      console: 'new' as const, otherKey: '', workspaceId: '', model: 'flux-general-multi-v1.5', omniPrompt: '',
     }
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'deepgram_flux_stream_open') throw new Error('Flux handshake failed')
@@ -1522,7 +1534,7 @@ describe('CloudAPIProvider selected-profile snapshots', () => {
     const callbacks = { onResult: vi.fn(), onError: vi.fn(), onWarning: vi.fn() }
     mocks.loadActiveAsrProfile.mockResolvedValue({
       id: 'flux-profile', provider: 'deepgram_flux', apiKey: 'key', appId: '',
-      console: 'new', otherKey: '', workspaceId: '', model: 'flux-general-multi', omniPrompt: '',
+      console: 'new', otherKey: '', workspaceId: '', model: 'flux-general-multi-v1.5', omniPrompt: '',
     })
     const provider = new CloudAPIProvider()
     const session = await provider.openLive({ runId: 56 }, callbacks)
