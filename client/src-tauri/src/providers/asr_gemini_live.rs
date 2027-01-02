@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite;
 use tungstenite::client::IntoClientRequest;
 
-const LIVE_DEFAULT_MODEL: &str = "gemini-3.5-transcribe-live";
+const LIVE_DEFAULT_MODEL: &str = "gemini-transcribe-live-1";
 const LIVE_WS_BASE: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const LIVE_MAX_AUDIO_BYTES: usize = 19_200_000;
 const LIVE_PCM_MIME_TYPE: &str = "audio/pcm;rate=16000";
@@ -1510,6 +1510,16 @@ mod tests {
     }
 
     #[test]
+    fn ts_gemini_live_model_matches_rust_default() {
+        let source = include_str!("../../../src/lib/asrModels.ts");
+        let expected = format!("export const GEMINI_LIVE_MODEL = '{LIVE_DEFAULT_MODEL}'");
+        assert!(
+            source.lines().any(|line| line == expected.as_str()),
+            "asrModels.ts GEMINI_LIVE_MODEL must match Rust LIVE_DEFAULT_MODEL ({LIVE_DEFAULT_MODEL})"
+        );
+    }
+
+    #[test]
     fn live_model_has_a_distinct_default_and_keeps_custom_override() {
         assert_eq!(
             resolve_model(&config("key", serde_json::json!({}))),
@@ -1537,7 +1547,7 @@ mod tests {
             &hotwords,
         );
 
-        assert_eq!(body["setup"]["model"], "models/gemini-3.5-transcribe-live");
+        assert_eq!(body["setup"]["model"], "models/gemini-transcribe-live-1");
         assert_eq!(
             body["setup"]["generationConfig"]["responseModalities"],
             serde_json::json!(["TEXT"])

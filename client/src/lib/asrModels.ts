@@ -135,6 +135,8 @@ export function resolveQwenOmniModel(provider: string): string | undefined {
 
 export const ELEVENLABS_ASR_MODEL = 'scribe_v3'
 export const SONIOX_ASR_MODEL = 'stt-async-v6'
+export const GEMINI_BATCH_MODEL = 'gemini-transcribe-1'
+export const GEMINI_LIVE_MODEL = 'gemini-transcribe-live-1'
 
 /** ASR provider key → model ID shown to the user */
 const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
@@ -146,8 +148,8 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   mimo: 'mimo-v2.5-asr',
   groq_whisper: 'whisper-large-v3-turbo',
   openai_transcribe: 'gpt-transcribe',
-  gemini_transcribe: 'gemini-3.5-transcribe',
-  gemini_live: 'gemini-3.5-transcribe-live',
+  gemini_transcribe: GEMINI_BATCH_MODEL,
+  gemini_live: GEMINI_LIVE_MODEL,
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
   deepgram_flux: 'flux-general-multi',

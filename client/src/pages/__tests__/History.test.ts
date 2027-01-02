@@ -196,7 +196,7 @@ describe('history cloud ASR reprocessing', () => {
       provider: 'gemini_live',
       apiKey: 'gemini-history-key',
       appId: '',
-      model: 'gemini-3.5-transcribe-live',
+      model: 'gemini-transcribe-live-1',
       omniPrompt: '',
     })
     mocks.invoke.mockResolvedValue({ text: 'recognized again', elapsed_ms: 18 })
@@ -211,11 +211,11 @@ describe('history cloud ASR reprocessing', () => {
 
     expect(result).toMatchObject({
       asrEngine: 'gemini_transcribe',
-      asrModel: 'gemini-3.5-transcribe',
+      asrModel: 'gemini-transcribe-1',
     })
     expect(result).not.toMatchObject({
       asrEngine: 'gemini_live',
-      asrModel: 'gemini-3.5-transcribe-live',
+      asrModel: 'gemini-transcribe-live-1',
     })
   })
 

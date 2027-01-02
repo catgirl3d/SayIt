@@ -65,7 +65,6 @@ describe('CloudAPISection language hints', () => {
     ...emptyAsrProfile('gemini_live'),
     id: 'gemini-live-language-hint',
     apiKey: 'test-key',
-    model: 'gemini-3.5-transcribe-live',
   }
 
   beforeEach(() => {

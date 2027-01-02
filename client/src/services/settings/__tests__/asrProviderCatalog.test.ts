@@ -206,7 +206,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
   })
 
   it('exposes the frozen buffered provider defaults and model choices', () => {
-    expect(GEMINI_BATCH_MODEL).toBe('gemini-3.5-transcribe')
+    expect(GEMINI_BATCH_MODEL).toBe('gemini-transcribe-1')
     expect(findAsrProvider('groq_whisper')).toMatchObject({
       model: 'whisper-large-v3-turbo',
       models: ['whisper-large-v3-turbo', 'whisper-large-v3'],
@@ -218,14 +218,14 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
     })
     expect(findAsrProvider('gemini_transcribe')).toMatchObject({
       platform: 'gemini',
-      model: 'gemini-3.5-transcribe',
-      models: ['gemini-3.5-transcribe'],
+      model: 'gemini-transcribe-1',
+      models: ['gemini-transcribe-1', 'gemini-3.5-transcribe'],
     })
     expect(findAsrProvider('gemini_live')).toMatchObject({
       id: 'gemini_live',
       label: 'Gemini Live',
-      model: 'gemini-3.5-transcribe-live',
-      models: ['gemini-3.5-transcribe-live'],
+      model: 'gemini-transcribe-live-1',
+      models: ['gemini-transcribe-live-1'],
       platform: 'gemini',
       availability: 'global',
       streaming: true,
@@ -258,6 +258,25 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
         'nvidia/nemotron-3.5-transcribe',
         'fish-audio/transcribe-1',
       ],
+    })
+  })
+
+  it('defaults new Gemini services to Transcribe 1 and keeps a saved 3.5 selection', () => {
+    const check = { ok: true, at: 123, latencyMs: 80, audioSec: 2 }
+    expect(emptyAsrProfile('gemini_transcribe').model).toBe('gemini-transcribe-1')
+    const [gemini] = parseAsrProfiles([{
+      id: 'gemini-3-5',
+      provider: 'gemini_transcribe',
+      apiKey: '[redacted]',
+      model: 'gemini-3.5-transcribe',
+      check,
+    }])
+
+    expect(gemini.model).toBe('gemini-3.5-transcribe')
+    expect(gemini.check).toEqual({ ...check, reason: undefined })
+    expect(buildAsrProviderConfig(gemini, 'uk').extra).toEqual({
+      model: 'gemini-3.5-transcribe',
+      language: 'uk',
     })
   })
 
@@ -603,8 +622,8 @@ describe('parseAsrProfiles 容错', () => {
       { id: 'legacy-openrouter', provider: 'openrouter_transcribe', apiKey: 'openrouter-key' },
     ]).map((profile) => profile.model)).toEqual([
       'gpt-transcribe',
-      'gemini-3.5-transcribe',
-      'gemini-3.5-transcribe-live',
+      'gemini-transcribe-1',
+      'gemini-transcribe-live-1',
       'openai/gpt-transcribe',
     ])
   })
@@ -703,6 +722,20 @@ describe('parseAsrProfiles check invalidation on model substitution', () => {
     expect(currentFlash.check).toEqual({ ...check, reason: undefined })
   })
 
+  it('falls back to Gemini Transcribe Live 1 and drops the check for the retired live model', () => {
+    const at = Date.now()
+    const [p] = parseAsrProfiles([{
+      id: 'gemini-live-old',
+      provider: 'gemini_live',
+      apiKey: 'key',
+      model: 'gemini-3.5-transcribe-live',
+      check: { ok: true, at, latencyMs: 120, audioSec: 2 },
+    }])
+
+    expect(p.model).toBe('gemini-transcribe-live-1')
+    expect(p.check).toBeUndefined()
+  })
+
   it('drops the check of a pre-realtime Omni id stored under the other Omni provider', () => {
     const [p] = parseAsrProfiles([{
       id: 'omni-crossed',
@@ -746,13 +779,15 @@ describe('parseAsrProfiles check invalidation on model substitution', () => {
   it('keeps a check while the saved model is still current', () => {
     const at = Date.now()
     const check = { ok: true, at, latencyMs: 80, audioSec: 2 }
-    const [selectable, fixed] = parseAsrProfiles([
+    const [selectable, fixed, geminiLive] = parseAsrProfiles([
       { id: 'openai-c', provider: 'openai_transcribe', apiKey: 'key', model: 'whisper-1', check },
       { id: 'doubao-a', provider: 'doubao_v2', apiKey: 'key', model: 'Doubao-Seed-ASR-2.0', check },
+      { id: 'gemini-live-current', provider: 'gemini_live', apiKey: 'key', model: 'gemini-transcribe-live-1', check },
     ])
 
     expect(selectable.check).toEqual({ ...check, reason: undefined })
     expect(fixed.check).toEqual({ ...check, reason: undefined })
+    expect(geminiLive.check).toEqual({ ...check, reason: undefined })
   })
 
   it('drops a check when the tested model cannot be established', () => {

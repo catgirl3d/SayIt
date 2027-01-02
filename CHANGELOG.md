@@ -23,6 +23,10 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### AI Providers
 - The app now says "AI provider" everywhere. Before, some pages and messages called the same thing an "AI service".
 
+#### Speech Recognition and Models
+- Gemini transcription now uses Gemini Transcribe 1 by default. Gemini 3.5 Transcribe remains available as another model in the settings, and existing selections of it are kept.
+- Gemini Live now uses Gemini Transcribe Live 1. Existing Gemini Live services switch to the new model, and their previous connection test results are cleared.
+
 ## v0.4.3 — 2026-12-28
 
 ### Added

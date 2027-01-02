@@ -64,7 +64,8 @@ describe('resolveAsrDisplayModel', () => {
     expect(resolveAsrDisplayModel('qwen_audio_stream')).toBe('qwen-audio-3.1-asr-flash-streaming')
     expect(resolveAsrDisplayModel('mimo')).toBe('mimo-v2.5-asr')
     expect(resolveAsrDisplayModel('groq_whisper')).toBe('whisper-large-v3-turbo')
-    expect(resolveAsrDisplayModel('gemini_live')).toBe('gemini-3.5-transcribe-live')
+    expect(resolveAsrDisplayModel('gemini_transcribe')).toBe('gemini-transcribe-1')
+    expect(resolveAsrDisplayModel('gemini_live')).toBe('gemini-transcribe-live-1')
     expect(resolveAsrDisplayModel('deepgram')).toBe('nova-3')
     expect(resolveAsrDisplayModel('deepgram_flux')).toBe('flux-general-multi')
     expect(resolveAsrDisplayModel('elevenlabs')).toBe('scribe_v3')
@@ -350,12 +351,12 @@ describe('buildCloudAsrExtra', () => {
     expect(buildCloudAsrExtra('gemini_transcribe', 'auto', undefined, 'gemini-3.5-transcribe')).toEqual({
       model: 'gemini-3.5-transcribe',
     })
-    expect(buildCloudAsrExtra('gemini_live', 'uk', undefined, 'gemini-3.5-transcribe-live')).toEqual({
-      model: 'gemini-3.5-transcribe-live',
+    expect(buildCloudAsrExtra('gemini_live', 'uk', undefined, 'gemini-transcribe-live-1')).toEqual({
+      model: 'gemini-transcribe-live-1',
       language: 'uk',
     })
-    expect(buildCloudAsrExtra('gemini_live', 'auto', undefined, 'gemini-3.5-transcribe-live')).toEqual({
-      model: 'gemini-3.5-transcribe-live',
+    expect(buildCloudAsrExtra('gemini_live', 'auto', undefined, 'gemini-transcribe-live-1')).toEqual({
+      model: 'gemini-transcribe-live-1',
     })
     expect(buildCloudAsrExtra('openrouter_transcribe', 'zh', undefined, 'qwen/qwen3-asr-1.7b')).toEqual({
       model: 'qwen/qwen3-asr-1.7b',
