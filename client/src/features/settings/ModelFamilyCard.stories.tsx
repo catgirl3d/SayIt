@@ -72,6 +72,18 @@ export const MultipleVariants: Story = {
   },
 }
 
+export const PreviouslyNewVariantHasNoNewBadge: Story = {
+  args: {
+    activeVariant: group.variants[1],
+    selectedModelId: v4.id,
+    downloadedIds: new Set([v4.id]),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByText('New')).not.toBeInTheDocument()
+  },
+}
+
 export const FailedDownloadWithAlternateSource: Story = {
   args: {
     downloadedIds: new Set(),
