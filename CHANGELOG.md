@@ -15,6 +15,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Speech Recognition and Models
 - OpenRouter transcription now includes MAI-Transcribe 2.5 and Fish Audio Transcribe 2 Pro (free). The retired MAI-Transcribe 1.5 and Fish Audio Transcribe 1 are gone; a profile that used one of them switches to OpenAI GPT-Transcribe and needs to be tested again.
+- GigaAM Multilingual v2 is now available for local dictation in 21 languages, including Russian, English and German. Choose between two download sizes, 444 MB and 789 MB, both with built-in punctuation.
 
 ### Changed
 #### Ask AI

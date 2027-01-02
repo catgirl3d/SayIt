@@ -94,6 +94,11 @@ pub const COHERE_LANGUAGES: &[&str] = &[
     "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
 ];
 
+pub const GIGAAM_MULTILINGUAL_LANGUAGES: &[&str] = &[
+    "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az", "tg", "de",
+    "it", "nl", "pl", "pt", "tt",
+];
+
 pub const FUNASR_MLT_LANGUAGES: &[&str] = &[
     "zh", "en", "yue", "ja", "ko", "vi", "id", "th", "ms", "tl", "ar", "hi", "bg", "hr", "cs",
     "da", "nl", "et", "fi", "el", "hu", "ga", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv",
@@ -320,6 +325,39 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             quant: "Q8_0".into(),
             languages: lang_vec(&["ru"]),
             sources: GIGAAM_V3_E2E_CTC_Q8.sources(),
+        },
+        // GigaAM Multilingual v2: 21-language transcription with a language-conditioned
+        // Zapformer encoder and built-in punctuation. Speed, accuracy, and memory are
+        // relative catalog estimates from upstream WER/RTF and weight size, not local
+        // measurements.
+        ModelInfo {
+            id: "gigaam-multilingual-v2-e2e-rnnt-q4-gguf".into(),
+            name: "GigaAM Multilingual v2 Fast".into(),
+            description:
+                "Smaller download for dictation in 21 languages, with built-in punctuation".into(),
+            model_type: "gigaam-gguf".into(),
+            total_size_bytes: GIGAAM_MULTILINGUAL_V2_Q4.size,
+            speed: 7.8,
+            accuracy: 9.2,
+            memory_mb: 900,
+            languages_label: "21 languages (incl. ru, en, de)".into(),
+            quant: "Q4_K_M".into(),
+            languages: lang_vec(GIGAAM_MULTILINGUAL_LANGUAGES),
+            sources: GIGAAM_MULTILINGUAL_V2_Q4.sources(),
+        },
+        ModelInfo {
+            id: "gigaam-multilingual-v2-e2e-rnnt-gguf".into(),
+            name: "GigaAM Multilingual v2".into(),
+            description: "Accurate dictation in 21 languages, with built-in punctuation".into(),
+            model_type: "gigaam-gguf".into(),
+            total_size_bytes: GIGAAM_MULTILINGUAL_V2_Q8.size,
+            speed: 7.5,
+            accuracy: 9.3,
+            memory_mb: 1200,
+            languages_label: "21 languages (incl. ru, en, de)".into(),
+            quant: "Q8_0".into(),
+            languages: lang_vec(GIGAAM_MULTILINGUAL_LANGUAGES),
+            sources: GIGAAM_MULTILINGUAL_V2_Q8.sources(),
         },
         // ── Fun-ASR Nano 2512 GGUF (SenseVoice encoder + Qwen3 decoder) ──
         // Developed by FunAudioLLM for zh/en/ja. Outperforms Qwen3-ASR 0.6B in speed and accuracy:
@@ -605,6 +643,20 @@ const GIGAAM_V4_E2E_RNNT_Q8: GgufWeight = GgufWeight {
     file: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
     size: 255_076_352,
     sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+};
+
+const GIGAAM_MULTILINGUAL_V2_Q8: GgufWeight = GgufWeight {
+    repo: "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
+    file: "gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf",
+    size: 827_548_800,
+    sha256: "7918692c4479aef98a73df426df7d0487919676880f5ce667d8c484413cfaf03",
+};
+
+const GIGAAM_MULTILINGUAL_V2_Q4: GgufWeight = GgufWeight {
+    repo: "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
+    file: "gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+    size: 465_101_952,
+    sha256: "787de12c943d14c947376447260da75272e92a1ff3eb981203b3985fb82379b6",
 };
 
 const PARAKEET_ULTRA_Q4: GgufWeight = GgufWeight {
@@ -943,6 +995,10 @@ mod tests {
         let cohere_14: &[&str] = &[
             "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
         ];
+        let gigaam_multilingual_21: &[&str] = &[
+            "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az",
+            "tg", "de", "it", "nl", "pl", "pt", "tt",
+        ];
         let funasr_mlt_31: &[&str] = &[
             "zh", "en", "yue", "ja", "ko", "vi", "id", "th", "ms", "tl", "ar", "hi", "bg", "hr",
             "cs", "da", "nl", "et", "fi", "el", "hu", "ga", "lv", "lt", "mt", "pl", "pt", "ro",
@@ -958,6 +1014,7 @@ mod tests {
         assert_eq!(nemotron_36.len(), 36);
         assert_eq!(european_25.len(), 25);
         assert_eq!(cohere_14.len(), 14);
+        assert_eq!(gigaam_multilingual_21.len(), 21);
         assert_eq!(funasr_mlt_31.len(), 31);
 
         let expected: Vec<(&str, &[&str])> = vec![
@@ -972,6 +1029,14 @@ mod tests {
             ("nemotron-asr-streaming-0.6b-gguf", nemotron_36),
             ("gigaam-v3-e2e-rnnt-gguf", &["ru"]),
             ("gigaam-v3-e2e-ctc-gguf", &["ru"]),
+            (
+                "gigaam-multilingual-v2-e2e-rnnt-q4-gguf",
+                gigaam_multilingual_21,
+            ),
+            (
+                "gigaam-multilingual-v2-e2e-rnnt-gguf",
+                gigaam_multilingual_21,
+            ),
             ("funasr-nano-2512-gguf", &["zh", "en", "ja"]),
             ("funasr-mlt-nano-2512-gguf", funasr_mlt_31),
             ("qwen3-asr-0.6b-gguf", qwen3_30),
@@ -999,6 +1064,7 @@ mod tests {
         let expected = [
             (
                 "gigaam-v4-e2e-rnnt-gguf",
+                "handy-computer/gigaam-v4-e2e-rnnt-gguf",
                 "gigaam-gguf",
                 "Q8_0",
                 255_076_352,
@@ -1007,6 +1073,7 @@ mod tests {
             ),
             (
                 "parakeet-ultra-gguf",
+                "handy-computer/parakeet-ultra-gguf",
                 "parakeet-gguf",
                 "Q4_K_M",
                 486_280_096,
@@ -1015,6 +1082,7 @@ mod tests {
             ),
             (
                 "nemotron-labs-unified-asr-0.6b-gguf",
+                "handy-computer/nemotron-labs-unified-asr-0.6b-gguf",
                 "parakeet-gguf",
                 "Q4_K_M",
                 485_229_440,
@@ -1023,6 +1091,7 @@ mod tests {
             ),
             (
                 "canary-1b-v2-gguf",
+                "handy-computer/canary-1b-v2-gguf",
                 "canary-gguf",
                 "Q4_K_M",
                 735_476_448,
@@ -1031,15 +1100,34 @@ mod tests {
             ),
             (
                 "cohere-transcribe-2-nano-gguf",
+                "handy-computer/cohere-transcribe-2.0-nano-gguf",
                 "cohere-gguf",
                 "Q4_K_M",
                 334_728_224,
                 "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
                 "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
             ),
+            (
+                "gigaam-multilingual-v2-e2e-rnnt-gguf",
+                "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
+                "gigaam-gguf",
+                "Q8_0",
+                827_548_800,
+                "gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf",
+                "7918692c4479aef98a73df426df7d0487919676880f5ce667d8c484413cfaf03",
+            ),
+            (
+                "gigaam-multilingual-v2-e2e-rnnt-q4-gguf",
+                "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
+                "gigaam-gguf",
+                "Q4_K_M",
+                465_101_952,
+                "gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+                "787de12c943d14c947376447260da75272e92a1ff3eb981203b3985fb82379b6",
+            ),
         ];
 
-        for (id, model_type, quant, size, file_name, sha256) in expected {
+        for (id, repo, model_type, quant, size, file_name, sha256) in expected {
             let model = models
                 .iter()
                 .find(|model| model.id == id)
@@ -1066,7 +1154,31 @@ mod tests {
                 assert_eq!(file.size_bytes, size, "{id} file size differs");
                 assert_eq!(file.sha256.as_deref(), Some(sha256), "{id} SHA-256 differs");
             }
+            assert_eq!(
+                model.sources[0].files[0].url,
+                hf_mirror(repo, file_name),
+                "{id} mirror URL differs"
+            );
+            assert_eq!(
+                model.sources[1].files[0].url,
+                hf(repo, file_name),
+                "{id} source URL differs"
+            );
         }
+    }
+
+    #[test]
+    fn huggingface_url_helpers_build_expected_download_urls() {
+        let repo = "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf";
+        let file = "gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf";
+        assert_eq!(
+            hf(repo, file),
+            "https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/main/gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf"
+        );
+        assert_eq!(
+            hf_mirror(repo, file),
+            "https://hf-mirror.com/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/main/gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf"
+        );
     }
 
     /// Catalog convention: entries are listed from fastest to slowest. The settings UI orders

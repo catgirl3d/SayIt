@@ -64,6 +64,29 @@ export const LOCAL_MODEL_CATALOG: readonly LocalModelCatalogEntry[] = [
     },
   },
   {
+    id: 'gigaam-multilingual-v2-e2e-rnnt-gguf',
+    family: GIGAAM,
+    variantLabel: 'Multilingual v2',
+    isNew: true,
+    display: {
+      name: 'localModel.gigaamMultilingual.name',
+      description: 'localModel.gigaamMultilingual.description',
+      languages: 'localModel.gigaamMultilingual.languages',
+    },
+  },
+  {
+    id: 'gigaam-multilingual-v2-e2e-rnnt-q4-gguf',
+    family: GIGAAM,
+    variantLabel: 'Multilingual v2',
+    variantLabelSuffixKey: 'local.variant.fast',
+    isNew: true,
+    display: {
+      name: 'localModel.gigaamMultilingualFast.name',
+      description: 'localModel.gigaamMultilingualFast.description',
+      languages: 'localModel.gigaamMultilingualFast.languages',
+    },
+  },
+  {
     id: 'gigaam-v3-e2e-rnnt-gguf',
     family: GIGAAM,
     variantLabel: 'v3',
