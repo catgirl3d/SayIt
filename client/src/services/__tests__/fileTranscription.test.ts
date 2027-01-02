@@ -326,7 +326,7 @@ describe('file transcription service', () => {
       ...cloudProfile,
       id: 'flux-profile',
       provider: 'deepgram_flux',
-      model: 'flux-general-multi',
+      model: 'flux-general-multi-v1.5',
     }
     profileStoreMocks.loadAsrProfiles.mockResolvedValue({
       profiles: [fluxProfile, cloudProfile],
@@ -544,7 +544,7 @@ describe('file transcription service', () => {
   })
 
   it('rejects a Flux profile before starting the batch file worker', async () => {
-    const fluxProfile = { ...cloudProfile, id: 'flux-profile', provider: 'deepgram_flux', model: 'flux-general-multi' }
+    const fluxProfile = { ...cloudProfile, id: 'flux-profile', provider: 'deepgram_flux', model: 'flux-general-multi-v1.5' }
     profileStoreMocks.loadAsrProfiles.mockResolvedValue({ profiles: [fluxProfile], activeId: fluxProfile.id })
     const harness = createHarness()
     const service = new FileTranscriptionService(harness.bridge, harness.admission)

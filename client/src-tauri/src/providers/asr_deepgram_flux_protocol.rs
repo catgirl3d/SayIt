@@ -2,7 +2,8 @@ use super::asr_deepgram_live::encode_query_value;
 use super::types::AsrProviderConfig;
 use std::collections::HashSet;
 
-const FLUX_DEFAULT_MODEL: &str = "flux-general-multi";
+// Pinned to v1.5: the bare flux-general-multi alias still serves v1.0, which rejects uk and zh-CN.
+const FLUX_DEFAULT_MODEL: &str = "flux-general-multi-v1.5";
 
 pub(crate) fn build_listen_url(
     base: &str,
@@ -42,10 +43,12 @@ pub(crate) fn resolve_language_hint(
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "auto" => Ok(None),
         "ru" => Ok(Some("ru")),
+        "uk" => Ok(Some("uk")),
         "en" => Ok(Some("en")),
         "de" => Ok(Some("de")),
+        "zh-cn" => Ok(Some("zh-CN")),
         other => Err(format!(
-            "Deepgram Flux does not support the explicit language hint {:?}; use auto, ru, en, or de",
+            "Deepgram Flux does not support the explicit language hint {:?}; use auto, ru, uk, en, de, or zh-CN",
             other
         )),
     }
@@ -278,14 +281,14 @@ mod tests {
     fn listen_url_contains_only_flux_parameters_and_repeated_language_hints() {
         let url = build_listen_url(
             "wss://api.deepgram.com/v2/listen",
-            "flux-general-multi",
+            "flux-general-multi-v1.5",
             16000,
             &["de", "en"],
         );
 
         assert_eq!(
             url,
-            "wss://api.deepgram.com/v2/listen?model=flux-general-multi&encoding=linear16&sample_rate=16000&language_hint=de&language_hint=en"
+            "wss://api.deepgram.com/v2/listen?model=flux-general-multi-v1.5&encoding=linear16&sample_rate=16000&language_hint=de&language_hint=en"
         );
         for forbidden in [
             "language=",
@@ -303,44 +306,136 @@ mod tests {
     }
 
     #[test]
-    fn model_resolution_defaults_every_unsupported_value_to_flux_general_multi() {
+    fn resolved_v15_request_uses_pinned_model_and_zh_cn_language_hint() {
+        let config = test_config(serde_json::json!({ "language": "zh-CN" }));
+        let model = resolve_model(&config);
+        let hint = resolve_language_hint(&config).unwrap().unwrap();
+        let url = build_listen_url("wss://api.deepgram.com/v2/listen", &model, 16000, &[hint]);
+
         assert_eq!(
-            resolve_model(&test_config(serde_json::json!({}))),
-            FLUX_DEFAULT_MODEL
-        );
-        assert_eq!(
-            resolve_model(&test_config(
-                serde_json::json!({ "model": "flux-general-en" })
-            )),
-            FLUX_DEFAULT_MODEL
-        );
-        assert_eq!(
-            resolve_model(&test_config(serde_json::json!({ "model": "nova-3" }))),
-            FLUX_DEFAULT_MODEL
+            url,
+            "wss://api.deepgram.com/v2/listen?model=flux-general-multi-v1.5&encoding=linear16&sample_rate=16000&language_hint=zh-CN"
         );
     }
 
     #[test]
-    fn language_resolution_omits_auto_and_rejects_unsupported_explicit_languages() {
-        assert_eq!(
-            resolve_language_hint(&test_config(serde_json::json!({}))).unwrap(),
-            None
+    fn ts_flux_model_matches_rust_default() {
+        let source = include_str!("../../../src/lib/asrModels.ts");
+        let expected = format!("export const DEEPGRAM_FLUX_MODEL = '{FLUX_DEFAULT_MODEL}'");
+        assert!(
+            source
+                .lines()
+                .any(|line| { line.trim().trim_end_matches(';').trim_end() == expected.as_str() }),
+            "asrModels.ts DEEPGRAM_FLUX_MODEL must match Rust FLUX_DEFAULT_MODEL ({FLUX_DEFAULT_MODEL})"
         );
-        assert_eq!(
-            resolve_language_hint(&test_config(serde_json::json!({ "language": "auto" }))).unwrap(),
-            None
+    }
+
+    #[test]
+    fn ts_flux_language_hints_match_rust_resolution() {
+        let source = include_str!("../../../src/lib/asrModels.ts");
+        let block = source
+            .split("const DEEPGRAM_FLUX_LANGUAGE_HINTS = {")
+            .nth(1)
+            .and_then(|rest| rest.split("} as const").next())
+            .expect("DEEPGRAM_FLUX_LANGUAGE_HINTS block in asrModels.ts");
+        let pairs = block
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                if line.starts_with("//") {
+                    return None;
+                }
+                let line = line.trim_end_matches(',').trim_end();
+                let (language, code) = line.split_once(':')?;
+                let code = code.trim().trim_matches('\'');
+                (!language.trim().is_empty() && !code.is_empty())
+                    .then(|| (language.trim().to_string(), code.to_string()))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !pairs.is_empty(),
+            "no Flux language hints parsed from asrModels.ts"
         );
-        assert_eq!(
-            resolve_language_hint(&test_config(serde_json::json!({ "language": "ru" }))).unwrap(),
-            Some("ru")
-        );
-        for language in ["uk", "zh"] {
+        for (language, code) in pairs {
+            let config = test_config(serde_json::json!({ "language": code }));
+            assert_eq!(
+                resolve_language_hint(&config).unwrap(),
+                Some(code.as_str()),
+                "TS hint {language} -> {code} must be accepted by Rust"
+            );
+        }
+    }
+
+    #[test]
+    fn model_resolution_pins_flux_v15_and_ignores_unsupported_selected_values() {
+        for extra in [
+            serde_json::json!({}),
+            serde_json::json!({ "model": "flux-general-multi" }),
+            serde_json::json!({ "model": "flux-general-en" }),
+            serde_json::json!({ "model": "nova-3" }),
+        ] {
+            assert_eq!(
+                resolve_model(&test_config(extra)),
+                "flux-general-multi-v1.5"
+            );
+        }
+    }
+
+    #[test]
+    fn language_resolution_omits_auto_and_accepts_flux_v15_languages() {
+        for (extra, expected) in [
+            (serde_json::json!({}), None),
+            (serde_json::json!({ "language": "auto" }), None),
+            (serde_json::json!({ "language": "ru" }), Some("ru")),
+            (serde_json::json!({ "language": "uk" }), Some("uk")),
+            (serde_json::json!({ "language": "en" }), Some("en")),
+            (serde_json::json!({ "language": "de" }), Some("de")),
+            (serde_json::json!({ "language": "zh-CN" }), Some("zh-CN")),
+            (serde_json::json!({ "language": " ZH-cn " }), Some("zh-CN")),
+        ] {
+            assert_eq!(
+                resolve_language_hint(&test_config(extra)).unwrap(),
+                expected
+            );
+        }
+        for language in ["zh", "fr"] {
             let error = resolve_language_hint(&test_config(serde_json::json!({
                 "language": language
             })))
             .unwrap_err();
             assert!(error.contains(language), "{error}");
         }
+        assert_eq!(
+            resolve_language_hint(&test_config(serde_json::json!({ "language": 5 }))).unwrap_err(),
+            "Deepgram Flux language must be a string"
+        );
+    }
+
+    #[test]
+    fn parser_ignores_v15_word_languages_and_model_info() {
+        assert_eq!(
+            parse_server_event(
+                r#"{"type":"Connected","model_info":{"model":"flux-general-multi-v1.5"}}"#
+            ),
+            ParsedEvent::Connected
+        );
+        let raw = serde_json::json!({
+            "type": "TurnInfo",
+            "event": "EndOfTurn",
+            "turn_index": 1,
+            "audio_window_start": 0.0,
+            "audio_window_end": 1.0,
+            "transcript": "привіт",
+            "languages": ["uk"],
+            "languages_hinted": ["uk"],
+            "words": [{ "word": "привіт", "language": "uk" }],
+        })
+        .to_string();
+        let ParsedEvent::Turn(turn) = parse_server_event(&raw) else {
+            panic!("expected TurnInfo");
+        };
+        assert_eq!(turn.transcript, "привіт");
+        assert!(turn.is_final());
     }
 
     #[test]

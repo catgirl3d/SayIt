@@ -22,6 +22,7 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 
 #### Computer subtitles
 - The Computer subtitles page is simpler. The recognition engine and the translation provider are now two dropdowns in one line under the languages. The engine list shows your downloaded models and cloud services together, and "Auto" names the engine it follows.
+- Deepgram Flux live subtitles now use Flux STT v1.5, which adds Ukrainian and Chinese to Russian, English, and German, at the same price. Existing Deepgram Flux services switch to v1.5, and their previous connection test results are cleared.
 
 #### AI Providers
 - The app now says "AI provider" everywhere. Before, some pages and messages called the same thing an "AI service".

@@ -1,7 +1,27 @@
 import type { SpeechInputLanguage } from '@/services/speechInputLanguage'
 
-export const DEEPGRAM_FLUX_LANGUAGES = ['ru', 'en', 'de'] as const satisfies readonly SpeechInputLanguage[]
-export type LiveSourceLanguageErrorKey = 'asr.err.deepgramFluxLanguageUnsupported'
+// Pinned to v1.5: the bare flux-general-multi alias still serves v1.0, which rejects uk and zh-CN.
+// ⚠️ Keep this a single-line declaration: ts_flux_model_matches_rust_default in
+// client/src-tauri/src/providers/asr_deepgram_flux_protocol.rs reconciles it with Rust FLUX_DEFAULT_MODEL.
+export const DEEPGRAM_FLUX_MODEL = 'flux-general-multi-v1.5'
+
+// SayIt speech language -> Deepgram Flux language_hint code. Every explicit SayIt
+// language must be listed, so adding a UI language fails this type check until
+// Flux support is decided. Deepgram rejects the bare `zh` code.
+// ⚠️ Keep one `language: 'code'` entry per line: ts_flux_language_hints_match_rust_resolution
+// in client/src-tauri/src/providers/asr_deepgram_flux_protocol.rs parses this block and checks
+// each code against the Rust resolver.
+const DEEPGRAM_FLUX_LANGUAGE_HINTS = {
+  ru: 'ru',
+  uk: 'uk',
+  en: 'en',
+  de: 'de',
+  zh: 'zh-CN',
+} as const satisfies Record<Exclude<SpeechInputLanguage, 'auto'>, string>
+
+export const DEEPGRAM_FLUX_LANGUAGES = Object.keys(
+  DEEPGRAM_FLUX_LANGUAGE_HINTS,
+) as readonly (keyof typeof DEEPGRAM_FLUX_LANGUAGE_HINTS)[]
 
 export type HotwordDelivery =
   | 'vocabulary'
@@ -152,7 +172,7 @@ const ASR_DISPLAY_MODEL_MAP: Record<string, string> = {
   gemini_live: GEMINI_LIVE_MODEL,
   openrouter_transcribe: 'openai/gpt-transcribe',
   deepgram: 'nova-3',
-  deepgram_flux: 'flux-general-multi',
+  deepgram_flux: DEEPGRAM_FLUX_MODEL,
   elevenlabs: ELEVENLABS_ASR_MODEL,
   soniox: SONIOX_ASR_MODEL,
   ...QWEN_OMNI_MODEL_MAP,
@@ -214,9 +234,7 @@ export function resolveCloudAsrLanguageRequest(provider: string, language: Speec
   // "auto" falls through to its multilingual code-switching mode.
   if (provider === 'deepgram') return language === 'auto' ? undefined : language
   if (provider === 'deepgram_flux') {
-    return DEEPGRAM_FLUX_LANGUAGES.some((supportedLanguage) => supportedLanguage === language)
-      ? language
-      : undefined
+    return language === 'auto' ? undefined : DEEPGRAM_FLUX_LANGUAGE_HINTS[language]
   }
   if (provider === 'elevenlabs') return language === 'auto' ? undefined : language
   if (provider === 'soniox') return language === 'auto' ? undefined : language
@@ -233,16 +251,6 @@ export function getCloudAsrSupportedLanguages(provider: string): readonly Speech
   if (provider === 'gemini_live') return ['ru', 'uk', 'en', 'de', 'zh']
   if (provider === 'soniox') return ['ru', 'uk', 'en', 'de', 'zh']
   return null
-}
-
-export function validateLiveSourceLanguage(
-  provider: string,
-  language: SpeechInputLanguage,
-): LiveSourceLanguageErrorKey | null {
-  if (provider !== 'deepgram_flux' || language === 'auto') return null
-  return DEEPGRAM_FLUX_LANGUAGES.some((supportedLanguage) => supportedLanguage === language)
-    ? null
-    : 'asr.err.deepgramFluxLanguageUnsupported'
 }
 
 /**

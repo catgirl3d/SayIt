@@ -37,7 +37,7 @@ const configuredProfiles = [
   {
     id: 'asr-storybook-deepgram-flux',
     provider: 'deepgram_flux',
-    model: 'flux-general-multi',
+    model: 'flux-general-multi-v1.5',
     apiKey: '[redacted]',
     appId: '',
     console: 'new',

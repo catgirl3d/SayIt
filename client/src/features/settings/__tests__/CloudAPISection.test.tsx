@@ -393,7 +393,7 @@ describe('CloudAPISection Deepgram Flux', () => {
     ...emptyAsrProfile('deepgram_flux'),
     id: 'flux-profile',
     provider: 'deepgram_flux',
-    model: 'flux-general-multi',
+    model: 'flux-general-multi-v1.5',
     apiKey: 'flux-key',
   }
 

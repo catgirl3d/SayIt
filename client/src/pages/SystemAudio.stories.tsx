@@ -37,7 +37,7 @@ const fluxAsrProfile = {
   ...asrProfile,
   id: 'storybook-deepgram-flux',
   provider: 'deepgram_flux',
-  model: 'flux-general-multi',
+  model: 'flux-general-multi-v1.5',
 }
 
 const incompleteAsrProfile = {
@@ -299,7 +299,7 @@ export const CloudConfigured: Story = {
   },
 }
 
-export const FluxLiveOnlyUnsupportedLanguage: Story = {
+export const FluxLiveOnlyUkrainianSource: Story = {
   parameters: {
     systemAudioMode: 'cloud_api',
     tauri: {
@@ -316,8 +316,9 @@ export const FluxLiveOnlyUnsupportedLanguage: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(await canvas.findByText(/Deepgram Flux live subtitles support only Russian/i)).toBeVisible()
-    await expect(await canvas.findByRole('button', { name: /^start subtitles$/i })).toBeDisabled()
+    const start = await canvas.findByRole('button', { name: /^start subtitles$/i })
+    await waitFor(() => expect(start).toBeEnabled())
+    await expect(canvas.queryByText(/Deepgram Flux live subtitles support only Russian/i)).toBeNull()
 
     const captions = await canvas.findByRole('button', { name: /^configure captions$/i })
     await userEvent.click(captions)

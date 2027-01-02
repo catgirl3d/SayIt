@@ -342,7 +342,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
   it('lists Deepgram Flux as a global live-only provider on the Deepgram platform', () => {
     expect(findAsrProvider('deepgram_flux')).toMatchObject({
       id: 'deepgram_flux',
-      model: 'flux-general-multi',
+      model: 'flux-general-multi-v1.5',
       platform: 'deepgram',
       availability: 'global',
       streaming: true,
@@ -460,12 +460,12 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
 
     const fluxWithStaleFlag = profile({
       provider: 'deepgram_flux',
-      model: 'flux-general-multi',
+      model: 'flux-general-multi-v1.5',
       apiKey: 'flux-key',
       deepgramKeytermsEnabled: true,
     })
     expect(buildAsrProviderConfig(fluxWithStaleFlag, 'ru').extra).toEqual({
-      model: 'flux-general-multi',
+      model: 'flux-general-multi-v1.5',
       language: 'ru',
     })
   })
@@ -700,6 +700,28 @@ describe('parseAsrProfiles check invalidation on model substitution', () => {
     expect(p.check).toBeUndefined()
   })
 
+  it('moves a saved Deepgram Flux profile to v1.5 and drops its previous check', () => {
+    const at = Date.now()
+    const [p] = parseAsrProfiles([{
+      id: 'flux-a',
+      provider: 'deepgram_flux',
+      apiKey: 'flux-key',
+      model: 'flux-general-multi',
+      check: { ok: true, at, latencyMs: 120, audioSec: 2 },
+    }])
+
+    expect(p.model).toBe('flux-general-multi-v1.5')
+    expect(p.check).toBeUndefined()
+    expect(resolveAsrRequestMetadata(p)).toEqual({
+      engine: 'deepgram_flux',
+      model: 'flux-general-multi-v1.5',
+    })
+    expect(buildAsrProviderConfig(p, 'zh').extra).toEqual({
+      model: 'flux-general-multi-v1.5',
+      language: 'zh-CN',
+    })
+  })
+
   it('normalizes the pre-realtime Omni ids and keeps the check, which ran against the realtime id', () => {
     const at = Date.now()
     const check = { ok: true, at, latencyMs: 90, audioSec: 2 }
@@ -816,7 +838,7 @@ describe('resolveActiveAsrProfile', () => {
   })
 
   it('never selects a live-only profile for normal dictation', () => {
-    const flux = profile({ id: 'flux', provider: 'deepgram_flux', model: 'flux-general-multi' })
+    const flux = profile({ id: 'flux', provider: 'deepgram_flux', model: 'flux-general-multi-v1.5' })
     const nova = profile({ id: 'nova', provider: 'deepgram', model: 'nova-3' })
 
     expect(resolveActiveAsrProfile([flux, nova], flux.id)?.id).toBe(nova.id)

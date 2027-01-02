@@ -26,7 +26,7 @@ import {
 import { loadAsrProfiles } from '@/services/settings/asrProfileStore'
 import { loadAiProfiles } from '@/services/settings/aiProfileStore'
 import { addRuntimeEvent } from '@/services/debugLog'
-import { isLiveOnlyAsrProvider, isLiveRecognitionProvider, validateLiveSourceLanguage } from '@/lib/asrModels'
+import { isLiveOnlyAsrProvider, isLiveRecognitionProvider } from '@/lib/asrModels'
 import { isSpeechInputLanguage, type SpeechInputLanguage } from '@/services/speechInputLanguage'
 import { getSelectedLocalModelId, type InstalledLocalModel } from '@/services/localModelStatus'
 import { getSystemAudioDualSubtitles, getSystemAudioMaxSegmentSeconds, getSystemAudioSourceLanguage, listSubtitleLocalModels, listSystemAudioDevices, resolveSubtitleAsrEngine, systemAudioSession, type SubtitleAsrEngineChoice, type SubtitleTargetLanguage, type SystemAudioDevice, type SystemAudioState } from '@/services/systemAudio'
@@ -196,12 +196,6 @@ export default function SystemAudio() {
   const liveRecognitionSupported = effectiveAsrMode === 'cloud_api' && isLiveRecognitionProvider(selectedAsrProvider)
   const liveOnlySelected = liveRecognitionSupported && isLiveOnlyAsrProvider(selectedAsrProvider)
   const selectedAsrProviderLabel = findAsrProvider(selectedAsrProvider)?.label ?? selectedAsrProvider
-  const liveOnlySourceLanguageError = liveOnlySelected
-    ? validateLiveSourceLanguage(selectedAsrProvider, sourceLanguage)
-    : null
-  const liveOnlySourceLanguageProblem = liveOnlySourceLanguageError
-    ? t(liveOnlySourceLanguageError, { label: selectedAsrProviderLabel })
-    : ''
   const effectiveLiveRecognitionEnabled = liveRecognitionEnabled || liveOnlySelected
   // The overlap experiment is a Deepgram request shape: the session only attaches the previous
   // fragment's tail when the provider accepts leading context, which no other engine does. Offering
@@ -232,7 +226,7 @@ export default function SystemAudio() {
   const aiProfileProblem = !active && aiProfileMissing ? t('systemAudio.aiProfileIncomplete') : ''
   const serverAsrNeedsAiProblem = !active && serverAsrNeedsAi ? t('systemAudio.asrNeedsAiService') : ''
   const providerProblem = asrProfileProblem || localModelProblem || aiProfileProblem
-    || liveOnlySourceLanguageProblem || serverAsrNeedsAiProblem
+    || serverAsrNeedsAiProblem
   // One-line state shown on the captions row, kept in step with what will actually run: recognition-only
   // mode ignores translation and dual subtitles, and live recognition counts only where it is offered.
   // Empty until the saved values have loaded, so a row never advertises a default that the stored
@@ -503,7 +497,7 @@ export default function SystemAudio() {
   const choicesLocked = active || pending || providerChoicesLoading
   // Auto alone in the list says nothing about where other engines come from.
   const onlyAutoOffered = asrProfilesReady && localModelsReady && !providerListsRetryable && asrOptions.length === 1
-  const asrProblem = asrProfileProblem || localModelProblem || liveOnlySourceLanguageProblem || serverAsrNeedsAiProblem
+  const asrProblem = asrProfileProblem || localModelProblem || serverAsrNeedsAiProblem
 
   // Read-only summary of what the running session was started with; the page selects are locked meanwhile.
   const deviceLabel = deviceOptions.find((option) => option.value === deviceId)?.label ?? ''

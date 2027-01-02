@@ -7,7 +7,6 @@ import {
   isLiveRecognitionProvider,
   isQwenOmniProvider,
   isStreamingDisplayReady,
-  validateLiveSourceLanguage,
 } from '@/lib/asrModels'
 import { concatByteChunks } from '@/lib/bytes'
 import {
@@ -603,11 +602,6 @@ export class CloudAPIProvider implements TranscriptionProvider {
       owner.asrEngine = metadata.engine
       owner.asrModel = metadata.model ?? profile.model
       const language = normalizeSpeechInputLanguage(startOptions.language)
-      const liveSourceLanguageError = validateLiveSourceLanguage(profile.provider, language)
-      if (liveSourceLanguageError) {
-        const label = findAsrProvider(profile.provider)?.label ?? profile.provider
-        throw new Error(t(liveSourceLanguageError, { label }))
-      }
 
       if (!await this.subscribeLiveEvents(owner)) {
         await this.closeLiveOwner(owner)

@@ -22,7 +22,6 @@ import {
   resolveQwenOmniModel,
   resolveAsrDisplayModel,
   sortModelsBySpeechLanguageSupport,
-  validateLiveSourceLanguage,
 } from '../asrModels'
 
 describe('isQwenOmniProvider', () => {
@@ -67,7 +66,7 @@ describe('resolveAsrDisplayModel', () => {
     expect(resolveAsrDisplayModel('gemini_transcribe')).toBe('gemini-transcribe-1')
     expect(resolveAsrDisplayModel('gemini_live')).toBe('gemini-transcribe-live-1')
     expect(resolveAsrDisplayModel('deepgram')).toBe('nova-3')
-    expect(resolveAsrDisplayModel('deepgram_flux')).toBe('flux-general-multi')
+    expect(resolveAsrDisplayModel('deepgram_flux')).toBe('flux-general-multi-v1.5')
     expect(resolveAsrDisplayModel('elevenlabs')).toBe('scribe_v3')
     expect(resolveAsrDisplayModel('soniox')).toBe('stt-async-v6')
     expect(resolveAsrDisplayModel('qwen_omni_35_plus')).toBe('qwen3.5-omni-plus-realtime')
@@ -110,9 +109,11 @@ describe('cloud ASR language capabilities', () => {
     expect(resolveCloudAsrLanguageRequest('deepgram', 'zh')).toBe('zh')
     expect(resolveCloudAsrLanguageRequest('deepgram', 'auto')).toBeUndefined()
     expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'ru')).toBe('ru')
+    expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'uk')).toBe('uk')
+    expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'en')).toBe('en')
     expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'de')).toBe('de')
+    expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'zh')).toBe('zh-CN')
     expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'auto')).toBeUndefined()
-    expect(resolveCloudAsrLanguageRequest('deepgram_flux', 'uk')).toBeUndefined()
     for (const language of ['ru', 'uk', 'en', 'de', 'zh'] as const) {
       expect(resolveCloudAsrLanguageRequest('elevenlabs', language)).toBe(language)
     }
@@ -141,24 +142,16 @@ describe('cloud ASR language capabilities', () => {
     expect(getCloudAsrSupportedLanguages('groq_whisper')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('mimo')).toEqual(['zh', 'en'])
     expect(getCloudAsrSupportedLanguages('deepgram')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
-    expect(getCloudAsrSupportedLanguages('deepgram_flux')).toEqual(['ru', 'en', 'de'])
+    expect(getCloudAsrSupportedLanguages('deepgram_flux')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('elevenlabs')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('gemini_live')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('soniox')).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
     expect(getCloudAsrSupportedLanguages('qwen')).toBeNull()
   })
 
-  it('uses one canonical Flux language tuple and validates only Flux source languages', () => {
+  it('uses one canonical Flux language tuple covering every SayIt speech language', () => {
     expect(getCloudAsrSupportedLanguages('deepgram_flux')).toBe(DEEPGRAM_FLUX_LANGUAGES)
-    expect(DEEPGRAM_FLUX_LANGUAGES).toEqual(['ru', 'en', 'de'])
-
-    for (const language of ['auto', 'ru', 'en', 'de'] as const) {
-      expect(validateLiveSourceLanguage('deepgram_flux', language)).toBeNull()
-    }
-    expect(validateLiveSourceLanguage('deepgram_flux', 'uk')).toBe('asr.err.deepgramFluxLanguageUnsupported')
-    expect(validateLiveSourceLanguage('deepgram_flux', 'zh')).toBe('asr.err.deepgramFluxLanguageUnsupported')
-    expect(validateLiveSourceLanguage('deepgram', 'uk')).toBeNull()
-    expect(validateLiveSourceLanguage('openai_transcribe', 'zh')).toBeNull()
+    expect(DEEPGRAM_FLUX_LANGUAGES).toEqual(['ru', 'uk', 'en', 'de', 'zh'])
   })
 })
 
@@ -296,15 +289,20 @@ describe('buildCloudAsrExtra', () => {
       model: 'nova-3',
       language: 'de',
     })
-    expect(buildCloudAsrExtra('deepgram_flux', 'ru', undefined, 'flux-general-multi')).toEqual({
-      model: 'flux-general-multi',
+    expect(buildCloudAsrExtra('deepgram_flux', 'ru', undefined, 'flux-general-multi-v1.5')).toEqual({
+      model: 'flux-general-multi-v1.5',
       language: 'ru',
     })
-    expect(buildCloudAsrExtra('deepgram_flux', 'auto', undefined, 'flux-general-multi')).toEqual({
-      model: 'flux-general-multi',
+    expect(buildCloudAsrExtra('deepgram_flux', 'auto', undefined, 'flux-general-multi-v1.5')).toEqual({
+      model: 'flux-general-multi-v1.5',
     })
-    expect(buildCloudAsrExtra('deepgram_flux', 'uk', undefined, 'flux-general-multi')).toEqual({
-      model: 'flux-general-multi',
+    expect(buildCloudAsrExtra('deepgram_flux', 'uk', undefined, 'flux-general-multi-v1.5')).toEqual({
+      model: 'flux-general-multi-v1.5',
+      language: 'uk',
+    })
+    expect(buildCloudAsrExtra('deepgram_flux', 'zh', undefined, 'flux-general-multi-v1.5')).toEqual({
+      model: 'flux-general-multi-v1.5',
+      language: 'zh-CN',
     })
     expect(buildCloudAsrExtra('elevenlabs', 'uk', undefined, 'scribe_v3')).toEqual({
       model: 'scribe_v3',
