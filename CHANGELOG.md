@@ -13,6 +13,9 @@ Ukrainian translation: [CHANGELOG.uk.md](CHANGELOG.uk.md).
 #### Ask AI and Translation
 - Ask AI and Translate can each use their own AI provider: pick one on the feature's page. By default, both use your active AI provider, and the page shows its model. Translate no longer changes together with the custom model for selected text. If you had set that model, Translate keeps using it until you choose another.
 
+#### Speech Recognition and Models
+- OpenRouter transcription now includes MAI-Transcribe 2.5 and Fish Audio Transcribe 2 Pro (free). The retired MAI-Transcribe 1.5 and Fish Audio Transcribe 1 are gone; a profile that used one of them switches to OpenAI GPT-Transcribe and needs to be tested again.
+
 ### Changed
 #### Ask AI
 - The Ask AI page now explains in plain words what the model may not know, since it answers without searching the web.

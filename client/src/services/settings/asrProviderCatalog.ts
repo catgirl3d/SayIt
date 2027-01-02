@@ -124,9 +124,9 @@ const OPENROUTER_TRANSCRIPTION_MODELS = [
   'qwen/qwen3-asr-0.6b',
   'qwen/qwen-audio-3.1-asr-flash',
   'microsoft/mai-transcribe-2',
+  'microsoft/mai-transcribe-2.5',
   'google/chirp-3',
   'google/gemini-3.5-transcribe',
-  'microsoft/mai-transcribe-1.5',
   'openai/gpt-4o-transcribe',
   'openai/gpt-4o-mini-transcribe',
   'openai/whisper-large-v3-turbo',
@@ -141,7 +141,7 @@ const OPENROUTER_TRANSCRIPTION_MODELS = [
   'nvidia/parakeet-tdt-0.6b-v3',
   'nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b',
   'nvidia/nemotron-3.5-transcribe',
-  'fish-audio/transcribe-1',
+  'fish-audio/transcribe-2-pro:free',
 ] as const
 
 /**

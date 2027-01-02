@@ -239,9 +239,9 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
         'qwen/qwen3-asr-0.6b',
         'qwen/qwen-audio-3.1-asr-flash',
         'microsoft/mai-transcribe-2',
+        'microsoft/mai-transcribe-2.5',
         'google/chirp-3',
         'google/gemini-3.5-transcribe',
-        'microsoft/mai-transcribe-1.5',
         'openai/gpt-4o-transcribe',
         'openai/gpt-4o-mini-transcribe',
         'openai/whisper-large-v3-turbo',
@@ -256,7 +256,7 @@ describe('ASR_PROVIDERS 结构性不变量', () => {
         'nvidia/parakeet-tdt-0.6b-v3',
         'nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b',
         'nvidia/nemotron-3.5-transcribe',
-        'fish-audio/transcribe-1',
+        'fish-audio/transcribe-2-pro:free',
       ],
     })
   })
@@ -657,6 +657,8 @@ describe('parseAsrProfiles check invalidation on model substitution', () => {
   it.each([
     'qwen/qwen3-asr-flash-2026-02-10',
     'x-ai/grok-stt-1.0',
+    'microsoft/mai-transcribe-1.5',
+    'fish-audio/transcribe-1',
   ])('falls back and drops the saved check for removed OpenRouter model %s', (removedModel) => {
     const [p] = parseAsrProfiles([{
       id: 'openrouter-removed-model',
